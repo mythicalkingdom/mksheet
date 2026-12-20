@@ -1,0 +1,29 @@
+# mksheet: where it is going
+
+Decisions of 2026-12-20 (with the project owner).  mksheet starts as the engine of mkspread (the terminal program) moved out
+unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps working on every step.
+
+## The programs
+* **mkspread / mkspreadt**: the terminal program with the classic keystrokes and menus.  It is the only place for "classic mode".
+* **mkcalc**: a GUI spreadsheet (Lazarus, mkgui, like mkwrite and mkpresent).  Native format **ODS**.  OpenFormula only: no Release 2
+  syntax and no classic keys in the GUI.  Helper programs (the JSON protocol of mkwrite) are wanted.
+* Both build on **mksheet** (this layer), **mkdoc** (zip and XML, PDF, recovery) and **mkrtl**.
+
+## Steps
+1. **Extract the engine** (done): the terminal-free units of mkspread, with their tests, unchanged in behaviour.
+2. **Workbook:** several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
+   the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
+3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The
+   Release 2 dialect stays for mkspread and for `.WK1` files.
+4. **ODS** load and save (named cell styles, number formats, widths and heights, merged cells, names, freeze panes, notes), with
+   the `mkw:` extension namespace for what ODS cannot hold.  Tests against LibreOffice (`soffice --headless`).
+5. **Cell styles and rich formats:** fonts, colours, borders, alignment, wrap, custom number format codes.
+6. **CSV** both ways with the locale; clipboard formats (text, HTML).
+7. **XLSX** import and export (after the program works; the same size of task as PPTX for mkpresent).
+8. **Charts** (later), **helpers** (a range filled from a program's JSON reply), **data connections** (later phase, see below).
+
+## Data connections (later)
+Spreadsheets that query a database are clumsy in Excel; leave room for a better way.  Likely PostgreSQL and MySQL.  Keep in
+mind from the start: a range or sheet can be bound to a *source* (a query and its parameters), refreshed on demand, with the
+result stored in the file as ordinary cells plus the definition of the source (never the password).  The /Data Query work of
+mkspread is a small model of it.  Nothing is built for this yet; no unit may assume that every cell was typed by a person.

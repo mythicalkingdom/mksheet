@@ -1,0 +1,39 @@
+# mksheet
+
+The spreadsheet layer of the MK programs ([mkspread](https://github.com/mythicalkingdom/mkspread) in the terminal, mkcalc with a GUI):
+one source that they all build against, so that there are no copies to keep in sync.  It sits next to
+[mkdoc](../mkdoc) (the document layer) and above [mkrtl](../mkrtl).  Free Pascal 3.2.2, Linux first, Windows kept working.
+GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses).
+
+| unit | what |
+|---|---|
+| uSheet | the worksheet: sparse cells (`TSheet`, `TCell`), range names, titles, column widths, the change journal (undo), `TRange`, addresses |
+| uFormula | formula text to a tree and back (the Release 2 dialect: `@SUM(A1..B2)`, `+A1*2`), the function registry, `TValue` |
+| uCalc | recalculation: natural, columnwise and rowwise order, iteration, circular references |
+| uCellFmt | number formats and how a cell is shown (Fixed, Sci, Currency, Comma, Percent, Date and so on) |
+| uDates | serial dates and times (with the 1900 leap-year quirk of the classic programs), the international settings |
+| uFuncLib, uFnCore, uFnTime, uFnFin | the @function library (math, string, date and time, financial, lookup, database) |
+| uEditOps | copy, move, insert and delete rows and columns, sort row reordering |
+| uDataOps | the /Data operations: fill, sort, query, distribution, matrix, regression, parse |
+| uWk1 | `.WK1` and `.WKS` files (records, formula RPN, print settings), LICS and CP437 text (`uCharsets`) |
+| uTextImport | text and CSV import |
+| uPrinting | the text of a printed range in pages (headers, footers, margins, borders, page breaks) |
+| uLocaleNum, uRefEdit | numbers typed in the chosen punctuation; F4 style cycling of cell references |
+
+## Use
+
+Build against a sibling checkout: `fpc -Fu../mksheet/src ...`.  The programs take the path from `MKSHEET`
+(default `../mksheet`; a release has it as a git submodule, as mkdoc).  `make test` runs the unit tests and, when a folder of
+real `.WK1` files is given (`make test SAMPLES=../mkspread/private-samples`), the corpus test: every formula of every file
+must decode, re-encode to the same bytes and recalculate to the value the file stored.
+
+## Rules
+
+* **Layering:** a unit here uses only units here, the compiler's own and the FPC packages.  Nothing from a program.
+* **Only add.** Do not rename, re-sign or change the behaviour of anything a unit exports.  If a signature has to change, add a
+  new routine and leave the old one.  A routine that exists for one program's conventions stays in that program.
+* **Look in the family first.**  Before writing a function, search mkspread, mkdoc and mkrtl for one that exists.
+* **A new unit or routine comes with a test** in `tests/` (named `*_test.pas`; `make test` finds it by name).
+* Programs take a change when they move their mksheet checkout forward; the program's own tests are run first.
+
+The direction of the layer (workbook, OpenFormula, ODS, XLSX, data connections) is in [docs/PLAN.md](docs/PLAN.md).
