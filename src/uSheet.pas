@@ -25,8 +25,18 @@ uses SysUtils, Classes, Generics.Collections, uFormula;
 const
   LabelPrefixes = ['''', '"', '^', '\', '|'];
   ValueStarts   = ['0'..'9', '+', '-', '.', '@', '(', '#', '$'];
-  MaxCol = 256;
-  MaxRow = 8192;
+  { what the storage can hold (the size of an ODS or XLSX sheet) }
+  HardMaxCol = 16384;
+  HardMaxRow = 1048576;
+  { the Release 2 size, which is also what a .WK1 file can hold }
+  ClassicMaxCol = 256;
+  ClassicMaxRow = 8192;
+
+var
+  { the size in force: the classic one until a program asks for more (a GUI program sets
+    both to the Hard values at start-up; the terminal program keeps the classic sheet) }
+  MaxCol: Integer = ClassicMaxCol;
+  MaxRow: Integer = ClassicMaxRow;
 
 type
   TFormatKind = (fkGeneral, fkFixed, fkSci, fkCurrency, fkComma, fkPercent,
@@ -104,7 +114,7 @@ type
   TSheet = class
   private
     FCells: TCellMap;
-    FColWd: array[1..MaxCol] of Integer;   { 0 = use global width }
+    FColWd: array[1..HardMaxCol] of Integer;   { 0 = use global width }
     FNames: TNameMap;
     function StateOf(key: Int64): TCellState;
     procedure ApplyState(key: Int64; const st: TCellState);

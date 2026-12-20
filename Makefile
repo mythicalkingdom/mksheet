@@ -23,3 +23,13 @@ clean:
 	rm -rf build/*
 
 .PHONY: all test clean
+
+# timings at large sizes (not a test): make bench N=1000000
+N ?= 200000
+bench: build/bench
+	./build/bench $(N)
+
+build/bench: tests/bench.pas $(SRCS)
+	$(FPC) $(FLAGS) $<
+
+.PHONY: bench

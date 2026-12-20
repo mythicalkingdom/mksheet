@@ -610,7 +610,7 @@ begin
         begin
           info.CursorCol := W16(body, 0) + 1;
           info.CursorRow := W16(body, 2) + 1;
-          if (info.CursorCol > MaxCol) or (info.CursorRow > MaxRow) then
+          if (info.CursorCol > ClassicMaxCol) or (info.CursorRow > ClassicMaxRow) then
           begin
             info.CursorCol := 1;
             info.CursorRow := 1;
@@ -623,12 +623,12 @@ begin
           { frozen titles live here: counts and where they start }
           if ln >= 24 then
           begin
-            if (W16(body, 16) > 0) and (W16(body, 20) + W16(body, 16) <= MaxCol) then
+            if (W16(body, 16) > 0) and (W16(body, 20) + W16(body, 16) <= ClassicMaxCol) then
             begin
               sh.TitleC1 := W16(body, 20) + 1;
               sh.TitleC2 := W16(body, 20) + W16(body, 16);
             end;
-            if (W16(body, 18) > 0) and (W16(body, 22) + W16(body, 18) <= MaxRow) then
+            if (W16(body, 18) > 0) and (W16(body, 22) + W16(body, 18) <= ClassicMaxRow) then
             begin
               sh.TitleR1 := W16(body, 22) + 1;
               sh.TitleR2 := W16(body, 22) + W16(body, 18);
@@ -639,7 +639,7 @@ begin
         if ln >= 3 then
         begin
           c := W16(body, 0) + 1;
-          if (c >= 1) and (c <= MaxCol) and (body[2] >= 1) then sh.SetColWidth(c, body[2]);
+          if (c >= 1) and (c <= ClassicMaxCol) and (body[2] >= 1) then sh.SetColWidth(c, body[2]);
         end;
       $1A:
         if (ln >= 8) and (W16(body, 0) <> $FFFF) and (W16(body, 4) <> $FFFF) then
@@ -711,7 +711,7 @@ begin
           fmt := body[0];
           c := W16(body, 1);
           r := W16(body, 3);
-          if (c >= MaxCol) or (r >= MaxRow) then
+          if (c >= ClassicMaxCol) or (r >= ClassicMaxRow) then
           begin
             Warn('Cell outside the worksheet ignored');
             continue;
@@ -871,6 +871,7 @@ type
   TCollectCtx = record
     Items: ^TCellRefs;
     N: Integer;
+    Skipped: Integer;               { cells outside what a .WK1 file can hold }
   end;
   PCollectCtx = ^TCollectCtx;
 
@@ -880,6 +881,11 @@ var
 begin
   ctx := PCollectCtx(data);
   if (cell.Raw = '') and cell.Fmt.UseGlobal then exit;     { nothing worth saving }
+  if (cell.Row > ClassicMaxRow) or (cell.Col > ClassicMaxCol) then
+  begin
+    Inc(ctx^.Skipped);
+    exit;
+  end;
   if ctx^.N = Length(ctx^.Items^) then SetLength(ctx^.Items^, ctx^.N * 2 + 64);
   ctx^.Items^[ctx^.N].R := cell.Row;
   ctx^.Items^[ctx^.N].C := cell.Col;
@@ -993,11 +999,14 @@ begin
   try
     ctx.Items := @items;
     ctx.N := 0;
+    ctx.Skipped := 0;
     SetLength(items, 0);
     sh.EachCell(@CollectAll, @ctx);
+    if ctx.Skipped > 0 then
+      Warn(IntToStr(ctx.Skipped) + ' cells are outside A1..IV8192 and are not saved in a worksheet file');
     SortRefs(items, ctx.N);
 
-    minC := MaxCol + 1; minR := MaxRow + 1; maxC := 0; maxR := 0;
+    minC := ClassicMaxCol + 1; minR := ClassicMaxRow + 1; maxC := 0; maxR := 0;
     for i := 0 to ctx.N - 1 do
     begin
       if items[i].C < minC then minC := items[i].C;
@@ -1056,7 +1065,7 @@ begin
     if not wks then PutB(b, 0);                        { 31 (release 2 files only) }
     w.Rec(7, b);
     { column widths }
-    for c := 1 to MaxCol do
+    for c := 1 to ClassicMaxCol do
       if sh.ColWidthIsSet(c) then
       begin
         SetLength(b, 0);
