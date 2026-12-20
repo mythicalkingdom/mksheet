@@ -21,7 +21,7 @@ unit uTextImport;
 
 interface
 
-uses Classes, uSheet;
+uses Classes, uLimits, uSheet;
 
 { Each line becomes a label in column toC, starting at row toR. }
 function ImportLines(sh: TSheet; const fn: string; toR, toC: Integer): string;

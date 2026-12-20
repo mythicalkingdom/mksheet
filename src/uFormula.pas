@@ -34,10 +34,11 @@ unit uFormula;
 
 interface
 
-uses Classes, SysUtils;
+uses Classes, SysUtils, uLimits;
 
 type
   TRpnWriter = class;
+  TRefCollector = class;
 
   TValKind = (vkNum, vkStr, vkErr, vkNA);
 
@@ -78,9 +79,20 @@ type
     function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; virtual;
   end;
 
+  { Receives what a formula refers to (to find out what depends on what). }
+  TRefCollector = class
+  public
+    procedure AddCell(r, c: Integer); virtual; abstract;
+    procedure AddRange(r1, c1, r2, c2: Integer); virtual; abstract;
+    procedure AddName(const name: string); virtual; abstract;     { a range name: the collector resolves it }
+    procedure AddVolatile; virtual; abstract;                    { the value depends on something outside the cells (@NOW, @RAND) }
+  end;
+
   TNode = class
   public
     function Eval(src: TCellSource): TValue; virtual; abstract;
+    { reports every cell, range and name the node refers to; the default is: none }
+    procedure Refs(c: TRefCollector); virtual;
     function ToText: string; virtual; abstract;
     function Mapped(m: TRefMapper): string; virtual; abstract;
     procedure Emit(w: TRpnWriter); virtual; abstract;
@@ -100,6 +112,7 @@ type
     { canonical text with every reference run through the mapper }
     function MappedText(m: TRefMapper): string;
     procedure Emit(w: TRpnWriter);          { the formula as RPN, ending without a return }
+    procedure CollectRefs(c: TRefCollector);
     property Text: string read FText;    { canonical text, e.g. +A1+B2 }
     property Root: TNode read FRoot;
   end;
@@ -203,6 +216,7 @@ type
   public
     Row, Col: Integer;
     AbsRow, AbsCol: Boolean;
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -212,6 +226,7 @@ type
   TRangeNode = class(TNode)
   public
     A, B: TRefNode;            { normalised: A is top-left, B bottom-right }
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -221,6 +236,7 @@ type
   TNameNode = class(TNode)
   public
     Name: string;
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -230,6 +246,7 @@ type
   TParenNode = class(TNode)
   public
     Inner: TNode;
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -241,6 +258,7 @@ type
     Op: string;                { '+', '-', '#NOT#' }
     Elide: Boolean;            { leading formula marker: not stored in files }
     Operand: TNode;
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -251,6 +269,7 @@ type
   public
     Op: string;
     Left, Right: TNode;
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -270,6 +289,7 @@ type
   public
     Def: Integer;              { index into the function table }
     Args: TNodeArray;
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -626,15 +646,15 @@ begin
     Inc(i);
     Inc(n);
   end;
-  if (n < 1) or (n > 2) or (i > Length(s)) then exit;
+  if (n < 1) or (n > MaxColLetters) or (i > Length(s)) then exit;
   r := 0;
   while (i <= Length(s)) and (s[i] in ['0'..'9']) do
   begin
     r := r * 10 + Ord(s[i]) - 48;
     Inc(i);
-    if r > 99999 then exit;
+    if r > 9999999 then exit;
   end;
-  Result := (i > Length(s)) and (c >= 1) and (c <= 256) and (r >= 1) and (r <= 8192);
+  Result := (i > Length(s)) and (c >= 1) and (c <= MaxCol) and (r >= 1) and (r <= MaxRow);
 end;
 
 function IsValidName(const s: string): Boolean;
@@ -718,6 +738,56 @@ end;
 function TNameNode.ToText: string;
 begin
   Result := Name;
+end;
+
+procedure TNode.Refs(c: TRefCollector);
+begin
+end;
+
+procedure TFormula.CollectRefs(c: TRefCollector);
+begin
+  if FRoot <> nil then FRoot.Refs(c);
+end;
+
+procedure TRefNode.Refs(c: TRefCollector);
+begin
+  c.AddCell(Row, Col);
+end;
+
+procedure TRangeNode.Refs(c: TRefCollector);
+begin
+  c.AddRange(A.Row, A.Col, B.Row, B.Col);
+end;
+
+procedure TNameNode.Refs(c: TRefCollector);
+begin
+  c.AddName(Name);
+end;
+
+procedure TParenNode.Refs(c: TRefCollector);
+begin
+  Inner.Refs(c);
+end;
+
+procedure TUnaryNode.Refs(c: TRefCollector);
+begin
+  Operand.Refs(c);
+end;
+
+procedure TBinaryNode.Refs(c: TRefCollector);
+begin
+  Left.Refs(c);
+  Right.Refs(c);
+end;
+
+procedure TFuncNode.Refs(c: TRefCollector);
+var
+  i: Integer;
+  n: string;
+begin
+  n := UpperCase(FuncName(Def));
+  if (n = 'NOW') or (n = 'RAND') or (n = 'CELLPOINTER') or (n = 'CELL') then c.AddVolatile;
+  for i := 0 to High(Args) do Args[i].Refs(c);
 end;
 
 function TNameNode.Mapped(m: TRefMapper): string;
@@ -1051,7 +1121,7 @@ begin
     Inc(q);
     Inc(n);
   end;
-  if (n < 1) or (n > 2) then exit;
+  if (n < 1) or (n > MaxColLetters) then exit;
   ar := (q <= Length(S)) and (S[q] = '$');
   if ar then Inc(q);
   r := 0;
@@ -1061,9 +1131,9 @@ begin
     r := r * 10 + Ord(S[q]) - 48;
     Inc(q);
     Inc(n);
-    if n > 5 then exit;
+    if n > MaxRowDigits then exit;
   end;
-  if (n < 1) or (c < 1) or (c > 256) or (r < 1) or (r > 8192) then exit;
+  if (n < 1) or (c < 1) or (c > MaxCol) or (r < 1) or (r > MaxRow) then exit;
   if (q <= Length(S)) and (UpCase(S[q]) in ['A'..'Z', '0'..'9', '_']) then exit;
   ref := TRefNode.Create;
   New(ref);

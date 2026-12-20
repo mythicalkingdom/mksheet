@@ -20,23 +20,11 @@ unit uSheet;
 
 interface
 
-uses SysUtils, Classes, Generics.Collections, uFormula;
+uses SysUtils, Classes, Generics.Collections, uLimits, uFormula;
 
 const
   LabelPrefixes = ['''', '"', '^', '\', '|'];
   ValueStarts   = ['0'..'9', '+', '-', '.', '@', '(', '#', '$'];
-  { what the storage can hold (the size of an ODS or XLSX sheet) }
-  HardMaxCol = 16384;
-  HardMaxRow = 1048576;
-  { the Release 2 size, which is also what a .WK1 file can hold }
-  ClassicMaxCol = 256;
-  ClassicMaxRow = 8192;
-
-var
-  { the size in force: the classic one until a program asks for more (a GUI program sets
-    both to the Hard values at start-up; the terminal program keeps the classic sheet) }
-  MaxCol: Integer = ClassicMaxCol;
-  MaxRow: Integer = ClassicMaxRow;
 
 type
   TFormatKind = (fkGeneral, fkFixed, fkSci, fkCurrency, fkComma, fkPercent,
@@ -67,6 +55,7 @@ type
     Row, Col: Integer;
     Pass: Integer;       { recalculation bookkeeping }
     Visiting: Boolean;
+    Dirty: Boolean;      { a formula that has to be calculated again }
     constructor Create;
     destructor Destroy; override;
     { Sets Raw and, if it is a formula, compiles it. }
@@ -122,6 +111,7 @@ type
     function GlobalsNow: TSheetGlobals;
     function Key(r, c: Integer): Int64; inline;
     function GetCount: Integer;
+    procedure LogChange(k: Int64);
   public
     GlobalWidth: Integer;
     GlobalFmt: TCellFormat;
@@ -139,6 +129,14 @@ type
     { While set, every change is recorded here first (see TChangeSet).  The
       owner starts a group before a command and clears the property after. }
     Journal: TChangeSet;
+    { What changed, for the calculator (set TrackChanges and take the log with ClearChangeLog):
+      the keys of the cells that were put, removed or reverted; AllChanged when it is not worth listing
+      (cleared, reset, too many); NamesVersion counts changes of the range names. }
+    TrackChanges: Boolean;
+    ChangeLog: array of Int64;
+    ChangeCount: Integer;
+    AllChanged: Boolean;
+    NamesVersion: Cardinal;
     constructor Create;
     destructor Destroy; override;
     function Find(r, c: Integer): TCell;          { nil when empty }
@@ -166,6 +164,7 @@ type
     procedure UsedExtent(out maxR, maxC: Integer);
     procedure EachCell(visit: TCellVisitor; data: Pointer);
     procedure MarkChanged;
+    procedure ClearChangeLog;
     function ColWidth(c: Integer): Integer;
     function ColWidthIsSet(c: Integer): Boolean;
     function ColWidthSetting(c: Integer): Integer;   { 0 = following the global width }
@@ -280,10 +279,7 @@ end;
 
 function ColLetter(c: Integer): string;
 begin
-  if c <= 26 then
-    Result := Chr(64 + c)
-  else
-    Result := Chr(64 + (c - 1) div 26) + Chr(65 + (c - 1) mod 26);
+  Result := ColName(c);
 end;
 
 function ParseAddr(const s: string; out c, r: Integer): Boolean;
@@ -300,7 +296,7 @@ begin
     c := c * 26 + Ord(u[i]) - 64;
     Inc(i);
   end;
-  Result := (i > 1) and (i <= Length(u)) and (i <= 3) and (c <= MaxCol);
+  Result := (i > 1) and (i <= Length(u)) and (i <= MaxColLetters + 1) and (c <= MaxCol);
   if not Result then exit;
   r := StrToIntDef(Copy(u, i, 9), 0);
   Result := (r >= 1) and (r <= MaxRow);
@@ -331,6 +327,26 @@ begin
   Result := (Int64(r) shl 16) or c;
 end;
 
+procedure TSheet.LogChange(k: Int64);
+begin
+  if not TrackChanges or AllChanged then exit;
+  if ChangeCount >= 4000000 then
+  begin
+    AllChanged := True;                  { not worth listing }
+    exit;
+  end;
+  if ChangeCount = Length(ChangeLog) then SetLength(ChangeLog, ChangeCount * 2 + 256);
+  ChangeLog[ChangeCount] := k;
+  Inc(ChangeCount);
+end;
+
+procedure TSheet.ClearChangeLog;
+begin
+  ChangeCount := 0;
+  AllChanged := False;
+  if Length(ChangeLog) > 65536 then SetLength(ChangeLog, 0);
+end;
+
 function TSheet.GetCount: Integer;
 begin
   Result := FCells.Count;
@@ -353,6 +369,7 @@ begin
     FCells.Add(Key(r, c), Result);
   end;
   Result.SetRaw(raw);
+  LogChange(Key(r, c));
   MarkChanged;
 end;
 
@@ -366,6 +383,7 @@ begin
     Touch(r, c);
     FCells.Remove(Key(r, c));
     cell.Free;
+    LogChange(Key(r, c));
     MarkChanged;
   end;
 end;
@@ -385,6 +403,7 @@ begin
   end;
   for cell in FCells.Values do cell.Free;
   FCells.Clear;
+  AllChanged := TrackChanges;
   MarkChanged;
   FillChar(FColWd, SizeOf(FColWd), 0);
 end;
@@ -396,6 +415,7 @@ begin
   Journal := nil;
   Clear;
   FNames.Clear;
+  Inc(NamesVersion);
   GlobalWidth := 9;
   GlobalFmt := MakeFormat(fkGeneral, 0);
   GlobalLabelPrefix := '''';
@@ -465,6 +485,7 @@ begin
       FCells.Remove(key);
       cell.Free;
     end;
+    LogChange(key);
     MarkChanged;
     exit;
   end;
@@ -477,6 +498,7 @@ begin
   end;
   cell.SetRaw(st.Raw);
   cell.Fmt := st.Fmt;
+  LogChange(key);
   MarkChanged;
 end;
 
@@ -530,6 +552,7 @@ begin
   TitleC2 := cs.Globals.TitleC2;
   FNames.Clear;
   for np in cs.Names do FNames.Add(np.Key, np.Value);
+  Inc(NamesVersion);
   MarkChanged;
 end;
 
@@ -564,18 +587,21 @@ end;
 procedure TSheet.SetName(const name: string; const r: TRange);
 begin
   FNames.AddOrSetValue(UpperCase(name), r);
+  Inc(NamesVersion);
   MarkChanged;
 end;
 
 procedure TSheet.DeleteName(const name: string);
 begin
   FNames.Remove(UpperCase(name));
+  Inc(NamesVersion);
   MarkChanged;
 end;
 
 procedure TSheet.ClearNames;
 begin
   FNames.Clear;
+  Inc(NamesVersion);
   MarkChanged;
 end;
 
@@ -622,6 +648,7 @@ begin
   finally
     keys.Free;
   end;
+  Inc(NamesVersion);
   MarkChanged;
 end;
 

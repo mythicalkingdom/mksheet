@@ -21,7 +21,7 @@ unit uDataOps;
 
 interface
 
-uses Classes, uSheet;
+uses Classes, uLimits, uSheet;
 
 { Fills g with start, start+step, ... down each column in turn, stopping at stop
   or the end of the range.  Returns how many cells were filled. }

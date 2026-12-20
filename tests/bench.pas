@@ -4,7 +4,7 @@
 program bench;
 {$mode objfpc}{$H+}
 
-uses SysUtils, Classes, uSheet, uFormula, uCalc, uFuncLib;
+uses SysUtils, Classes, uLimits, uSheet, uFormula, uCalc, uFuncLib;
 
 var
   T0: QWord;
@@ -55,7 +55,11 @@ begin
   Start;
   sh.Put(1, 1, '5');
   calc.Recalc;
-  Done('change one cell, recalculate (what every edit costs now)');
+  Done('change one cell, recalculate everything');
+  Start;
+  sh.Put(1, 1, '6');
+  calc.RecalcChanged;
+  Done('change one cell, recalculate what depends on it');
 
   Start;
   sh.Put(rows + 1, 1, '@SUM(A1..A' + IntToStr(rows) + ')');
@@ -65,10 +69,13 @@ begin
   Start;
   for i := 1 to 200 do
   begin
-    cell := sh.Find(rows + 1, 1);
-    calc.Recalc;
+    sh.Put(1, 1, IntToStr(i));
+    calc.RecalcChanged;
   end;
-  Done('200 more recalculations (all formulas each time)');
+  Done('200 edits of A1 with an @SUM over the column, each recalculated');
+  Start;
+  for i := 1 to 20 do calc.Recalc;
+  Done('20 full recalculations of all the formulas');
 
   { chains of dependent cells: how deep can the evaluation go }
   for i := 1 to 4 do

@@ -27,7 +27,7 @@ unit uWk1;
 
 interface
 
-uses Classes, SysUtils, uSheet, uFormula, uPrinting;
+uses Classes, SysUtils, uLimits, uSheet, uFormula, uPrinting;
 
 type
   TFileInfo = record

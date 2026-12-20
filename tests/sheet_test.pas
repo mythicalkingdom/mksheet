@@ -4,7 +4,7 @@
 program sheet_test;
 {$mode objfpc}{$H+}
 
-uses SysUtils, Classes, Math, uSheet, uFormula, uCalc, uCellFmt, uDates, uEditOps, uDataOps, uFuncLib, uFnTime,
+uses SysUtils, Classes, Math, uLimits, uSheet, uFormula, uCalc, uCellFmt, uDates, uEditOps, uDataOps, uFuncLib, uFnTime,
      uWk1, uCharsets, uTextImport, uPrinting, uLocaleNum, uRefEdit;
 
 type

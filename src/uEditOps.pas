@@ -22,7 +22,7 @@ unit uEditOps;
 
 interface
 
-uses uSheet;
+uses uLimits, uSheet;
 
 const
   MaxEditCells = 300000;
