@@ -31,6 +31,8 @@ function FillRight(sh: TSheet; const sel: TRange): string;
 { byRows: the series runs along the rows of each... see below: False fills downwards in every column of the selection, True fills
   to the right in every row }
 function FillSeries(sh: TSheet; const sel: TRange; toRight: Boolean): string;
+{ the same where the first seeds cells of each line are the seeds, even if some are empty (dragging the fill handle of a selection) }
+function FillSeriesFrom(sh: TSheet; const sel: TRange; toRight: Boolean; seeds: Integer): string;
 
 implementation
 
@@ -122,7 +124,7 @@ end;
 type
   TKind = (kCopy, kNumber, kMonthShort, kMonthLong, kDayShort, kDayLong, kTextNumber);
 
-function FillLine(sh: TSheet; r0, c0, dr, dc, n: Integer): string;
+function FillLine(sh: TSheet; r0, c0, dr, dc, n, fixed: Integer): string;
 var
   k, i, j, w, w0: Integer;
   r, c, sr, sc: Integer;
@@ -135,7 +137,7 @@ var
   pre, pre0, text, raw: string;
   d: Double;
   nn: Int64;
-  ok: Boolean;
+  ok, allSeeds: Boolean;
   st: Word;
 
   function Seed(i: Integer): TCell;
@@ -152,14 +154,20 @@ begin
   Result := '';
   { the seeds: the run of cells that have something, from the start }
   k := 0;
-  while (k < n) and (Seed(k) <> nil) and (Seed(k).Raw <> '') do Inc(k);
+  if fixed > 0 then k := fixed
+  else
+    while (k < n) and (Seed(k) <> nil) and (Seed(k).Raw <> '') do Inc(k);
   if (k = 0) or (k >= n) then Exit;
   kind := kCopy;
+  allSeeds := True;
+  for i := 0 to k - 1 do
+    if (Seed(i) = nil) or (Seed(i).Raw = '') then allSeeds := False;
   SetLength(v, k);
   SetLength(idx, k);
   SetLength(nums, k);
   { numbers }
-  ok := True;
+  ok := allSeeds;
+  if ok then
   for i := 0 to k - 1 do
   begin
     cell := Seed(i);
@@ -173,7 +181,8 @@ begin
   end
   else
   begin
-    ok := True;
+    ok := allSeeds;
+    if ok then
     for i := 0 to k - 1 do
     begin
       cell := Seed(i);
@@ -267,7 +276,7 @@ begin
   end;
 end;
 
-function FillSeries(sh: TSheet; const sel: TRange; toRight: Boolean): string;
+function FillSeriesFrom(sh: TSheet; const sel: TRange; toRight: Boolean; seeds: Integer): string;
 var
   r, c: Integer;
 begin
@@ -277,7 +286,7 @@ begin
     if sel.C2 <= sel.C1 then Exit('Select the cells to fill');
     for r := sel.R1 to sel.R2 do
     begin
-      Result := FillLine(sh, r, sel.C1, 0, 1, sel.C2 - sel.C1 + 1);
+      Result := FillLine(sh, r, sel.C1, 0, 1, sel.C2 - sel.C1 + 1, seeds);
       if Result <> '' then Exit;
     end;
   end
@@ -286,10 +295,15 @@ begin
     if sel.R2 <= sel.R1 then Exit('Select the cells to fill');
     for c := sel.C1 to sel.C2 do
     begin
-      Result := FillLine(sh, sel.R1, c, 1, 0, sel.R2 - sel.R1 + 1);
+      Result := FillLine(sh, sel.R1, c, 1, 0, sel.R2 - sel.R1 + 1, seeds);
       if Result <> '' then Exit;
     end;
   end;
+end;
+
+function FillSeries(sh: TSheet; const sel: TRange; toRight: Boolean): string;
+begin
+  Result := FillSeriesFrom(sh, sel, toRight, 0);
 end;
 
 end.

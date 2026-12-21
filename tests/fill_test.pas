@@ -80,6 +80,14 @@ begin
   Check(FillSeries(sh, NormRange(40, 1, 40, 1 + 3), True) = '', 'to the right');
   Check(Raw(sh, 40, 4) = '6', 'numbers along the row: ' + Raw(sh, 40, 4));
 
+  { seeds that include an empty cell (a dragged selection) }
+  sh.Put(50, 1, '1'); sh.Put(51, 1, '2');
+  Check(FillSeriesFrom(sh, NormRange(50, 1, 55, 1), False, 3) = '', 'seeds given');
+  Check((Raw(sh, 53, 1) = '1') and (Raw(sh, 54, 1) = '2') and (Raw(sh, 55, 1) = ''), 'the pattern 1 2 empty repeats: ' + Raw(sh, 53, 1));
+  sh.Put(60, 1, '4'); sh.Put(61, 1, '6'); sh.Put(62, 1, '8');
+  FillSeriesFrom(sh, NormRange(60, 1, 65, 1), False, 3);
+  Check(Raw(sh, 65, 1) = '14', 'three numbers keep their step: ' + Raw(sh, 65, 1));
+
   { @ }
   Check(TypedEntry('@SUM(A1..A3)') = '=SUM(A1:A3)', 'the classic way');
   Check(TypedEntry('@SUM(A1:A3)+@AVG(B1..B2)') <> '', 'something else');
