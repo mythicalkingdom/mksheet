@@ -9,7 +9,9 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 |---|---|
 | uSheet | the worksheet: sparse cells (`TSheet`, `TCell`), range names, titles, column widths, the change journal (undo), `TRange`, addresses |
 | uFormula | formula text to a tree and back (the Release 2 dialect: `@SUM(A1..B2)`, `+A1*2`), the function registry, `TValue` |
-| uCalc | recalculation: natural, columnwise and rowwise order, iteration, circular references |
+| uCalc | recalculation: natural order by dependencies (only what a change affects, no recursion), columnwise and rowwise sweeps, iteration, circular references |
+| uDepGraph | the index of which formulas use which cells and ranges |
+| uLimits | the size of a worksheet: classic 256 x 8192 or full 16384 x 1,048,576 (a variable a program sets once) |
 | uCellFmt | number formats and how a cell is shown (Fixed, Sci, Currency, Comma, Percent, Date and so on) |
 | uDates | serial dates and times (with the 1900 leap-year quirk of the classic programs), the international settings |
 | uFuncLib, uFnCore, uFnTime, uFnFin | the @function library (math, string, date and time, financial, lookup, database) |

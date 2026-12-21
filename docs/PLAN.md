@@ -11,7 +11,13 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
 
 ## Steps
 1. **Extract the engine** (done): the terminal-free units of mkspread, with their tests, unchanged in behaviour.
-2. **Workbook:** several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
+2. **The calculator and the size** (done): the sheet size is a setting (`uLimits`; the classic size by default); the calculator
+   keeps an index of what depends on what and recalculates only what a change affects, in order, without recursion.  Measured
+   with `make bench N=1000000` (1,000,000 cells, 50,000 formulas): an edit of one cell and its recalculation takes 1 ms (188 ms when
+   everything was recalculated); a chain of 400,000 dependent cells 1 s (it overflowed the stack at about 10,000 before); a full
+   recalculation of 50,000 formulas 200 ms; memory about 200 bytes a cell.  Still to do for speed: a running total
+   `SUM($A$1:A5000)` is calculated from scratch each time (a prefix cache), and the memory per cell.
+2b. **Workbook:** several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
    the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
 3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The
    Release 2 dialect stays for mkspread and for `.WK1` files.
