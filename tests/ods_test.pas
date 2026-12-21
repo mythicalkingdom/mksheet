@@ -72,6 +72,73 @@ begin
 end;
 
 { looks: styles, formats, widths, heights, merged cells; number formats against what LibreOffice shows }
+procedure NameAndFreezeTests(const dir: string);
+var
+  bk, b2: TWorkbook;
+  calc, calc2: TCalc;
+  sh: TSheet;
+  g: TRange;
+  lines: TStringList;
+  f: string;
+begin
+  bk := TWorkbook.Create;
+  sh := bk.Add('Costs');
+  bk.Add('My other');
+  calc := TCalc.CreateBook(bk);
+  sh.Put(1, 1, '10'); sh.Put(2, 1, '20'); sh.Put(3, 1, '30');
+  sh.SetName('Prices', NormRange(1, 1, 3, 1));
+  sh.SetName('Corner', NormRange(2, 2, 2, 2));
+  sh.Put(1, 3, '=SUM(Prices)');
+  sh.Layout.FreezeRows := 2;
+  sh.Layout.FreezeCols := 1;
+  bk[1].Layout.FreezeRows := 1;
+  calc.Recalc;
+  f := dir + 'names.ods';
+  SaveOds(bk, f);
+  b2 := TWorkbook.Create;
+  b2.Add('x');
+  calc2 := TCalc.CreateBook(b2);
+  LoadOds(b2, f);
+  calc2.Recalc;
+  Check(b2[0].FindName('Prices', g) and (g.R1 = 1) and (g.R2 = 3) and (g.C1 = 1) and (g.C2 = 1), 'a name comes back');
+  Check(b2[0].FindName('Corner', g) and (g.R1 = 2) and (g.C1 = 2), 'a one cell name');
+  Check(Num(b2[0], 1, 3) = 60, 'the formula with the name');
+  Check((b2[0].Layout.FreezeRows = 2) and (b2[0].Layout.FreezeCols = 1) and (b2[1].Layout.FreezeRows = 1) and (b2[1].Layout.FreezeCols = 0), 'frozen panes come back');
+  calc2.Free;
+  b2.Free;
+  if FileExists('/usr/bin/soffice') then
+  begin
+    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false,1', '--outdir', dir, f]), 'LibreOffice reads the names file');
+    lines := TStringList.Create;
+    try
+      if FileExists(dir + 'names-Costs.csv') then lines.LoadFromFile(dir + 'names-Costs.csv')
+      else if FileExists(dir + 'names.csv') then lines.LoadFromFile(dir + 'names.csv');
+      Check((lines.Count > 0) and (Pos('60', lines[0]) > 0), 'LibreOffice resolves the name: ' + lines.Text);
+    finally
+      lines.Free;
+    end;
+    { and LibreOffice keeps the names when it saves again }
+    ForceDirectories(dir + 'again');
+    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'ods', '--outdir', dir + 'again', f]), 'LibreOffice saves it again');
+    b2 := TWorkbook.Create;
+    b2.Add('x');
+    calc2 := TCalc.CreateBook(b2);
+    if FileExists(dir + 'again' + PathDelim + 'names.ods') then
+    begin
+      LoadOds(b2, dir + 'again' + PathDelim + 'names.ods');
+      calc2.Recalc;
+      Check(b2[0].FindName('Prices', g) and (g.R2 = 3), 'its name: ' + IntToStr(b2[0].NameCount));
+      { headless LibreOffice has no view, so it writes no view settings: the frozen panes cannot be checked this way }
+    end
+    else
+      Check(False, 'LibreOffice wrote the file again');
+    calc2.Free;
+    b2.Free;
+  end;
+  calc.Free;
+  bk.Free;
+end;
+
 procedure StyleTests(const dir: string);
 const
   Codes: array[0..15] of string = ('0.00', '#,##0', '0%', '0.0%', '000', '#,##0.00', '0.00E+00', '"Total: "0.0',
@@ -320,6 +387,7 @@ begin
   calc.Free;
   book.Free;
   StyleTests(dir);
+  NameAndFreezeTests(dir);
   FormulaDialect := fdClassic;
   WriteLn(Total - Fails, '/', Total, ' checks passed');
   if Fails > 0 then Halt(1);

@@ -30,7 +30,7 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
    sheets, protection; cached values of formulas from other producers are recalculated instead.
 5. **Styles** (first part done: `uStyles`, `uNumFmt`; ODS read and write of cell styles, number formats, column widths, row heights, merged
    cells; the number formats are checked against what LibreOffice shows for 16 codes): `TSheet.Layout` holds the look of a sheet, the
-   workbook a table of styles.  Insert, delete, copy, move and sort carry styles, sizes and merges along (`layout_test`).  Still to do: column and row
+   workbook a table of styles.  Insert, delete, copy, move and sort carry styles, sizes and merges along (`layout_test`).  Names of ranges and frozen panes are in the ODS file too (checked: LibreOffice resolves the names; its view settings cannot be checked headless).  Still to do: column and row
    default styles, named cell styles, conditional formats, frozen panes in the file, fonts in the ODS font table, themes.
 6. **CSV and clipboard** (done: `uCsv`; checked against LibreOffice's reading of the same text): delimiter guess, quotes and line breaks in
    fields, entries typed or pasted become numbers, percentages, ISO dates and times, truth values, formulas or text; export as plain values or

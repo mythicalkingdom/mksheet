@@ -360,6 +360,72 @@ begin
   if Length(a) > 1 then Quick(0, High(a));
 end;
 
+function OdsSheetRef(const sheet: string): string;
+begin
+  Result := '$''' + StringReplace(sheet, '''', '''''', [rfReplaceAll]) + '''';
+end;
+
+function OdsAddr(const sheet: string; r, c: Integer): string;
+begin
+  Result := OdsSheetRef(sheet) + '.$' + ColName(c) + '$' + IntToStr(r);
+end;
+
+function NamesXml(sh: TSheet; const sheet: string): string;
+var
+  list: TStringList;
+  i: Integer;
+  g: TRange;
+begin
+  Result := '';
+  list := TStringList.Create;
+  try
+    sh.NameList(list);
+    for i := 0 to list.Count - 1 do
+      if sh.FindName(list[i], g) then
+        Result := Result + '<table:named-range table:name="' + XmlEsc(list[i]) + '" table:base-cell-address="' + OdsAddr(sheet, g.R1, g.C1) +
+          '" table:cell-range-address="' + OdsAddr(sheet, g.R1, g.C1) + ':.$' + ColName(g.C2) + '$' + IntToStr(g.R2) + '"/>';
+  finally
+    list.Free;
+  end;
+  if Result <> '' then Result := '<table:named-expressions>' + Result + '</table:named-expressions>'#10;
+end;
+
+function SettingsXml(book: TWorkbook): string;
+var
+  i: Integer;
+  lay: TSheetLayout;
+  s, items: string;
+
+  function Item(const name, typ, value: string): string;
+  begin
+    Result := '<config:config-item config:name="' + name + '" config:type="' + typ + '">' + value + '</config:config-item>';
+  end;
+
+begin
+  Result := '';
+  s := '';
+  for i := 0 to book.Count - 1 do
+  begin
+    lay := book[i].Layout;
+    if (lay.FreezeRows = 0) and (lay.FreezeCols = 0) then continue;
+    items := '';
+    if lay.FreezeCols > 0 then
+      items := items + Item('HorizontalSplitMode', 'short', '2') + Item('HorizontalSplitPosition', 'int', IntToStr(lay.FreezeCols)) +
+        Item('PositionRight', 'int', IntToStr(lay.FreezeCols));
+    if lay.FreezeRows > 0 then
+      items := items + Item('VerticalSplitMode', 'short', '2') + Item('VerticalSplitPosition', 'int', IntToStr(lay.FreezeRows)) +
+        Item('PositionBottom', 'int', IntToStr(lay.FreezeRows));
+    items := items + Item('ActiveSplitRange', 'short', '2');
+    s := s + '<config:config-item-map-entry config:name="' + XmlEsc(book.Names[i]) + '">' + items + '</config:config-item-map-entry>';
+  end;
+  if s = '' then exit;
+  Result := '<?xml version="1.0" encoding="UTF-8"?>'#10 +
+    '<office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" office:version="1.2">' +
+    '<office:settings><config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views">' +
+    '<config:config-item-map-entry>' + Item('ViewId', 'string', 'view1') + '<config:config-item-map-named config:name="Tables">' + s +
+    '</config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>'#10;
+end;
+
 procedure WriteSheet(m: TStream; sh: TSheet; const name: string; names: TStyleNames);
 var
   cells: TList;
@@ -505,6 +571,7 @@ begin
         PutString(m, '<table:table-row>' + row + '</table:table-row>'#10);
       lastRow := r;
     end;
+    PutString(m, NamesXml(sh, name));
     PutString(m, '</table:table>'#10);
   finally
     seen.Free;
@@ -518,7 +585,11 @@ var
   z: TZipper;
   i: Integer;
   names: TStyleNames;
+  sett: string;
+  mset: TMemoryStream;
 begin
+  mset := TMemoryStream.Create;
+  sett := '';
   mc := TMemoryStream.Create;
   mm := TMemoryStream.Create;
   mmime := TMemoryStream.Create;
@@ -547,13 +618,18 @@ begin
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
       '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" office:version="1.2">' +
       '<office:styles/></office:document-styles>'#10);
+    if SettingsXml(book) <> '' then
+    begin
+      PutString(mset, SettingsXml(book));
+      sett := ' <manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/>'#10;
+    end;
     PutString(mm,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
       '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'#10 +
       ' <manifest:file-entry manifest:full-path="/" manifest:media-type="' + Mime + '"/>'#10 +
       ' <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'#10 +
       ' <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>'#10 +
-      '</manifest:manifest>'#10);
+      sett + '</manifest:manifest>'#10);
     mmime.Position := 0;
     mm.Position := 0;
     mc.Position := 0;
@@ -562,6 +638,11 @@ begin
     z.Entries.AddFileEntry(mm, 'META-INF/manifest.xml');
     z.Entries.AddFileEntry(mc, 'content.xml');
     z.Entries.AddFileEntry(ms, 'styles.xml');
+    if mset.Size > 0 then
+    begin
+      mset.Position := 0;
+      z.Entries.AddFileEntry(mset, 'settings.xml');
+    end;
     if FileExists(fileName) then DeleteFile(fileName);
     z.SaveToFile(fileName);
   finally
@@ -571,6 +652,7 @@ begin
     mm.Free;
     mmime.Free;
     ms.Free;
+    mset.Free;
   end;
 end;
 
@@ -1229,6 +1311,122 @@ begin
   end;
 end;
 
+{ $Sheet.$A$1 or $'My sheet'.A1 or .A1: the sheet name ('' none) and the cell }
+function ParseOdsAddr(const s: string; out sheet: string; out r, c: Integer): Boolean;
+var
+  t: string;
+  i, p: Integer;
+begin
+  Result := False;
+  sheet := '';
+  t := s;
+  if (t <> '') and (t[1] = '$') then Delete(t, 1, 1);
+  if (t <> '') and (t[1] = '''') then
+  begin
+    i := 2;
+    while i <= Length(t) do
+    begin
+      if t[i] = '''' then
+      begin
+        if (i < Length(t)) and (t[i + 1] = '''') then begin sheet := sheet + ''''; Inc(i, 2); continue; end
+        else break;
+      end;
+      sheet := sheet + t[i];
+      Inc(i);
+    end;
+    t := Copy(t, i + 2, MaxInt);
+  end
+  else
+  begin
+    p := Pos('.', t);
+    if p > 0 then begin sheet := Copy(t, 1, p - 1); t := Copy(t, p + 1, MaxInt); end;
+  end;
+  t := StringReplace(t, '$', '', [rfReplaceAll]);
+  i := 1;
+  c := 0;
+  while (i <= Length(t)) and (UpCase(t[i]) in ['A'..'Z']) do begin c := c * 26 + Ord(UpCase(t[i])) - 64; Inc(i); end;
+  r := StrToIntDef(Copy(t, i, 12), 0);
+  Result := (c > 0) and (r > 0) and (c <= MaxCol) and (r <= MaxRow);
+end;
+
+procedure ReadNames(book: TWorkbook; owner: TSheet; list: TDOMNode);
+var
+  n: TDOMNode;
+  addr, a, b, sa, sb: string;
+  p, r1, c1, r2, c2: Integer;
+  sh: TSheet;
+begin
+  if list = nil then exit;
+  n := list.FirstChild;
+  while n <> nil do
+  begin
+    if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'table:named-range') then
+    begin
+      addr := Attr(n, 'table:cell-range-address');
+      p := Pos(':', addr);
+      if p = 0 then begin a := addr; b := addr; end else begin a := Copy(addr, 1, p - 1); b := Copy(addr, p + 1, MaxInt); end;
+      if ParseOdsAddr(a, sa, r1, c1) and ParseOdsAddr(b, sb, r2, c2) then
+      begin
+        sh := owner;
+        if sa <> '' then sh := book.Find(sa);
+        if sh <> nil then sh.SetName(Attr(n, 'table:name'), NormRange(r1, c1, r2, c2));
+      end;
+    end;
+    n := n.NextSibling;
+  end;
+end;
+
+procedure ReadFreezeIn(book: TWorkbook; x: TDOMNode);
+var
+  k, e, it: TDOMNode;
+  sh: TSheet;
+  hm, vm, hp, vp: Integer;
+  nm, v: string;
+begin
+  k := x.FirstChild;
+  while k <> nil do
+  begin
+    if k.NodeType = ELEMENT_NODE then
+    begin
+      if (UTF8Encode(k.NodeName) = 'config:config-item-map-named') and (Attr(k, 'config:name') = 'Tables') then
+      begin
+        e := k.FirstChild;
+        while e <> nil do
+        begin
+          if (e.NodeType = ELEMENT_NODE) and (UTF8Encode(e.NodeName) = 'config:config-item-map-entry') then
+          begin
+            sh := book.Find(Attr(e, 'config:name'));
+            hm := 0; vm := 0; hp := 0; vp := 0;
+            it := e.FirstChild;
+            while it <> nil do
+            begin
+              if (it.NodeType = ELEMENT_NODE) and (UTF8Encode(it.NodeName) = 'config:config-item') then
+              begin
+                nm := Attr(it, 'config:name');
+                v := UTF8Encode(it.TextContent);
+                if nm = 'HorizontalSplitMode' then hm := StrToIntDef(v, 0)
+                else if nm = 'VerticalSplitMode' then vm := StrToIntDef(v, 0)
+                else if nm = 'HorizontalSplitPosition' then hp := StrToIntDef(v, 0)
+                else if nm = 'VerticalSplitPosition' then vp := StrToIntDef(v, 0);
+              end;
+              it := it.NextSibling;
+            end;
+            if sh <> nil then
+            begin
+              if hm = 2 then sh.Layout.FreezeCols := hp;
+              if vm = 2 then sh.Layout.FreezeRows := vp;
+            end;
+          end;
+          e := e.NextSibling;
+        end;
+      end
+      else
+        ReadFreezeIn(book, k);
+    end;
+    k := k.NextSibling;
+  end;
+end;
+
 procedure LoadOds(book: TWorkbook; const fileName: string);
 var
   sink: TZipSink;
@@ -1240,8 +1438,9 @@ var
   i, row, col: Integer;
   name: string;
   sh: TSheet;
-  sdoc: TXMLDocument;
+  sdoc, setdoc: TXMLDocument;
 begin
+  setdoc := nil;
   if FormulaDialect <> fdOpen then raise Exception.Create('OpenDocument needs the OpenFormula dialect');
   sink := TZipSink.Create;
   uz := TUnZipper.Create;
@@ -1303,7 +1502,16 @@ begin
       ReadColumns(book[i], TDOMNode(tables[i]), col);
       ReadRows(book[i], TDOMNode(tables[i]), row);
     end;
+    for i := 0 to tables.Count - 1 do
+      ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));
+    ReadNames(book, nil, ss.FindNode('table:named-expressions'));
+    if sink.Get('settings.xml') <> nil then
+    begin
+      setdoc := ParseXml(sink.Get('settings.xml'));
+      ReadFreezeIn(book, setdoc.DocumentElement);
+    end;
   finally
+    setdoc.Free;
     FreeAndNil(Ctx);
     sdoc.Free;
     doc.Free;
