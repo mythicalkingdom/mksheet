@@ -210,7 +210,7 @@ var
   d: Double;
 begin
   Result := raw;
-  if (raw = '') or not (raw[1] in ValueStarts) or IsNumberLiteral(raw, d) then exit;
+  if (raw = '') or not FormulaStart(raw[1]) or IsNumberLiteral(raw, d) then exit;
   if CompileFormula(raw, f, pos) then
   begin
     Result := f.MappedText(m);

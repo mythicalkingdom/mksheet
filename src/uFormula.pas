@@ -48,6 +48,7 @@ type
     Str: string;
     IsLabel: Boolean;       { came from a text cell: counts as 0 in arithmetic }
     IsEmpty: Boolean;       { came from an empty cell }
+    IsBool: Boolean;        { a truth value (OpenFormula): the number is 1 or 0 }
   end;
 
   TAccumulator = class
@@ -168,6 +169,25 @@ function ArgNumber(node: TNode; src: TCellSource; out d: Double; out bad: TValue
 function ArgString(node: TNode; src: TCellSource; out s: string; out bad: TValue): Boolean;
 { the rectangle an argument stands for: a range, a single cell or a range name }
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+
+{ The formula language of the program: the Release 2 one (@SUM(A1..B2), formulas start with
+  + - ( @ # $ or a digit) or OpenFormula (=SUM(A1:B2;C3), formulas start with =).  A program
+  sets it once, before any formula is read. }
+type
+  TFormulaDialect = (fdClassic, fdOpen);
+var
+  FormulaDialect: TFormulaDialect = fdClassic;
+
+{ does a cell entry starting with this character count as a formula (before it is read) }
+function FormulaStart(ch: Char): Boolean;
+
+{ OpenFormula function names.  SetOFName gives an existing function an OpenFormula name (it
+  must act the same); RegisterOFFunc adds one that has no Release 2 counterpart.
+  returnsBool: the result is a truth value. }
+procedure SetOFName(const name, ofName: string; returnsBool: Boolean = False);
+procedure RegisterOFFunc(const ofName: string; minArgs, maxArgs: Integer; proc: TFuncProc;
+                         returnsBool: Boolean = False);
+function FindOFFunc(const ofName: string): Integer;
 
 var
   SheetDirectory: TSheetDirectory = nil;
@@ -309,6 +329,8 @@ type
     Opcode: Integer;           { number in the worksheet file format }
     IsList: Boolean;           { file stores an argument-count byte }
     RangeMask: Integer;        { bit n set: argument n is a range, stored as a range token }
+    OFName: string;            { the OpenFormula name, '' if it has none }
+    Bool: Boolean;             { OpenFormula: the result is a truth value }
   end;
 
   TFuncNode = class(TNode)
@@ -331,6 +353,7 @@ begin
   Result.Str := '';
   Result.IsLabel := False;
   Result.IsEmpty := False;
+  Result.IsBool := False;
   if IsNan(d) or IsInfinite(d) then Result.Kind := vkErr;
 end;
 
@@ -441,7 +464,10 @@ end;
 
 function TStrNode.ToText: string;
 begin
-  Result := '"' + Value + '"';
+  if FormulaDialect = fdOpen then
+    Result := '"' + StringReplace(Value, '"', '""', [rfReplaceAll]) + '"'
+  else
+    Result := '"' + Value + '"';
 end;
 
 function TRefNode.Eval(src: TCellSource): TValue;
@@ -476,7 +502,7 @@ begin
   if (A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '') then exit('@ERR');
   s := B.ToText;
   if B.Sheet <> 0 then Delete(s, 1, Length(SheetPrefix(B.Sheet)));      { Sheet.A1..B2 }
-  Result := A.ToText + '..' + s;
+  if FormulaDialect = fdOpen then Result := A.ToText + ':' + s else Result := A.ToText + '..' + s;
 end;
 
 function TParenNode.Eval(src: TCellSource): TValue;
@@ -500,12 +526,14 @@ begin
   if Op = '+' then exit(v);                { unary plus changes nothing (ASSUMED) }
   if not Numeric(v, d) then exit(ErrValue);
   if Op = '-' then Result := NumValue(-d)
+  else if Op = '%' then Result := NumValue(d / 100)
   else if d = 0 then Result := NumValue(1)       { #NOT# }
   else Result := NumValue(0);
 end;
 
 function TUnaryNode.ToText: string;
 begin
+  if Op = '%' then exit(Operand.ToText + '%');
   Result := Op + Operand.ToText;
 end;
 
@@ -534,6 +562,15 @@ begin
   end;
 end;
 
+{ a number or truth value as the text & makes of it }
+function TextOfNumber(const v: TValue): string;
+begin
+  if v.IsBool then
+    if v.Num <> 0 then Result := 'TRUE' else Result := 'FALSE'
+  else
+    Result := NumToRaw(v.Num);
+end;
+
 function TBinaryNode.Eval(src: TCellSource): TValue;
 var
   l, r: TValue;
@@ -548,8 +585,10 @@ begin
 
   if Op = '&' then
   begin
-    if l.Kind = vkStr then s := l.Str else if l.IsEmpty then s := '' else exit(ErrValue);
-    if r.Kind = vkStr then t := r.Str else if r.IsEmpty then t := '' else exit(ErrValue);
+    if l.Kind = vkStr then s := l.Str else if l.IsEmpty then s := ''
+    else if FormulaDialect = fdOpen then s := TextOfNumber(l) else exit(ErrValue);
+    if r.Kind = vkStr then t := r.Str else if r.IsEmpty then t := ''
+    else if FormulaDialect = fdOpen then t := TextOfNumber(r) else exit(ErrValue);
     exit(StrValue(s + t));
   end;
 
@@ -562,7 +601,9 @@ begin
     else if Op = '>' then z := Ord(cmp > 0)
     else if Op = '<=' then z := Ord(cmp <= 0)
     else z := Ord(cmp >= 0);
-    exit(NumValue(z));
+    Result := NumValue(z);
+    Result.IsBool := FormulaDialect = fdOpen;
+    exit;
   end;
 
   if not (Numeric(l, x) and Numeric(r, y)) then exit(ErrValue);
@@ -612,6 +653,42 @@ begin
   Funcs[i].Opcode := opcode;
   Funcs[i].IsList := isList;
   Funcs[i].RangeMask := 0;
+  Funcs[i].OFName := '';
+  Funcs[i].Bool := False;
+end;
+
+function FormulaStart(ch: Char): Boolean;
+begin
+  if FormulaDialect = fdOpen then Result := ch = '=' else Result := ch in ['0'..'9', '+', '-', '.', '@', '(', '#', '$'];
+end;
+
+procedure SetOFName(const name, ofName: string; returnsBool: Boolean);
+var
+  i: Integer;
+begin
+  for i := 0 to High(Funcs) do
+    if Funcs[i].Name = name then
+    begin
+      Funcs[i].OFName := ofName;
+      Funcs[i].Bool := returnsBool;
+      exit;
+    end;
+  raise Exception.Create('no such function: ' + name);
+end;
+
+procedure RegisterOFFunc(const ofName: string; minArgs, maxArgs: Integer; proc: TFuncProc; returnsBool: Boolean);
+begin
+  RegisterFunc('OF:' + ofName, minArgs, maxArgs, -1, False, proc);
+  SetOFName('OF:' + ofName, ofName, returnsBool);
+end;
+
+function FindOFFunc(const ofName: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Funcs) do
+    if Funcs[i].OFName = ofName then exit(i);
+  Result := -1;
 end;
 
 procedure SetFuncRangeArgs(const name: string; mask: Integer);
@@ -639,12 +716,23 @@ begin
   src.Active := 0;
   Result := Funcs[Def].Proc(Args, src);
   src.Active := old;
+  if Funcs[Def].Bool and (FormulaDialect = fdOpen) and (Result.Kind = vkNum) then Result.IsBool := True;
 end;
 
 function TFuncNode.ToText: string;
 var
   i: Integer;
 begin
+  if (FormulaDialect = fdOpen) and (Funcs[Def].OFName <> '') then
+  begin
+    Result := Funcs[Def].OFName + '(';
+    for i := 0 to High(Args) do
+    begin
+      if i > 0 then Result := Result + ';';
+      Result := Result + Args[i].ToText;
+    end;
+    exit(Result + ')');
+  end;
   Result := '@' + Funcs[Def].Name;
   if (Length(Args) = 0) and (Funcs[Def].MaxArgs = 0) then exit;
   Result := Result + '(';
@@ -828,6 +916,7 @@ end;
 function TFormula.Refresh: string;
 begin
   FText := FRoot.ToText;
+  if FormulaDialect = fdOpen then FText := '=' + FText;
   Result := FText;
 end;
 
@@ -910,7 +999,9 @@ begin
   if (not m.Applies(A.Sheet)) or ((A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '')) then exit(ToText);
   r1 := A.Row; c1 := A.Col; r2 := B.Row; c2 := B.Col;
   if not m.MapRange(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol) then exit('@ERR');
-  Result := SheetPrefix(A.Sheet) + RefText(r1, c1, A.AbsRow, A.AbsCol) + '..' + RefText(r2, c2, B.AbsRow, B.AbsCol);
+  Result := SheetPrefix(A.Sheet) + RefText(r1, c1, A.AbsRow, A.AbsCol);
+  if FormulaDialect = fdOpen then Result := Result + ':' else Result := Result + '..';
+  Result := Result + RefText(r2, c2, B.AbsRow, B.AbsCol);
 end;
 
 function TParenNode.Mapped(m: TRefMapper): string;
@@ -920,6 +1011,7 @@ end;
 
 function TUnaryNode.Mapped(m: TRefMapper): string;
 begin
+  if Op = '%' then exit(Operand.Mapped(m) + '%');
   Result := Op + Operand.Mapped(m);
 end;
 
@@ -932,6 +1024,16 @@ function TFuncNode.Mapped(m: TRefMapper): string;
 var
   i: Integer;
 begin
+  if (FormulaDialect = fdOpen) and (Funcs[Def].OFName <> '') then
+  begin
+    Result := Funcs[Def].OFName + '(';
+    for i := 0 to High(Args) do
+    begin
+      if i > 0 then Result := Result + ';';
+      Result := Result + Args[i].Mapped(m);
+    end;
+    exit(Result + ')');
+  end;
   Result := '@' + Funcs[Def].Name;
   if (Length(Args) = 0) and (Funcs[Def].MaxArgs = 0) then exit;
   Result := Result + '(';
@@ -1008,6 +1110,12 @@ end;
 procedure TUnaryNode.Emit(w: TRpnWriter);
 begin
   Operand.Emit(w);
+  if Op = '%' then
+  begin
+    w.PutNumber(100);
+    w.PutOp(BinaryOpcode('/'));
+    exit;
+  end;
   if Elide then exit;
   if Op = '-' then w.PutOp(8)
   else if Op = '+' then w.PutOp(23)
@@ -1039,6 +1147,7 @@ procedure TFuncNode.Emit(w: TRpnWriter);
 var
   i: Integer;
 begin
+  if Funcs[Def].Opcode < 0 then begin w.PutFunc(32, 0, False); exit; end;     { no counterpart in a worksheet file }
   for i := 0 to High(Args) do
     if ((Funcs[Def].RangeMask shr i) and 1) <> 0 then
       EmitAsRange(Args[i], w)
@@ -1616,12 +1725,16 @@ end;
 function TFormula.MappedText(m: TRefMapper): string;
 begin
   Result := FRoot.Mapped(m);
+  if FormulaDialect = fdOpen then Result := '=' + Result;
 end;
+
+{$I uFormulaOpen.inc}
 
 function CompileFormula(const text: string; out f: TFormula; out errPos: Integer): Boolean;
 var
   parser: TParser;
 begin
+  if FormulaDialect = fdOpen then exit(CompileOpen(text, f, errPos));
   f := TFormula.Create;
   errPos := 0;
   parser := TParser.Create(text, f.FPool);

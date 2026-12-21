@@ -322,7 +322,7 @@ begin
     else
       Result := 'ERR';
     end
-  else if (cell.Raw <> '') and (cell.Raw[1] in ValueStarts) then
+  else if (cell.Raw <> '') and FormulaStart(cell.Raw[1]) then
     Result := 'ERR'                  { text that is neither a number nor a valid formula }
   else
     Result := cell.Raw;

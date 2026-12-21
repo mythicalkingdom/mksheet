@@ -348,7 +348,8 @@ begin
     v := NumValue(d);
     exit(True);
   end;
-  if not (t[1] in ValueStarts) then t := '+' + t;
+  if not FormulaStart(t[1]) then
+    if FormulaDialect = fdOpen then t := '=' + t else t := '+' + t;
   if CompileFormula(t, f, pos) then
   begin
     try

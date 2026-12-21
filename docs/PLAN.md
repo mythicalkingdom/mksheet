@@ -17,6 +17,12 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
    everything was recalculated); a chain of 400,000 dependent cells 1 s (it overflowed the stack at about 10,000 before); a full
    recalculation of 50,000 formulas 200 ms; memory about 200 bytes a cell.  Still to do for speed: a running total
    `SUM($A$1:A5000)` is calculated from scratch each time (a prefix cache), and the memory per cell.
+3a. **OpenFormula dialect** (first part done): `FormulaDialect := fdOpen` (set once by the program) makes the formula reader and writer use
+   OpenFormula: `=SUM(A1:B2;Sheet2.C3)`, `$Sheet1.A1`, `[.A1:.B2]` (the file form), `"a""b"`, `50%`, `TRUE()`, `&` on numbers, comparisons give
+   truth values (`TValue.IsBool`).  Functions: a Release 2 function that acts the same gets its OpenFormula name (`SetOFName`), the others
+   are written in `uFnOpen` (IF AND OR NOT CONCATENATE ISBLANK ISERROR IFERROR PRODUCT COUNT COUNTA POWER INT MOD ROUND ROUNDUP ROUNDDOWN
+   CHOOSE MID FIND ...).  Still to do: the long tail of functions (text, date, statistics, lookup, financial, matrix), error kinds
+   (#DIV/0! #N/A #VALUE! #REF! #NAME? #NUM!), text-to-number conversion rules, array formulas, display of truth values in uCellFmt.
 2b. **Workbook** (done: `uWorkbook`, sheet-qualified references, dependencies and calculation across sheets, rename/delete/move; still to do: row/column insert, delete and copy that also rewrite references on the other sheets, workbook-wide names, a sheet delete that can be undone): several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
    the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
 3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The

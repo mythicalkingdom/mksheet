@@ -265,7 +265,7 @@ var
 begin
   Raw := s;
   FreeAndNil(Formula);
-  if (s = '') or not (s[1] in ValueStarts) or IsNumberLiteral(s, d) then exit;
+  if (s = '') or not FormulaStart(s[1]) or IsNumberLiteral(s, d) then exit;
   if CompileFormula(s, f, pos) then
   begin
     Formula := f;

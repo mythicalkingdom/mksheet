@@ -21,7 +21,7 @@ unit uFuncLib;
 
 interface
 
-uses uFnCore, uFnTime, uFnFin;
+uses uFnCore, uFnTime, uFnFin, uFnOpen;
 
 implementation
 
