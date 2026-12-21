@@ -338,12 +338,22 @@ var
   m: TCopyMapper;
   i, j, w, s: Integer;
   raw: string;
+  sty: array of Word;
 begin
   Result := '';
   w := g.C2 - g.C1 + 1;
   if Length(order) <> g.R2 - g.R1 + 1 then exit('Internal error: bad row order');
   if Int64(Length(order)) * w > MaxEditCells then exit('Range too large for this version');
   Snapshot(sh, g, snap);
+  if sh.Layout.StyleCount > 0 then
+  begin
+    SetLength(sty, Length(order) * w);
+    for i := 0 to High(order) do
+      for j := 0 to w - 1 do
+        if order[i] >= 0 then sty[i * w + j] := sh.Layout.StyleIndex(g.R1 + order[i], g.C1 + j) else sty[i * w + j] := 0;
+    for i := 0 to High(order) do
+      for j := 0 to w - 1 do sh.Layout.SetStyleIndex(g.R1 + i, g.C1 + j, sty[i * w + j]);
+  end;
   m := TCopyMapper.Create;
   try
     m.DC := 0;
@@ -377,6 +387,7 @@ var
   targetsR, targetsC: array of Integer;
   nT, t: Integer;
   texts: array of string;
+  sty: array of Word;
 begin
   Result := '';
   h := src.R2 - src.R1 + 1;
@@ -436,6 +447,16 @@ begin
           if InBounds(nr, nc) then Store(sh, nr, nc, snap[i * w + j], texts[k]);
           Inc(k);
         end;
+    if sh.Layout.StyleCount > 0 then
+    begin
+      SetLength(sty, h * w);
+      for i := 0 to h - 1 do
+        for j := 0 to w - 1 do sty[i * w + j] := sh.Layout.StyleIndex(src.R1 + i, src.C1 + j);
+      for t := 0 to nT - 1 do
+        for i := 0 to h - 1 do
+          for j := 0 to w - 1 do
+            if InBounds(targetsR[t] + i, targetsC[t] + j) then sh.Layout.SetStyleIndex(targetsR[t] + i, targetsC[t] + j, sty[i * w + j]);
+    end;
   finally
     m.Free;
   end;
@@ -468,6 +489,7 @@ begin
     for i := 0 to h - 1 do
       for j := 0 to w - 1 do
         Store(sh, toR + i, toC + j, snap[i * w + j], snap[i * w + j].Raw);
+    sh.Layout.CopyStyles(src.R1, src.C1, src.R2, src.C2, toR, toC, True);
     { cells vacated by the move are not "overwritten": only the destination
       cells that were not part of the source are }
     RewriteAll(sh, m);
@@ -664,6 +686,7 @@ begin
     m.Free;
   end;
   AdjustTitles(sh, True, at, count);
+  sh.Layout.InsertLines(True, at, count);
 end;
 
 function InsertCols(sh: TSheet; at, count: Integer): string;
@@ -694,6 +717,7 @@ begin
     m.Free;
   end;
   AdjustTitles(sh, False, at, count);
+  sh.Layout.InsertLines(False, at, count);
 end;
 
 function DeleteRows(sh: TSheet; r1, r2: Integer): string;
@@ -719,6 +743,7 @@ begin
     m.Free;
   end;
   AdjustTitles(sh, True, r1, -n);
+  sh.Layout.DeleteLines(True, r1, r2);
 end;
 
 function DeleteCols(sh: TSheet; c1, c2: Integer): string;
@@ -752,6 +777,7 @@ begin
     m.Free;
   end;
   AdjustTitles(sh, False, c1, -n);
+  sh.Layout.DeleteLines(False, c1, c2);
 end;
 
 end.

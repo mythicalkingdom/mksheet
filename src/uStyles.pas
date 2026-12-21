@@ -76,6 +76,8 @@ type
     FRows: TSizeMap;
     FMerges: array of TMerge;
     FOwnTable: Boolean;
+    procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
   public
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
@@ -90,6 +92,7 @@ type
     procedure SetStyle(r, c: Integer; const s: TCellStyle);
     { the keys (row shl 16 or column) of the cells that have a style other than the default }
     function StyledKeys: TInt64Array;
+    function StyleCount: Integer;
     function ColWidth(c: Integer): Double;               { points; the default when not set }
     function ColWidthIsSet(c: Integer): Boolean;
     procedure SetColWidth(c: Integer; w: Double);        { 0 resets }
@@ -104,6 +107,12 @@ type
     procedure RemoveMergeAt(r, c: Integer);
     { the merged area a cell belongs to }
     function MergeAt(r, c: Integer; out m: TMerge): Boolean;
+    { rows or columns come in (the new ones are blank) or go out; styles, sizes and merges move with the cells }
+    procedure InsertLines(isRow: Boolean; at, count: Integer);
+    procedure DeleteLines(isRow: Boolean; first, last: Integer);
+    { the styles of a block go to another place (the target block is cleared first); with move the source is cleared }
+    procedure CopyStyles(r1, c1, r2, c2, toR, toC: Integer; move: Boolean);
+    procedure ClearStyles(r1, c1, r2, c2: Integer);
   end;
 
 function DefaultCellStyle: TCellStyle;
@@ -112,6 +121,8 @@ function ColorToText(c: Integer): string;           { #rrggbb or '' }
 function TextToColor(const s: string): Integer;     { -1 when it is no colour }
 
 implementation
+
+uses Math, uLimits;
 
 function DefaultCellStyle: TCellStyle;
 var
@@ -250,6 +261,11 @@ begin
   SetStyleIndex(r, c, Styles.Intern(s));
 end;
 
+function TSheetLayout.StyleCount: Integer;
+begin
+  Result := FCells.Count;
+end;
+
 function TSheetLayout.StyledKeys: TInt64Array;
 var
   k: Int64;
@@ -379,6 +395,156 @@ begin
       exit(True);
     end;
   Result := False;
+end;
+
+{ the new place of line x after lines come in at (count) or go out (at..last); 0: it is gone }
+function ShiftLine(x, at, count: Integer; del: Boolean; last: Integer): Integer;
+begin
+  if not del then
+  begin
+    if x >= at then Result := x + count else Result := x;
+  end
+  else if x < at then Result := x
+  else if x <= last then Result := 0
+  else Result := x - (last - at + 1);
+end;
+
+procedure RemapSizes(sizes: TSizeMap; at, count: Integer; del: Boolean; last, limit: Integer);
+var
+  keys: TIntArray;
+  vals: array of Double;
+  i, n, k, nk: Integer;
+begin
+  n := sizes.Count;
+  SetLength(keys, n);
+  SetLength(vals, n);
+  i := 0;
+  for k in sizes.Keys do begin keys[i] := k; Inc(i); end;
+  for i := 0 to n - 1 do vals[i] := sizes[keys[i]];
+  sizes.Clear;
+  for i := 0 to n - 1 do
+  begin
+    nk := ShiftLine(keys[i], at, count, del, last);
+    if (nk >= 1) and (nk <= limit) then sizes.AddOrSetValue(nk, vals[i]);
+  end;
+end;
+
+procedure TSheetLayout.RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  keys: TInt64Array;
+  vals: array of Word;
+  i, r, c: Integer;
+begin
+  keys := StyledKeys;
+  SetLength(vals, Length(keys));
+  for i := 0 to High(keys) do vals[i] := FCells[keys[i]];
+  FCells.Clear;
+  for i := 0 to High(keys) do
+  begin
+    r := Integer(keys[i] shr 16);
+    c := Integer(keys[i] and $FFFF);
+    if isRow then r := ShiftLine(r, at, count, del, last) else c := ShiftLine(c, at, count, del, last);
+    if (r >= 1) and (c >= 1) and (r <= MaxRow) and (c <= MaxCol) then FCells.AddOrSetValue((Int64(r) shl 16) or c, vals[i]);
+  end;
+end;
+
+procedure TSheetLayout.RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  old: array of TMerge;
+  i, a, b: Integer;
+  m: TMerge;
+begin
+  old := FMerges;
+  FMerges := nil;
+  for i := 0 to High(old) do
+  begin
+    m := old[i];
+    if isRow then begin a := m.R1; b := m.R2; end else begin a := m.C1; b := m.C2; end;
+    if not del then
+    begin
+      { inserting inside a merge makes it larger }
+      if a >= at then Inc(a, count);
+      if b >= at then Inc(b, count);
+    end
+    else
+    begin
+      { deleting: the lines of the merge that remain }
+      if (a >= at) and (a <= last) then a := at else if a > last then Dec(a, last - at + 1);
+      if (b >= at) and (b <= last) then b := at - 1 else if b > last then Dec(b, last - at + 1);
+      if b < a then continue;
+    end;
+    if isRow then begin m.R1 := a; m.R2 := b; end else begin m.C1 := a; m.C2 := b; end;
+    if (m.R1 = m.R2) and (m.C1 = m.C2) then continue;
+    SetLength(FMerges, Length(FMerges) + 1);
+    FMerges[High(FMerges)] := m;
+  end;
+end;
+
+procedure TSheetLayout.InsertLines(isRow: Boolean; at, count: Integer);
+begin
+  if count <= 0 then exit;
+  RemapCells(isRow, at, count, False, 0);
+  if isRow then RemapSizes(FRows, at, count, False, 0, MaxRow) else RemapSizes(FCols, at, count, False, 0, MaxCol);
+  RemapMerges(isRow, at, count, False, 0);
+  if isRow and (at <= FreezeRows) then Inc(FreezeRows, count);
+  if (not isRow) and (at <= FreezeCols) then Inc(FreezeCols, count);
+end;
+
+procedure TSheetLayout.DeleteLines(isRow: Boolean; first, last: Integer);
+var
+  n: Integer;
+begin
+  if last < first then exit;
+  n := last - first + 1;
+  RemapCells(isRow, first, n, True, last);
+  if isRow then RemapSizes(FRows, first, n, True, last, MaxRow) else RemapSizes(FCols, first, n, True, last, MaxCol);
+  RemapMerges(isRow, first, n, True, last);
+  if isRow and (FreezeRows >= first) then FreezeRows := Max(first - 1, FreezeRows - n);
+  if (not isRow) and (FreezeCols >= first) then FreezeCols := Max(first - 1, FreezeCols - n);
+end;
+
+procedure TSheetLayout.ClearStyles(r1, c1, r2, c2: Integer);
+var
+  keys: TInt64Array;
+  i, r, c: Integer;
+begin
+  keys := StyledKeys;
+  for i := 0 to High(keys) do
+  begin
+    r := Integer(keys[i] shr 16);
+    c := Integer(keys[i] and $FFFF);
+    if (r >= r1) and (r <= r2) and (c >= c1) and (c <= c2) then FCells.Remove(keys[i]);
+  end;
+end;
+
+procedure TSheetLayout.CopyStyles(r1, c1, r2, c2, toR, toC: Integer; move: Boolean);
+var
+  keys: TInt64Array;
+  vals: array of Word;
+  i, r, c, n: Integer;
+begin
+  keys := StyledKeys;
+  n := 0;
+  SetLength(vals, Length(keys));
+  for i := 0 to High(keys) do
+  begin
+    r := Integer(keys[i] shr 16);
+    c := Integer(keys[i] and $FFFF);
+    if (r >= r1) and (r <= r2) and (c >= c1) and (c <= c2) then
+    begin
+      keys[n] := keys[i];
+      vals[n] := FCells[keys[i]];
+      Inc(n);
+    end;
+  end;
+  if move then ClearStyles(r1, c1, r2, c2);
+  ClearStyles(toR, toC, toR + (r2 - r1), toC + (c2 - c1));
+  for i := 0 to n - 1 do
+  begin
+    r := Integer(keys[i] shr 16) - r1 + toR;
+    c := Integer(keys[i] and $FFFF) - c1 + toC;
+    if (r >= 1) and (c >= 1) and (r <= MaxRow) and (c <= MaxCol) then FCells.AddOrSetValue((Int64(r) shl 16) or c, vals[i]);
+  end;
 end;
 
 end.
