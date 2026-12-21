@@ -28,12 +28,15 @@ unit uCalc;
 
 interface
 
-uses Classes, uSheet, uFormula, uDepGraph;
+uses Classes, uSheet, uFormula, uDepGraph, uWorkbook;
 
 type
   TCalc = class
   private
-    FSheet: TSheet;
+    FSheet: TSheet;                  { the first sheet: the settings (order, iterations, manual) are its }
+    FBook: TWorkbook;
+    FOwnBook: Boolean;
+    FBookVer: Cardinal;
     FSource: TCellSource;
     FPass: Integer;
     FCircular: Boolean;
@@ -41,13 +44,19 @@ type
     FGraph: TDepGraph;
     FGraphValid: Boolean;
     FNamesVer: Cardinal;
-    procedure Evaluate(cell: TCell);
-    function ResolveName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
+    procedure Evaluate(sheet: TSheet; cell: TCell);
+    function Pending: Boolean;
+    function AnyAllChanged: Boolean;
+    procedure ClearLogs;
+    function ResolveName(sheet: Integer; const name: string; out r1, c1, r2, c2: Integer): Boolean;
     procedure RunNatural(full: Boolean);
     procedure RunSweeps;
   public
     NeedsCalc: Boolean;               { manual mode and something changed }
+    { one sheet on its own (formulas cannot name other sheets) }
     constructor Create(ASheet: TSheet);
+    { all the sheets of a workbook }
+    constructor CreateBook(ABook: TWorkbook);
     destructor Destroy; override;
     procedure Recalc;                 { everything, now }
     { what the changes since the last calculation affect, and the volatile @functions (@NOW, @RAND ...) }
@@ -59,6 +68,7 @@ type
     { Called after a command: recalculates (automatic) or flags (manual). }
     procedure SheetChanged;
     property Circular: Boolean read FCircular;
+    property Book: TWorkbook read FBook;
   end;
 
 implementation
@@ -69,9 +79,11 @@ type
   TCalcSource = class(TCellSource)
   private
     FCalc: TCalc;
-    FSheet: TSheet;
+    FHome: TSheet;
   public
     constructor Create(ACalc: TCalc; ASheet: TSheet);
+    function Cur: TSheet;
+    property Home: TSheet read FHome write FHome;
     function CellValue(r, c: Integer): TValue; override;
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
@@ -88,26 +100,35 @@ constructor TCalcSource.Create(ACalc: TCalc; ASheet: TSheet);
 begin
   inherited Create;
   FCalc := ACalc;
-  FSheet := ASheet;
+  FHome := ASheet;
 end;
 
-function ValueOfCell(cell: TCell; calc: TCalc): TValue; forward;
+function TCalcSource.Cur: TSheet;
+begin
+  if Active = 0 then exit(FHome);
+  Result := FCalc.FBook.ById(Active);
+end;
+
+function ValueOfCell(sheet: TSheet; cell: TCell; calc: TCalc): TValue; forward;
 
 function TCalcSource.CellInfo(const attr: string; r, c: Integer): TValue;
 var
   cell: TCell;
+  sh: TSheet;
   p: Char;
   t, a: string;
   d: Double;
 begin
-  cell := FSheet.Find(r, c);
+  sh := Cur;
+  if sh = nil then exit(ErrValue);
+  cell := sh.Find(r, c);
   if attr = 'address' then
     exit(StrValue('$' + ColLetter(c) + '$' + IntToStr(r)));
   if attr = 'col' then exit(NumValue(c));
   if attr = 'row' then exit(NumValue(r));
-  if attr = 'width' then exit(NumValue(FSheet.ColWidth(c)));
+  if attr = 'width' then exit(NumValue(sh.ColWidth(c)));
   if attr = 'protect' then exit(NumValue(1));          { cells are protected by default }
-  if attr = 'filename' then exit(StrValue(FSheet.FileName));
+  if attr = 'filename' then exit(StrValue(sh.FileName));
   if attr = 'type' then
   begin
     if (cell = nil) or (cell.Raw = '') then exit(StrValue('b'));
@@ -122,12 +143,12 @@ begin
   if attr = 'contents' then
   begin
     if (cell = nil) or (cell.Raw = '') then exit(EmptyValue);
-    exit(ValueOfCell(cell, FCalc));
+    exit(ValueOfCell(sh, cell, FCalc));
   end;
   if attr = 'format' then
   begin
-    if cell = nil then a := FormatTag(FSheet.GlobalFmt)
-    else a := FormatTag(EffectiveFormat(cell, FSheet));
+    if cell = nil then a := FormatTag(sh.GlobalFmt)
+    else a := FormatTag(EffectiveFormat(cell, sh));
     exit(StrValue(a));
   end;
   Result := ErrValue;
@@ -135,15 +156,15 @@ end;
 
 procedure TCalcSource.PointerCell(out r, c: Integer);
 begin
-  r := FSheet.PointerRow;
-  c := FSheet.PointerCol;
+  r := FHome.PointerRow;
+  c := FHome.PointerCol;
 end;
 
 function TCalcSource.LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
 var
   r: TRange;
 begin
-  Result := FSheet.FindName(name, r);
+  Result := FHome.FindName(name, r);
   if Result then
   begin
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
@@ -153,10 +174,13 @@ end;
 function TCalcSource.CellValue(r, c: Integer): TValue;
 var
   cell: TCell;
+  sh: TSheet;
 begin
-  cell := FSheet.Find(r, c);
+  sh := Cur;
+  if sh = nil then exit(ErrValue);
+  cell := sh.Find(r, c);
   if (cell = nil) or (cell.Raw = '') then exit(EmptyValue);
-  Result := ValueOfCell(cell, FCalc);
+  Result := ValueOfCell(sh, cell, FCalc);
 end;
 
 type
@@ -164,6 +188,7 @@ type
     R1, C1, R2, C2: Integer;
     Acc: TAccumulator;
     Src: TCalcSource;
+    Sh: TSheet;
   end;
   PRangeCtx = ^TRangeCtx;
 
@@ -174,7 +199,7 @@ begin
   ctx := PRangeCtx(data);
   if (cell.Row < ctx^.R1) or (cell.Row > ctx^.R2) or (cell.Col < ctx^.C1) or (cell.Col > ctx^.C2) then exit;
   if cell.Raw = '' then exit;
-  ctx^.Acc.Add(ValueOfCell(cell, ctx^.Src.FCalc));
+  ctx^.Acc.Add(ValueOfCell(ctx^.Sh, cell, ctx^.Src.FCalc));
 end;
 
 procedure TCalcSource.Accumulate(r1, c1, r2, c2: Integer; acc: TAccumulator);
@@ -183,15 +208,18 @@ var
   cell: TCell;
   ctx: TRangeCtx;
   area: Int64;
+  sh: TSheet;
 begin
+  sh := Cur;
+  if sh = nil then exit;
   area := Int64(r2 - r1 + 1) * (c2 - c1 + 1);
-  if area <= 4 * Int64(FSheet.Count) + 64 then
+  if area <= 4 * Int64(sh.Count) + 64 then
   begin
     for c := c1 to c2 do
       for r := r1 to r2 do
       begin
-        cell := FSheet.Find(r, c);
-        if (cell <> nil) and (cell.Raw <> '') then acc.Add(ValueOfCell(cell, FCalc));
+        cell := sh.Find(r, c);
+        if (cell <> nil) and (cell.Raw <> '') then acc.Add(ValueOfCell(sh, cell, FCalc));
       end;
   end
   else
@@ -200,17 +228,18 @@ begin
     ctx.R1 := r1; ctx.C1 := c1; ctx.R2 := r2; ctx.C2 := c2;
     ctx.Acc := acc;
     ctx.Src := Self;
-    FSheet.EachCell(@VisitInRange, @ctx);
+    ctx.Sh := sh;
+    sh.EachCell(@VisitInRange, @ctx);
   end;
 end;
 
-function ValueOfCell(cell: TCell; calc: TCalc): TValue;
+function ValueOfCell(sheet: TSheet; cell: TCell; calc: TCalc): TValue;
 var
   d: Double;
 begin
   if cell.Formula <> nil then
   begin
-    calc.Evaluate(cell);
+    calc.Evaluate(sheet, cell);
     exit(cell.Val);
   end;
   if (cell.Raw <> '') and (cell.Raw[1] in LabelPrefixes) then
@@ -230,29 +259,77 @@ end;
 constructor TCalc.Create(ASheet: TSheet);
 begin
   inherited Create;
+  FBook := TWorkbook.Create(False);
+  FOwnBook := True;
+  FBook.Adopt(ASheet, 'Sheet1');
   FSheet := ASheet;
+  FBookVer := FBook.Version;
   FSource := TCalcSource.Create(Self, ASheet);
   FGraph := TDepGraph.Create(@ResolveName);
   ASheet.TrackChanges := True;
 end;
 
-destructor TCalc.Destroy;
+constructor TCalc.CreateBook(ABook: TWorkbook);
+var
+  i: Integer;
 begin
-  FSheet.TrackChanges := False;
+  inherited Create;
+  FBook := ABook;
+  FSheet := ABook[0];
+  FSource := TCalcSource.Create(Self, FSheet);
+  FGraph := TDepGraph.Create(@ResolveName);
+  for i := 0 to ABook.Count - 1 do ABook[i].TrackChanges := True;
+end;
+
+destructor TCalc.Destroy;
+var
+  i: Integer;
+begin
+  for i := 0 to FBook.Count - 1 do FBook[i].TrackChanges := False;
   FGraph.Free;
   FSource.Free;
+  if FOwnBook then FBook.Free;
   inherited Destroy;
 end;
 
-function TCalc.ResolveName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
+function TCalc.ResolveName(sheet: Integer; const name: string; out r1, c1, r2, c2: Integer): Boolean;
 var
   r: TRange;
+  sh: TSheet;
 begin
-  Result := FSheet.FindName(name, r);
+  Result := False;
+  sh := FBook.ById(sheet);
+  if sh = nil then exit;
+  Result := sh.FindName(name, r);
   if Result then
   begin
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
   end;
+end;
+
+function TCalc.Pending: Boolean;
+var
+  i: Integer;
+begin
+  for i := 0 to FBook.Count - 1 do
+    if (FBook[i].ChangeCount > 0) or FBook[i].AllChanged then exit(True);
+  Result := False;
+end;
+
+function TCalc.AnyAllChanged: Boolean;
+var
+  i: Integer;
+begin
+  for i := 0 to FBook.Count - 1 do
+    if FBook[i].AllChanged then exit(True);
+  Result := False;
+end;
+
+procedure TCalc.ClearLogs;
+var
+  i: Integer;
+begin
+  for i := 0 to FBook.Count - 1 do FBook[i].ClearChangeLog;
 end;
 
 function TCalc.EvalText(const text: string; out v: TValue): Boolean;
@@ -286,12 +363,18 @@ end;
 function TCalc.EvalFormula(f: TFormula): TValue;
 begin
   { what a macro or a prompt sees is up to date, unless the worksheet is in manual mode }
-  if (not FSheet.RecalcManual) and ((FSheet.ChangeCount > 0) or FSheet.AllChanged) then RecalcChanged;
+  if (not FSheet.RecalcManual) and Pending then RecalcChanged;
   FNaturalPass := FSheet.RecalcOrder = roNatural;
+  TCalcSource(FSource).Home := FSheet;
+  FSource.Active := 0;
   Result := f.Eval(FSource);
 end;
 
-procedure TCalc.Evaluate(cell: TCell);
+procedure TCalc.Evaluate(sheet: TSheet; cell: TCell);
+var
+  src: TCalcSource;
+  oldHome: TSheet;
+  oldActive: Integer;
 begin
   if not FNaturalPass then exit;        { ordered sweeps use current values }
   if not cell.Dirty then exit;
@@ -300,10 +383,17 @@ begin
     FCircular := True;                  { keep the value it had before }
     exit;
   end;
+  src := TCalcSource(FSource);
+  oldHome := src.Home;
+  oldActive := src.Active;
+  src.Home := sheet;
+  src.Active := 0;
   cell.Visiting := True;
-  cell.Val := cell.Formula.Eval(FSource);
+  cell.Val := cell.Formula.Eval(src);
   cell.Visiting := False;
   cell.Dirty := False;
+  src.Home := oldHome;
+  src.Active := oldActive;
 end;
 
 procedure Collect(cell: TCell; data: Pointer);
@@ -324,37 +414,51 @@ begin
 end;
 
 { columnwise and rowwise order: sweep the formulas in that order with whatever the cells
-  hold at that moment, as many times as the iteration count says }
+  hold at that moment, as many times as the iteration count says (sheet by sheet) }
 procedure TCalc.RunSweeps;
 var
   cells: TList;
   col: TCollect;
-  it, i: Integer;
+  it, i, s: Integer;
   cell: TCell;
+  src: TCalcSource;
 begin
   FCircular := False;
   NeedsCalc := False;
+  src := TCalcSource(FSource);
   cells := TList.Create;
   try
     col.List := cells;
-    FSheet.EachCell(@Collect, @col);
-    if FSheet.RecalcOrder = roColumnwise then cells.Sort(@ByColumn) else cells.Sort(@ByRow);
     FNaturalPass := False;
-    for it := 1 to FSheet.Iterations do
-      for i := 0 to cells.Count - 1 do
-      begin
-        cell := TCell(cells[i]);
-        cell.Val := cell.Formula.Eval(FSource);
-      end;
+    for s := 0 to FBook.Count - 1 do
+    begin
+      cells.Clear;
+      FBook[s].EachCell(@Collect, @col);
+      if FSheet.RecalcOrder = roColumnwise then cells.Sort(@ByColumn) else cells.Sort(@ByRow);
+      src.Home := FBook[s];
+      src.Active := 0;
+      for it := 1 to FSheet.Iterations do
+        for i := 0 to cells.Count - 1 do
+        begin
+          cell := TCell(cells[i]);
+          cell.Val := cell.Formula.Eval(FSource);
+        end;
+    end;
+    src.Home := FSheet;
   finally
     cells.Free;
   end;
   FGraphValid := False;                 { the index is not kept in the ordered modes }
-  FSheet.ClearChangeLog;
+  ClearLogs;
 end;
 
 type
   TKeyMap = specialize TDictionary<Int64, Integer>;
+
+function GKey(sheet, r, c: Integer): Int64; inline;
+begin
+  Result := (Int64(sheet) shl 40) or (Int64(r) shl 16) or c;
+end;
 
 { Natural order: only the cells that can be affected are calculated, in the order of their
   dependencies, without recursion (a chain a million cells long is fine).  Cells that are part of
@@ -362,7 +466,7 @@ type
   circle), as often as the iteration count says.  full: every formula, not only what changed. }
 procedure TCalc.RunNatural(full: Boolean);
 var
-  all, cellList, rest: TList;
+  all, cellList, sheetList, rest: TList;
   col: TCollect;
   keys, work, deps, changed: TKeyList;
   idx, seen: TKeyMap;
@@ -370,15 +474,23 @@ var
   eCount: Integer;
   indeg, start, adj, queue, pos: array of Integer;
   done: array of Boolean;
-  i, j, m, head, tail, srcIdx, dst, it: Integer;
+  i, j, k, m, head, tail, srcIdx, dst, it: Integer;
   key, dkey: Int64;
   cell, c2: TCell;
+  sh: TSheet;
   vol: TInt64Array;
+  namesVer: Cardinal;
+  src: TCalcSource;
 
   { the place of the formula in keys; it is added (and marked) when it is new; -1: not a formula }
   function Place(k: Int64; out c: TCell): Integer;
+  var
+    s: TSheet;
   begin
-    c := FSheet.Find(Integer(k shr 16), Integer(k and $FFFF));
+    s := FBook.ById(Integer(k shr 40));
+    c := nil;
+    if s = nil then exit(-1);
+    c := s.Find(Integer((k shr 16) and $FFFFFF), Integer(k and $FFFF));
     if (c = nil) or (c.Formula = nil) then exit(-1);
     if not idx.TryGetValue(k, Result) then
     begin
@@ -386,6 +498,7 @@ var
       idx.Add(k, Result);
       keys.Add(k);
       cellList.Add(c);
+      sheetList.Add(s);
       c.Dirty := True;
       work.Add(k);
     end;
@@ -407,8 +520,10 @@ begin
   FCircular := False;
   NeedsCalc := False;
   FNaturalPass := True;
+  src := TCalcSource(FSource);
   all := TList.Create;
   cellList := TList.Create;
+  sheetList := TList.Create;
   rest := TList.Create;
   keys := TKeyList.Create;
   work := TKeyList.Create;
@@ -418,45 +533,66 @@ begin
   seen := TKeyMap.Create;
   try
     col.List := all;
+    namesVer := 0;
+    for i := 0 to FBook.Count - 1 do
+    begin
+      Inc(namesVer, FBook[i].NamesVersion);
+      FBook[i].TrackChanges := True;
+    end;
     { 1. the index of what depends on what, brought up to date with what changed }
-    if (not FGraphValid) or (FNamesVer <> FSheet.NamesVersion) or FSheet.AllChanged or
-       (FGraph.Stale > 2 * FGraph.Live + 100000) then
+    if (not FGraphValid) or (FNamesVer <> namesVer) or (FBookVer <> FBook.Version) or
+       (FGraph.Stale > 2 * FGraph.Live + 100000) or AnyAllChanged then
     begin
       FGraph.Clear;
-      FSheet.EachCell(@Collect, @col);
-      for i := 0 to all.Count - 1 do
+      for k := 0 to FBook.Count - 1 do
       begin
-        cell := TCell(all[i]);
-        FGraph.Add((Int64(cell.Row) shl 16) or cell.Col, cell.Formula);
+        sh := FBook[k];
+        all.Clear;
+        sh.EachCell(@Collect, @col);
+        for i := 0 to all.Count - 1 do
+        begin
+          cell := TCell(all[i]);
+          FGraph.Add(GKey(sh.SheetId, cell.Row, cell.Col), cell.Formula);
+        end;
       end;
-      FSheet.ClearChangeLog;
-      FNamesVer := FSheet.NamesVersion;
+      ClearLogs;
+      FNamesVer := namesVer;
+      FBookVer := FBook.Version;
       FGraphValid := True;
       full := True;
     end
     else
     begin
-      for i := 0 to FSheet.ChangeCount - 1 do
+      for k := 0 to FBook.Count - 1 do
       begin
-        key := FSheet.ChangeLog[i];
-        if seen.ContainsKey(key) then continue;
-        seen.Add(key, 0);
-        changed.Add(key);
-        cell := FSheet.Find(Integer(key shr 16), Integer(key and $FFFF));
-        if (cell <> nil) and (cell.Formula <> nil) then FGraph.Add(key, cell.Formula)
-        else FGraph.Remove(key);
+        sh := FBook[k];
+        for i := 0 to sh.ChangeCount - 1 do
+        begin
+          key := (Int64(sh.SheetId) shl 40) or sh.ChangeLog[i];
+          if seen.ContainsKey(key) then continue;
+          seen.Add(key, 0);
+          changed.Add(key);
+          cell := sh.Find(Integer(sh.ChangeLog[i] shr 16), Integer(sh.ChangeLog[i] and $FFFF));
+          if (cell <> nil) and (cell.Formula <> nil) then FGraph.Add(key, cell.Formula)
+          else FGraph.Remove(key);
+        end;
       end;
-      FSheet.ClearChangeLog;
-      if full then FSheet.EachCell(@Collect, @col);
+      ClearLogs;
     end;
 
     { 2. the cells to calculate: the changed formulas, the volatile ones, or all }
     if full then
     begin
-      for i := 0 to all.Count - 1 do
+      for k := 0 to FBook.Count - 1 do
       begin
-        cell := TCell(all[i]);
-        Place((Int64(cell.Row) shl 16) or cell.Col, c2);
+        sh := FBook[k];
+        all.Clear;
+        sh.EachCell(@Collect, @col);
+        for i := 0 to all.Count - 1 do
+        begin
+          cell := TCell(all[i]);
+          Place(GKey(sh.SheetId, cell.Row, cell.Col), c2);
+        end;
       end;
     end
     else
@@ -476,7 +612,7 @@ begin
       Inc(head);
       if not idx.TryGetValue(key, srcIdx) then srcIdx := -1;
       deps.Clear;
-      FGraph.Dependents(Integer(key shr 16), Integer(key and $FFFF), deps);
+      FGraph.Dependents(Integer(key shr 40), Integer((key shr 16) and $FFFFFF), Integer(key and $FFFF), deps);
       for j := 0 to deps.Count - 1 do
       begin
         dkey := deps[j];
@@ -520,7 +656,9 @@ begin
       cell := TCell(cellList[i]);
       if cell.Dirty then
       begin
-        cell.Val := cell.Formula.Eval(FSource);
+        src.Home := TSheet(sheetList[i]);
+        src.Active := 0;
+        cell.Val := cell.Formula.Eval(src);
         cell.Dirty := False;
       end;
       done[i] := True;
@@ -535,18 +673,20 @@ begin
         end;
       end;
     end;
+    src.Home := FSheet;
+    src.Active := 0;
 
     { 5. what is left is in a circle or depends on one: on demand, with the iterations }
     for i := 0 to m - 1 do
-      if not done[i] then rest.Add(cellList[i]);
+      if not done[i] then rest.Add(Pointer(PtrInt(i)));
     if rest.Count > 0 then
     begin
-      rest.Sort(@ByRow);
       for it := 1 to FSheet.Iterations do
       begin
         if it > 1 then
-          for i := 0 to rest.Count - 1 do TCell(rest[i]).Dirty := True;
-        for i := 0 to rest.Count - 1 do Evaluate(TCell(rest[i]));
+          for i := 0 to rest.Count - 1 do TCell(cellList[PtrInt(rest[i])]).Dirty := True;
+        for i := 0 to rest.Count - 1 do
+          Evaluate(TSheet(sheetList[PtrInt(rest[i])]), TCell(cellList[PtrInt(rest[i])]));
       end;
     end;
     for i := 0 to m - 1 do TCell(cellList[i]).Dirty := False;
@@ -558,6 +698,7 @@ begin
     work.Free;
     keys.Free;
     rest.Free;
+    sheetList.Free;
     cellList.Free;
     all.Free;
   end;
@@ -574,9 +715,18 @@ begin
 end;
 
 procedure TCalc.SheetChanged;
+var
+  i: Integer;
+  any: Boolean;
 begin
-  if not FSheet.Changed then exit;
-  FSheet.Changed := False;
+  any := False;
+  for i := 0 to FBook.Count - 1 do
+    if FBook[i].Changed then
+    begin
+      any := True;
+      FBook[i].Changed := False;
+    end;
+  if not any then exit;
   if FSheet.RecalcManual then NeedsCalc := True else RecalcChanged;
 end;
 

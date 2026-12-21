@@ -132,6 +132,7 @@ type
     { What changed, for the calculator (set TrackChanges and take the log with ClearChangeLog):
       the keys of the cells that were put, removed or reverted; AllChanged when it is not worth listing
       (cleared, reset, too many); NamesVersion counts changes of the range names. }
+    SheetId: Integer;                { the number the workbook gave it (1 on its own) }
     TrackChanges: Boolean;
     ChangeLog: array of Int64;
     ChangeCount: Integer;
@@ -312,6 +313,7 @@ begin
   GlobalLabelPrefix := '''';
   ZeroDisplay := True;
   Iterations := 1;
+  SheetId := 1;
 end;
 
 destructor TSheet.Destroy;

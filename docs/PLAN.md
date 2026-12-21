@@ -17,7 +17,7 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
    everything was recalculated); a chain of 400,000 dependent cells 1 s (it overflowed the stack at about 10,000 before); a full
    recalculation of 50,000 formulas 200 ms; memory about 200 bytes a cell.  Still to do for speed: a running total
    `SUM($A$1:A5000)` is calculated from scratch each time (a prefix cache), and the memory per cell.
-2b. **Workbook:** several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
+2b. **Workbook** (done: `uWorkbook`, sheet-qualified references, dependencies and calculation across sheets, rename/delete/move; still to do: row/column insert, delete and copy that also rewrite references on the other sheets, workbook-wide names, a sheet delete that can be undone): several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
    the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
 3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The
    Release 2 dialect stays for mkspread and for `.WK1` files.

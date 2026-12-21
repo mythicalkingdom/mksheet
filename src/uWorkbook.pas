@@ -1,0 +1,276 @@
+{ mksheet - the spreadsheet layer of the MK programs (no GUI, no terminal).
+  Copyright (C) 2026 The mksheet authors
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>. }
+
+{ Several sheets that formulas can refer to by name (Sheet2.A1, 'Q 1'.B2..C9).
+
+  Every sheet has a number that it keeps when it is renamed or moved; the formula tree
+  holds the number, the formula text the name.  A workbook that is created with
+  Names = True is the one formulas are read against (SheetDirectory in uFormula): one
+  such workbook at a time. }
+unit uWorkbook;
+{$mode objfpc}{$H+}
+
+interface
+
+uses Classes, SysUtils, uSheet, uFormula;
+
+type
+  TWorkbook = class(TSheetDirectory)
+  private
+    FSheets: TList;
+    FNames: TStringList;        { parallel to FSheets }
+    FOwned: array of Boolean;
+    FNextId: Integer;
+    FNamed: Boolean;
+    function GetCount: Integer;
+    function GetSheet(i: Integer): TSheet;
+    function GetName(i: Integer): string;
+    procedure Retext;
+  public
+    { raised on every change of the sheet list, name or order (the calculator rebuilds its index) }
+    Version: Cardinal;
+    constructor Create(named: Boolean = True);
+    destructor Destroy; override;
+    function IdOf(const name: string): Integer; override;
+    function NameOf(id: Integer): string; override;
+    { a new empty sheet; name '' gives Sheet1, Sheet2 ...; nil when the name is taken or not usable }
+    function Add(const name: string = ''): TSheet;
+    { takes a sheet that exists (not owned: the caller frees it) }
+    function Adopt(sheet: TSheet; const name: string): Boolean;
+    function ById(id: Integer): TSheet;
+    function Find(const name: string): TSheet;
+    function IndexOf(sheet: TSheet): Integer;
+    function Rename(sheet: TSheet; const newName: string): Boolean;
+    { the formulas that refer to the sheet become @ERR }
+    procedure Delete(sheet: TSheet);
+    procedure Move(from, to_: Integer);
+    function UsableName(const name: string): Boolean;
+    property Count: Integer read GetCount;
+    property Sheets[i: Integer]: TSheet read GetSheet; default;
+    property Names[i: Integer]: string read GetName;
+  end;
+
+implementation
+
+procedure CollectFormulaCells(cell: TCell; data: Pointer);
+begin
+  if cell.Formula <> nil then TList(data).Add(cell);
+end;
+
+constructor TWorkbook.Create(named: Boolean);
+begin
+  inherited Create;
+  FSheets := TList.Create;
+  FNames := TStringList.Create;
+  FNextId := 1;
+  FNamed := named;
+  if named then SheetDirectory := Self;
+end;
+
+destructor TWorkbook.Destroy;
+var
+  i: Integer;
+begin
+  if SheetDirectory = Self then SheetDirectory := nil;
+  for i := 0 to FSheets.Count - 1 do
+    if FOwned[i] then TSheet(FSheets[i]).Free;
+  FSheets.Free;
+  FNames.Free;
+  inherited Destroy;
+end;
+
+function TWorkbook.GetCount: Integer;
+begin
+  Result := FSheets.Count;
+end;
+
+function TWorkbook.GetSheet(i: Integer): TSheet;
+begin
+  Result := TSheet(FSheets[i]);
+end;
+
+function TWorkbook.GetName(i: Integer): string;
+begin
+  Result := FNames[i];
+end;
+
+function TWorkbook.IdOf(const name: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to FNames.Count - 1 do
+    if SameText(FNames[i], name) then exit(TSheet(FSheets[i]).SheetId);
+  Result := 0;
+end;
+
+function TWorkbook.NameOf(id: Integer): string;
+var
+  i: Integer;
+begin
+  for i := 0 to FSheets.Count - 1 do
+    if TSheet(FSheets[i]).SheetId = id then exit(FNames[i]);
+  Result := '';
+end;
+
+function TWorkbook.UsableName(const name: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := (name <> '') and (Length(name) <= 31) and (Find(name) = nil) and not IsCellAddress(name);
+  if not Result then exit;
+  for i := 1 to Length(name) do
+    if name[i] in ['[', ']', ':', '*', '?', '/', '\', #0..#31] then exit(False);
+  if (name[1] = '''') or (name[Length(name)] = '''') then exit(False);
+end;
+
+function TWorkbook.Add(const name: string): TSheet;
+var
+  n: string;
+  i: Integer;
+begin
+  n := name;
+  if n = '' then
+  begin
+    i := FSheets.Count + 1;
+    repeat
+      n := 'Sheet' + IntToStr(i);
+      Inc(i);
+    until Find(n) = nil;
+  end;
+  if not UsableName(n) then exit(nil);
+  Result := TSheet.Create;
+  Result.SheetId := FNextId;
+  Inc(FNextId);
+  FSheets.Add(Result);
+  FNames.Add(n);
+  SetLength(FOwned, FSheets.Count);
+  FOwned[FSheets.Count - 1] := True;
+  Inc(Version);
+end;
+
+function TWorkbook.Adopt(sheet: TSheet; const name: string): Boolean;
+begin
+  Result := UsableName(name) and (IndexOf(sheet) < 0);
+  if not Result then exit;
+  sheet.SheetId := FNextId;
+  Inc(FNextId);
+  FSheets.Add(sheet);
+  FNames.Add(name);
+  SetLength(FOwned, FSheets.Count);
+  FOwned[FSheets.Count - 1] := False;
+  Inc(Version);
+end;
+
+function TWorkbook.ById(id: Integer): TSheet;
+var
+  i: Integer;
+begin
+  for i := 0 to FSheets.Count - 1 do
+    if TSheet(FSheets[i]).SheetId = id then exit(TSheet(FSheets[i]));
+  Result := nil;
+end;
+
+function TWorkbook.Find(const name: string): TSheet;
+var
+  i: Integer;
+begin
+  for i := 0 to FNames.Count - 1 do
+    if SameText(FNames[i], name) then exit(TSheet(FSheets[i]));
+  Result := nil;
+end;
+
+function TWorkbook.IndexOf(sheet: TSheet): Integer;
+begin
+  Result := FSheets.IndexOf(sheet);
+end;
+
+{ the text of every formula again (after a rename or a delete) }
+procedure TWorkbook.Retext;
+var
+  i: Integer;
+  sh: TSheet;
+  list: TList;
+  cell: TCell;
+  txt: string;
+  k: Integer;
+begin
+  list := TList.Create;
+  try
+    for i := 0 to FSheets.Count - 1 do
+    begin
+      sh := TSheet(FSheets[i]);
+      list.Clear;
+      sh.EachCell(@CollectFormulaCells, list);
+      for k := 0 to list.Count - 1 do
+      begin
+        cell := TCell(list[k]);
+        txt := cell.Formula.Refresh;
+        if txt <> cell.Raw then sh.Put(cell.Row, cell.Col, txt);
+      end;
+    end;
+  finally
+    list.Free;
+  end;
+end;
+
+function TWorkbook.Rename(sheet: TSheet; const newName: string): Boolean;
+var
+  i: Integer;
+begin
+  i := IndexOf(sheet);
+  if i < 0 then exit(False);
+  if SameText(FNames[i], newName) then
+    Result := newName <> ''
+  else
+    Result := UsableName(newName);
+  if not Result then exit;
+  FNames[i] := newName;
+  Inc(Version);
+  Retext;
+end;
+
+procedure TWorkbook.Delete(sheet: TSheet);
+var
+  i: Integer;
+begin
+  i := IndexOf(sheet);
+  if (i < 0) or (FSheets.Count = 1) then exit;
+  if FOwned[i] then sheet.Free;
+  FSheets.Delete(i);
+  FNames.Delete(i);
+  System.Move(FOwned[i + 1], FOwned[i], (FSheets.Count - i) * SizeOf(Boolean));
+  SetLength(FOwned, FSheets.Count);
+  Inc(Version);
+  Retext;
+end;
+
+procedure TWorkbook.Move(from, to_: Integer);
+var
+  o: Boolean;
+begin
+  if (from < 0) or (from >= FSheets.Count) or (to_ < 0) or (to_ >= FSheets.Count) or (from = to_) then exit;
+  o := FOwned[from];
+  FSheets.Move(from, to_);
+  FNames.Move(from, to_);
+  if from < to_ then
+    System.Move(FOwned[from + 1], FOwned[from], (to_ - from) * SizeOf(Boolean))
+  else
+    System.Move(FOwned[to_], FOwned[to_ + 1], (from - to_) * SizeOf(Boolean));
+  FOwned[to_] := o;
+  Inc(Version);
+end;
+
+end.

@@ -55,9 +55,22 @@ type
     procedure Add(const v: TValue); virtual; abstract;
   end;
 
-  { Supplies cell contents to a formula while it is evaluated. }
+  { The sheets of a workbook as the formula text sees them: a sheet is named in a formula
+    (Sheet2.A1, 'My sheet'.A1) and stands for a number in the formula tree (a sheet keeps its
+    number when it is renamed or moved).  0 is "the sheet the formula is on".  The workbook
+    sets SheetDirectory; without one, no formula can name a sheet. }
+  TSheetDirectory = class
+  public
+    function IdOf(const name: string): Integer; virtual; abstract;      { 0: no such sheet }
+    function NameOf(id: Integer): string; virtual; abstract;            { '': no such sheet }
+  end;
+
+  { Supplies cell contents to a formula while it is evaluated.  Active is the sheet that
+    CellValue, CellInfo and Accumulate read from (0: the sheet of the formula being
+    evaluated); a reference or a range argument sets it. }
   TCellSource = class
   public
+    Active: Integer;
     function CellValue(r, c: Integer): TValue; virtual; abstract;
     { resolves a range name; False when the name is not defined }
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; virtual; abstract;
@@ -74,6 +87,10 @@ type
     becomes @ERR in the formula text). }
   TRefMapper = class
   public
+    { the sheet being changed, and the sheet of the formula whose text is being rewritten
+      (0 = the sheet itself): only references into the changed sheet are mapped }
+    Sheet, Home: Integer;
+    function Applies(refSheet: Integer): Boolean;
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; virtual; abstract;
     { default: map both corners with MapCell, then put them in order }
     function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; virtual;
@@ -86,6 +103,9 @@ type
     procedure AddRange(r1, c1, r2, c2: Integer); virtual; abstract;
     procedure AddName(const name: string); virtual; abstract;     { a range name: the collector resolves it }
     procedure AddVolatile; virtual; abstract;                    { the value depends on something outside the cells (@NOW, @RAND) }
+    { the same on another sheet of the workbook (0: the formula's own sheet) }
+    procedure AddCellOn(sheet, r, c: Integer); virtual;
+    procedure AddRangeOn(sheet, r1, c1, r2, c2: Integer); virtual;
   end;
 
   TNode = class
@@ -113,6 +133,8 @@ type
     function MappedText(m: TRefMapper): string;
     procedure Emit(w: TRpnWriter);          { the formula as RPN, ending without a return }
     procedure CollectRefs(c: TRefCollector);
+    { the canonical text again, after a sheet was renamed }
+    function Refresh: string;
     property Text: string read FText;    { canonical text, e.g. +A1+B2 }
     property Root: TNode read FRoot;
   end;
@@ -146,6 +168,9 @@ function ArgNumber(node: TNode; src: TCellSource; out d: Double; out bad: TValue
 function ArgString(node: TNode; src: TCellSource; out s: string; out bad: TValue): Boolean;
 { the rectangle an argument stands for: a range, a single cell or a range name }
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+
+var
+  SheetDirectory: TSheetDirectory = nil;
 
 { ---- the @function table, for the file formats ---- }
 function FuncCount: Integer;
@@ -214,6 +239,7 @@ type
 
   TRefNode = class(TNode)
   public
+    Sheet: Integer;            { 0: the formula's own sheet }
     Row, Col: Integer;
     AbsRow, AbsCol: Boolean;
     procedure Refs(c: TRefCollector); override;
@@ -394,6 +420,8 @@ begin
   else Result := Chr(64 + (c - 1) div 26) + Chr(65 + (c - 1) mod 26);
 end;
 
+function SheetPrefix(id: Integer): string; forward;
+
 { ------------------------------------------------------------------ evaluation }
 
 function TNumNode.Eval(src: TCellSource): TValue;
@@ -417,13 +445,19 @@ begin
 end;
 
 function TRefNode.Eval(src: TCellSource): TValue;
+var
+  old: Integer;
 begin
+  old := src.Active;
+  src.Active := Sheet;
   Result := src.CellValue(Row, Col);
+  src.Active := old;
 end;
 
 function TRefNode.ToText: string;
 begin
-  Result := '';
+  if (Sheet <> 0) and (SheetPrefix(Sheet) = '') then exit('@ERR');
+  Result := SheetPrefix(Sheet);
   if AbsCol then Result := '$';
   Result := Result + ColText(Col);
   if AbsRow then Result := Result + '$';
@@ -436,8 +470,13 @@ begin
 end;
 
 function TRangeNode.ToText: string;
+var
+  s: string;
 begin
-  Result := A.ToText + '..' + B.ToText;
+  if (A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '') then exit('@ERR');
+  s := B.ToText;
+  if B.Sheet <> 0 then Delete(s, 1, Length(SheetPrefix(B.Sheet)));      { Sheet.A1..B2 }
+  Result := A.ToText + '..' + s;
 end;
 
 function TParenNode.Eval(src: TCellSource): TValue;
@@ -593,8 +632,13 @@ begin
 end;
 
 function TFuncNode.Eval(src: TCellSource): TValue;
+var
+  old: Integer;
 begin
+  old := src.Active;
+  src.Active := 0;
   Result := Funcs[Def].Proc(Args, src);
+  src.Active := old;
 end;
 
 function TFuncNode.ToText: string;
@@ -612,6 +656,39 @@ begin
   Result := Result + ')';
 end;
 
+
+procedure TRefCollector.AddCellOn(sheet, r, c: Integer);
+begin
+  AddCell(r, c);
+end;
+
+procedure TRefCollector.AddRangeOn(sheet, r1, c1, r2, c2: Integer);
+begin
+  AddRange(r1, c1, r2, c2);
+end;
+
+function TRefMapper.Applies(refSheet: Integer): Boolean;
+begin
+  if refSheet = 0 then refSheet := Home;
+  Result := refSheet = Sheet;
+end;
+
+{ Sheet. or 'Sheet name'. in front of a reference; '' for the own sheet }
+function SheetPrefix(id: Integer): string;
+var
+  n: string;
+  i: Integer;
+  plain: Boolean;
+begin
+  if id = 0 then exit('');
+  if SheetDirectory <> nil then n := SheetDirectory.NameOf(id) else n := '';
+  if n = '' then exit('');
+  plain := UpCase(n[1]) in ['A'..'Z', '_'];
+  for i := 1 to Length(n) do
+    if not (UpCase(n[i]) in ['A'..'Z', '0'..'9', '_']) then plain := False;
+  if plain and not IsCellAddress(n) then Result := n + '.'
+  else Result := '''' + StringReplace(n, '''', '''''', [rfReplaceAll]) + '''.';
+end;
 
 function RefText(r, c: Integer; absR, absC: Boolean): string;
 begin
@@ -675,8 +752,10 @@ end;
 function RangeOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
 begin
   Result := False;
+  src.Active := 0;
   if node is TRangeNode then
   begin
+    src.Active := TRangeNode(node).A.Sheet;
     r1 := TRangeNode(node).A.Row; c1 := TRangeNode(node).A.Col;
     r2 := TRangeNode(node).B.Row; c2 := TRangeNode(node).B.Col;
     Result := True;
@@ -689,6 +768,7 @@ function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boo
 begin
   if node is TRefNode then
   begin
+    src.Active := TRefNode(node).Sheet;
     r1 := TRefNode(node).Row; c1 := TRefNode(node).Col;
     r2 := r1; c2 := c1;
     exit(True);
@@ -728,6 +808,7 @@ function TNameNode.Eval(src: TCellSource): TValue;
 var
   r1, c1, r2, c2: Integer;
 begin
+  src.Active := 0;
   if not src.LookupName(Name, r1, c1, r2, c2) then exit(ErrValue);
   if (r1 = r2) and (c1 = c2) then
     Result := src.CellValue(r1, c1)
@@ -744,6 +825,12 @@ procedure TNode.Refs(c: TRefCollector);
 begin
 end;
 
+function TFormula.Refresh: string;
+begin
+  FText := FRoot.ToText;
+  Result := FText;
+end;
+
 procedure TFormula.CollectRefs(c: TRefCollector);
 begin
   if FRoot <> nil then FRoot.Refs(c);
@@ -751,12 +838,12 @@ end;
 
 procedure TRefNode.Refs(c: TRefCollector);
 begin
-  c.AddCell(Row, Col);
+  c.AddCellOn(Sheet, Row, Col);
 end;
 
 procedure TRangeNode.Refs(c: TRefCollector);
 begin
-  c.AddRange(A.Row, A.Col, B.Row, B.Col);
+  c.AddRangeOn(A.Sheet, A.Row, A.Col, B.Row, B.Col);
 end;
 
 procedure TNameNode.Refs(c: TRefCollector);
@@ -809,19 +896,21 @@ function TRefNode.Mapped(m: TRefMapper): string;
 var
   r, c: Integer;
 begin
+  if (not m.Applies(Sheet)) or ((Sheet <> 0) and (SheetPrefix(Sheet) = '')) then exit(ToText);
   r := Row;
   c := Col;
   if not m.MapCell(r, c, AbsRow, AbsCol) then exit('@ERR');
-  Result := RefText(r, c, AbsRow, AbsCol);
+  Result := SheetPrefix(Sheet) + RefText(r, c, AbsRow, AbsCol);
 end;
 
 function TRangeNode.Mapped(m: TRefMapper): string;
 var
   r1, c1, r2, c2: Integer;
 begin
+  if (not m.Applies(A.Sheet)) or ((A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '')) then exit(ToText);
   r1 := A.Row; c1 := A.Col; r2 := B.Row; c2 := B.Col;
   if not m.MapRange(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol) then exit('@ERR');
-  Result := RefText(r1, c1, A.AbsRow, A.AbsCol) + '..' + RefText(r2, c2, B.AbsRow, B.AbsCol);
+  Result := SheetPrefix(A.Sheet) + RefText(r1, c1, A.AbsRow, A.AbsCol) + '..' + RefText(r2, c2, B.AbsRow, B.AbsCol);
 end;
 
 function TParenNode.Mapped(m: TRefMapper): string;
@@ -888,11 +977,13 @@ end;
 
 procedure TRefNode.Emit(w: TRpnWriter);
 begin
+  if Sheet <> 0 then begin w.PutFunc(32, 0, False); exit; end;       { another sheet: not in a worksheet file }
   w.PutRef(Row, Col, AbsRow, AbsCol);
 end;
 
 procedure TRangeNode.Emit(w: TRpnWriter);
 begin
+  if A.Sheet <> 0 then begin w.PutFunc(32, 0, False); exit; end;
   w.PutRange(A.Row, A.Col, B.Row, B.Col, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol);
 end;
 
@@ -1030,6 +1121,7 @@ type
     function Peek: Char;
     function LookingAt(const w: string): Boolean;      { case-insensitive, at P }
     function TryRef(out ref: TRefNode): Boolean;
+    function TrySheet(out id: Integer): Boolean;
     function ParseNumber: TNode;
     function ParseString: TNode;
     function ParseFunc: TNode;
@@ -1142,6 +1234,49 @@ begin
   ref.AbsRow := ar;
   ref.AbsCol := ac;
   P := q;
+  Result := True;
+end;
+
+{ Name. or 'Name'. or $Name. in front of a reference, when it names a sheet }
+function TParser.TrySheet(out id: Integer): Boolean;
+var
+  q, st: Integer;
+  n: string;
+begin
+  Result := False;
+  id := 0;
+  if SheetDirectory = nil then exit;
+  q := P;
+  if (q <= Length(S)) and (S[q] = '$') then Inc(q);
+  if q > Length(S) then exit;
+  if S[q] = '''' then
+  begin
+    Inc(q);
+    n := '';
+    while q <= Length(S) do
+    begin
+      if S[q] = '''' then
+      begin
+        if (q < Length(S)) and (S[q + 1] = '''') then begin n := n + ''''; Inc(q, 2); continue; end;
+        break;
+      end;
+      n := n + S[q];
+      Inc(q);
+    end;
+    if (q > Length(S)) or (S[q] <> '''') then exit;
+    Inc(q);
+  end
+  else
+  begin
+    st := q;
+    if not (UpCase(S[q]) in ['A'..'Z', '_']) then exit;
+    while (q <= Length(S)) and (UpCase(S[q]) in ['A'..'Z', '0'..'9', '_']) do Inc(q);
+    n := Copy(S, st, q - st);
+  end;
+  if (q >= Length(S)) or (S[q] <> '.') or (S[q + 1] = '.') then exit;
+  id := SheetDirectory.IdOf(n);
+  if id = 0 then exit;
+  P := q + 1;
   Result := True;
 end;
 
@@ -1259,6 +1394,7 @@ var
   paren: TParenNode;
   q, t: Integer;
   r, c: Integer;
+  sid, sid2: Integer;
 begin
   SkipWs;
   if P > Length(S) then Fail(P);
@@ -1281,14 +1417,19 @@ begin
       end;
     '_':
       Result := ParseName;
-    '$', 'A'..'Z', 'a'..'z':
+    '$', 'A'..'Z', 'a'..'z', '''':
       begin
+        sid := 0;
+        q := P;
+        if not TrySheet(sid) and (S[P] = '''') then Fail(P);
         if not TryRef(ref) then
         begin
+          if sid <> 0 then Fail(q);
           if S[P] = '$' then Fail(P);
           Result := ParseName;
           exit;
         end;
+        ref.Sheet := sid;
         { range: ref..ref or ref.ref }
         q := P;
         if (q <= Length(S)) and (S[q] = '.') then
@@ -1297,8 +1438,10 @@ begin
           if (q <= Length(S)) and (S[q] = '.') then Inc(q);
           t := P;
           P := q;
+          if (sid <> 0) and TrySheet(sid2) and (sid2 <> sid) then Fail(q);
           if TryRef(ref2) then
           begin
+            ref2.Sheet := sid;
             rg := TRangeNode.Create;
             New(rg);
             { normalise corners }

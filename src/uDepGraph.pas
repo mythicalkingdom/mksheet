@@ -33,11 +33,12 @@ uses Classes, SysUtils, Generics.Collections, uFormula;
 
 type
   { resolves a range name for the formulas that use it }
-  TNameResolver = function(const name: string; out r1, c1, r2, c2: Integer): Boolean of object;
+  TNameResolver = function(sheet: Integer; const name: string; out r1, c1, r2, c2: Integer): Boolean of object;
 
   TDepEntry = record
     Formula: Int64;
     Ver: Integer;
+    Sheet: Integer;
     R1, C1, R2, C2: Integer;      { a range entry; for a point entry unused }
   end;
 
@@ -57,7 +58,7 @@ type
   TKeyList = specialize TList<Int64>;
   TRegMap = specialize TDictionary<Int64, TFormulaReg>;
   TVecMap = specialize TDictionary<Int64, TDepVec>;
-  TBlockMap = specialize TDictionary<Integer, TDepVec>;
+  TBlockMap = specialize TDictionary<Int64, TDepVec>;
 
   TDepGraph = class
   private
@@ -68,7 +69,7 @@ type
     FResolve: TNameResolver;
     FStale: Integer;
     FVer: Integer;
-    procedure AddRange(f: Int64; ver, r1, c1, r2, c2: Integer);
+    procedure AddRange(f: Int64; ver, sheet, r1, c1, r2, c2: Integer);
   public
     constructor Create(resolve: TNameResolver);
     destructor Destroy; override;
@@ -77,8 +78,8 @@ type
     procedure Add(key: Int64; f: TFormula);
     procedure Remove(key: Int64);
     function IsRegistered(key: Int64): Boolean;
-    { the keys of the formulas that use cell (r, c), each once per reference; d must be empty }
-    procedure Dependents(r, c: Integer; d: TKeyList);
+    { the keys of the formulas that use cell (r, c) of a sheet, each once per reference }
+    procedure Dependents(sheet, r, c: Integer; d: TKeyList);
     function VolatileKeys: TInt64Array;
     property Stale: Integer read FStale;
     function Live: Integer;
@@ -90,9 +91,9 @@ const
   BlockRows = 128;
   MaxBlocksPerRange = 64;
 
-function CellKey(r, c: Integer): Int64; inline;
+function CellKey(sheet, r, c: Integer): Int64; inline;
 begin
-  Result := (Int64(r) shl 16) or c;
+  Result := (Int64(sheet) shl 40) or (Int64(r) shl 16) or c;
 end;
 
 procedure TDepVec.Add(const e: TDepEntry);
@@ -112,6 +113,8 @@ type
     Resolve: TNameResolver;
     procedure AddCell(r, c: Integer); override;
     procedure AddRange(r1, c1, r2, c2: Integer); override;
+    procedure AddCellOn(sheet, r, c: Integer); override;
+    procedure AddRangeOn(sheet, r1, c1, r2, c2: Integer); override;
     procedure AddName(const name: string); override;
     procedure AddVolatile; override;
   end;
@@ -120,19 +123,31 @@ type
 
 procedure TCollect.AddCell(r, c: Integer);
 begin
-  G.AddRange(Key, Ver, r, c, r, c);
+  AddRangeOn(0, r, c, r, c);
 end;
 
 procedure TCollect.AddRange(r1, c1, r2, c2: Integer);
 begin
-  G.AddRange(Key, Ver, r1, c1, r2, c2);
+  AddRangeOn(0, r1, c1, r2, c2);
+end;
+
+procedure TCollect.AddCellOn(sheet, r, c: Integer);
+begin
+  AddRangeOn(sheet, r, c, r, c);
+end;
+
+procedure TCollect.AddRangeOn(sheet, r1, c1, r2, c2: Integer);
+begin
+  if sheet = 0 then sheet := Integer(Key shr 40);
+  G.AddRange(Key, Ver, sheet, r1, c1, r2, c2);
 end;
 
 procedure TCollect.AddName(const name: string);
 var
   r1, c1, r2, c2: Integer;
 begin
-  if Assigned(Resolve) and Resolve(name, r1, c1, r2, c2) then G.AddRange(Key, Ver, r1, c1, r2, c2);
+  if Assigned(Resolve) and Resolve(Integer(Key shr 40), name, r1, c1, r2, c2) then
+    G.AddRange(Key, Ver, Integer(Key shr 40), r1, c1, r2, c2);
 end;
 
 procedure TCollect.AddVolatile;
@@ -176,7 +191,7 @@ begin
   FStale := 0;
 end;
 
-procedure TDepGraph.AddRange(f: Int64; ver, r1, c1, r2, c2: Integer);
+procedure TDepGraph.AddRange(f: Int64; ver, sheet, r1, c1, r2, c2: Integer);
 var
   e: TDepEntry;
   v: TDepVec;
@@ -184,13 +199,14 @@ var
 begin
   e.Formula := f;
   e.Ver := ver;
+  e.Sheet := sheet;
   e.R1 := r1; e.C1 := c1; e.R2 := r2; e.C2 := c2;
   if (r1 = r2) and (c1 = c2) then
   begin
-    if not FPoint.TryGetValue(CellKey(r1, c1), v) then
+    if not FPoint.TryGetValue(CellKey(sheet, r1, c1), v) then
     begin
       v := TDepVec.Create;
-      FPoint.Add(CellKey(r1, c1), v);
+      FPoint.Add(CellKey(sheet, r1, c1), v);
     end;
     v.Add(e);
     exit;
@@ -204,10 +220,10 @@ begin
   end;
   for b := b1 to b2 do
   begin
-    if not FBlocks.TryGetValue(b, v) then
+    if not FBlocks.TryGetValue((Int64(sheet) shl 24) or b, v) then
     begin
       v := TDepVec.Create;
-      FBlocks.Add(b, v);
+      FBlocks.Add((Int64(sheet) shl 24) or b, v);
     end;
     v.Add(e);
   end;
@@ -254,7 +270,7 @@ begin
   Result := FReg.Count;
 end;
 
-procedure TDepGraph.Dependents(r, c: Integer; d: TKeyList);
+procedure TDepGraph.Dependents(sheet, r, c: Integer; d: TKeyList);
 var
   v: TDepVec;
   e: TDepEntry;
@@ -267,14 +283,14 @@ var
     for j := 0 to vec.Count - 1 do
     begin
       e := vec.Items[j];
-      if ranges and ((r < e.R1) or (r > e.R2) or (c < e.C1) or (c > e.C2)) then continue;
+      if ranges and ((e.Sheet <> sheet) or (r < e.R1) or (r > e.R2) or (c < e.C1) or (c > e.C2)) then continue;
       if FReg.TryGetValue(e.Formula, reg) and (reg.Ver = e.Ver) then d.Add(e.Formula);
     end;
   end;
 
 begin
-  if FPoint.TryGetValue(CellKey(r, c), v) then Scan(v, False);
-  if FBlocks.TryGetValue((r - 1) div BlockRows, v) then Scan(v, True);
+  if FPoint.TryGetValue(CellKey(sheet, r, c), v) then Scan(v, False);
+  if FBlocks.TryGetValue((Int64(sheet) shl 24) or ((r - 1) div BlockRows), v) then Scan(v, True);
   if FBig.Count > 0 then Scan(FBig, True);
 end;
 
