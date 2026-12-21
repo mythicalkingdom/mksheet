@@ -3,7 +3,7 @@
 program ods_test;
 {$mode objfpc}{$H+}
 
-uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uOds, uStyles, uNumFmt, uCondFmt;
+uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uOds, uStyles, uNumFmt, uCondFmt, uValidate;
 
 var
   Fails, Total: Integer;
@@ -156,6 +156,7 @@ var
   fields: TStringList;
   m: TMerge;
   q: TCondRule;
+  vq: TValRule;
   want, got: string;
 begin
   bk := TWorkbook.Create;
@@ -193,6 +194,14 @@ begin
   q := NewCondRule(NormRange(1, 3, 4, 3), 8, '', ''); q.BackColor := $FFFF00; sh.Layout.AddCond(q);
   q := NewCondRule(NormRange(1, 4, 4, 4), 0, 'abc', ''); q.Underline := True; sh.Layout.AddCond(q);
   sh.Layout.AutoR1 := 3; sh.Layout.AutoC1 := 1; sh.Layout.AutoR2 := 20; sh.Layout.AutoC2 := 4;
+  sh.Layout.AddVal(NewValRule(NormRange(2, 6, 4, 6), 0, 0, '1', '10'));
+  vq := NewValRule(NormRange(2, 7, 3, 8), 2, 0, 'red,green,blue', ''); vq.Style := 1; vq.Title := 'Colour'; vq.Msg := 'Pick one'; vq.AllowBlank := False;
+  sh.Layout.AddVal(vq);
+  sh.Layout.AddVal(NewValRule(NormRange(2, 9, 2, 9), 3, 7, '5', ''));
+  sh.Layout.AddVal(NewValRule(NormRange(2, 10, 5, 10), 1, 4, '1.5', ''));
+  sh.Layout.AddVal(NewValRule(NormRange(2, 11, 3, 11), 2, 0, 'A1:A3', ''));
+  sh.Layout.SetNote(2, 2, 'first line' + #10 + 'second');
+  sh.Layout.SetNote(30, 5, 'a note on an empty cell');
   sh.Layout.SetRowHidden(40, True);
   sh.Layout.SetRowHidden(41, True);
   sh.Layout.SetColHidden(3, True);
@@ -221,6 +230,20 @@ begin
   Check((Abs(sh2.Layout.ColWidth(2) - 100) < 0.01) and (Abs(sh2.Layout.ColWidth(5) - 30.5) < 0.01) and not sh2.Layout.ColWidthIsSet(4), 'column widths');
   Check((Abs(sh2.Layout.RowHeight(20) - 40) < 0.01) and (Abs(sh2.Layout.RowHeight(30) - 25) < 0.01), 'row heights');
   Check(sh2.Layout.AutoOn and (sh2.Layout.AutoR1 = 3) and (sh2.Layout.AutoR2 = 20) and (sh2.Layout.AutoC2 = 4), 'the AutoFilter range comes back');
+  Check(sh2.Layout.ValCount = 5, 'validation rules come back: ' + IntToStr(sh2.Layout.ValCount));
+  if sh2.Layout.ValCount = 5 then
+  begin
+    vq := sh2.Layout.Val(0);
+    Check((vq.R1 = 2) and (vq.R2 = 4) and (vq.C1 = 6) and (vq.Kind = 0) and (vq.Op = 0) and (vq.V1 = '1') and (vq.V2 = '10') and vq.AllowBlank, 'a whole number between');
+    vq := sh2.Layout.Val(1);
+    Check((vq.R1 = 2) and (vq.R2 = 3) and (vq.C1 = 7) and (vq.C2 = 8) and (vq.Kind = 2) and (vq.V1 = 'red,green,blue') and (vq.Style = 1) and
+      (vq.Title = 'Colour') and (vq.Msg = 'Pick one') and not vq.AllowBlank, 'a list over a block with its message');
+    Check((sh2.Layout.Val(2).Kind = 3) and (sh2.Layout.Val(2).Op = 7) and (sh2.Layout.Val(2).V1 = '5'), 'text length');
+    Check((sh2.Layout.Val(3).Kind = 1) and (sh2.Layout.Val(3).Op = 4) and (sh2.Layout.Val(3).R2 = 5), 'decimal greater than');
+    Check((sh2.Layout.Val(4).Kind = 2) and (sh2.Layout.Val(4).V1 = 'A1:A3'), 'a list from cells');
+  end;
+  Check(sh2.Layout.NoteAt(2, 2) = 'first line' + #10 + 'second', 'a note with two lines');
+  Check(sh2.Layout.NoteAt(30, 5) = 'a note on an empty cell', 'a note on an empty cell');
   Check(sh2.Layout.CondCount = 5, 'conditional formats come back: ' + IntToStr(sh2.Layout.CondCount));
   if sh2.Layout.CondCount = 5 then
   begin

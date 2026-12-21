@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -563,7 +563,123 @@ begin
     '</config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>'#10;
 end;
 
-procedure WriteSheet(m: TStream; sh: TSheet; const name: string; names: TStyleNames);
+{ the condition text of a validation rule, as LibreOffice writes it }
+function ValCondText(const q: TValRule): string;
+var
+  items: TStringList;
+  i: Integer;
+  pre, body, a, b: string;
+
+  function Qt(const s: string): string;
+  begin
+    Result := '"' + StringReplace(s, '"', '""', [rfReplaceAll]) + '"';
+  end;
+
+begin
+  if q.Kind = 2 then
+  begin
+    if (Pos(',', q.V1) = 0) and (Length(q.V1) > 0) and (q.V1[1] in ['A'..'Z', 'a'..'z']) and (Pos(':', q.V1) > 0) then
+    begin
+      a := StringReplace(q.V1, '$', '', [rfReplaceAll]);
+      i := Pos(':', a);
+      exit('of:cell-content-is-in-list([.' + Copy(a, 1, i - 1) + ':.' + Copy(a, i + 1, MaxInt) + '])');
+    end;
+    items := TStringList.Create;
+    try
+      items.Delimiter := ',';
+      items.StrictDelimiter := True;
+      items.DelimitedText := q.V1;
+      body := '';
+      for i := 0 to items.Count - 1 do
+      begin
+        if i > 0 then body := body + ';';
+        body := body + Qt(Trim(items[i]));
+      end;
+    finally
+      items.Free;
+    end;
+    exit('of:cell-content-is-in-list(' + body + ')');
+  end;
+  case q.Kind of
+    0: pre := 'of:cell-content-is-whole-number() and ';
+    1: pre := 'of:cell-content-is-decimal-number() and ';
+  else
+    pre := 'of:';
+  end;
+  a := 'cell-content';
+  if q.Kind = 3 then a := 'cell-content-text-length';
+  case q.Op of
+    0: body := a + '-is-between(' + q.V1 + ',' + q.V2 + ')';
+    1: body := a + '-is-not-between(' + q.V1 + ',' + q.V2 + ')';
+    2: body := a + '()=' + q.V1;
+    3: body := a + '()!=' + q.V1;
+    4: body := a + '()>' + q.V1;
+    5: body := a + '()<' + q.V1;
+    6: body := a + '()>=' + q.V1;
+  else
+    body := a + '()<=' + q.V1;
+  end;
+  if (q.Kind = 3) and (q.Op in [0, 1]) then ;
+  b := '';
+  Result := pre + body + b;
+end;
+
+function ValidationsXml(book: TWorkbook): string;
+var
+  i, j: Integer;
+  q: TValRule;
+  mt, sn, msg: string;
+  lines: TStringList;
+  k: Integer;
+begin
+  Result := '';
+  for i := 0 to book.Count - 1 do
+    for j := 0 to book[i].Layout.ValCount - 1 do
+    begin
+      q := book[i].Layout.Val(j);
+      sn := OdsPlainSheet(book.Names[i]);
+      case q.Style of
+        1: mt := 'warning';
+        2: mt := 'information';
+      else
+        mt := 'stop';
+      end;
+      Result := Result + '<table:content-validation table:name="val_' + IntToStr(i) + '_' + IntToStr(j) + '" table:condition="' +
+        XmlEsc(ValCondText(q)) + '" table:allow-empty-cell="' + LowerCase(BoolToStr(q.AllowBlank, True)) + '"';
+      if q.Kind = 2 then Result := Result + ' table:display-list="unsorted"';
+      Result := Result + ' table:base-cell-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) + '">';
+      msg := '';
+      lines := TStringList.Create;
+      try
+        lines.Text := q.Msg;
+        for k := 0 to lines.Count - 1 do msg := msg + '<text:p>' + XmlEsc(lines[k]) + '</text:p>';
+      finally
+        lines.Free;
+      end;
+      Result := Result + '<table:error-message table:message-type="' + mt + '" table:title="' + XmlEsc(q.Title) +
+        '" table:display="true">' + msg + '</table:error-message></table:content-validation>';
+    end;
+  if Result <> '' then Result := '<table:content-validations>' + Result + '</table:content-validations>'#10;
+end;
+
+{ the note of a cell as the child of its table:table-cell }
+function NoteXml(const text: string): string;
+var
+  lines: TStringList;
+  k: Integer;
+begin
+  Result := '';
+  lines := TStringList.Create;
+  try
+    lines.Text := text;
+    for k := 0 to lines.Count - 1 do Result := Result + '<text:p>' + XmlEsc(lines[k]) + '</text:p>';
+  finally
+    lines.Free;
+  end;
+  Result := '<office:annotation>' + Result + '</office:annotation>';
+end;
+
+procedure WriteSheet(m: TStream; sh: TSheet; const name: string; names: TStyleNames; sheetNo: Integer);
 var
   cells: TList;
   items: TItems;
@@ -576,6 +692,9 @@ var
   rows: TIntArray;
   mg: TMerge;
   seen: TStringList;
+  vi, nj, cnt: Integer;
+  vq: TValRule;
+  extra: string;
 
   procedure EmptyCells(cnt: Integer);
   begin
@@ -613,6 +732,31 @@ begin
       begin
         AddItem(Integer(keys[i] shr 16), Integer(keys[i] and $FFFF), nil, False, 1, 1);
         seen.Add(IntToHex(keys[i], 12));
+      end;
+    { cells that only carry a validation rule or a note (a rule over a large range is cut at 20000 cells) }
+    for vi := 0 to lay.ValCount - 1 do
+    begin
+      vq := lay.Val(vi);
+      cnt := 0;
+      for r := vq.R1 to vq.R2 do
+      begin
+        for c := vq.C1 to vq.C2 do
+        begin
+          if seen.IndexOf(IntToHex((Int64(r) shl 16) or c, 12)) < 0 then
+          begin
+            AddItem(r, c, nil, False, 1, 1);
+            seen.Add(IntToHex((Int64(r) shl 16) or c, 12));
+          end;
+          Inc(cnt);
+        end;
+        if cnt >= 20000 then break;
+      end;
+    end;
+    for nj := 0 to lay.NoteCount - 1 do
+      if seen.IndexOf(IntToHex((Int64(lay.NoteItem(nj).R) shl 16) or lay.NoteItem(nj).C, 12)) < 0 then
+      begin
+        AddItem(lay.NoteItem(nj).R, lay.NoteItem(nj).C, nil, False, 1, 1);
+        seen.Add(IntToHex((Int64(lay.NoteItem(nj).R) shl 16) or lay.NoteItem(nj).C, 12));
       end;
     { merged cells: the first cell spans, the others are covered }
     for mi := 0 to lay.MergeCount - 1 do
@@ -701,6 +845,8 @@ begin
             if items[i].Cell <> nil then st := CellXml(items[i].Cell) else st := '<table:table-cell/>';
             attrs := '';
             if items[i].Style <> 0 then attrs := attrs + ' table:style-name="ce' + IntToStr(items[i].Style) + '"';
+            vi := lay.ValAt(items[i].R, c);
+            if vi >= 0 then attrs := attrs + ' table:content-validation-name="val_' + IntToStr(sheetNo) + '_' + IntToStr(vi) + '"';
             if items[i].SpanC > 1 then attrs := attrs + ' table:number-columns-spanned="' + IntToStr(items[i].SpanC) + '"';
             if items[i].SpanR > 1 then attrs := attrs + ' table:number-rows-spanned="' + IntToStr(items[i].SpanR) + '"';
             if attrs <> '' then
@@ -708,7 +854,14 @@ begin
               if st = '<table:table-cell/>' then st := '<table:table-cell' + attrs + '/>'
               else Insert(attrs, st, Length('<table:table-cell') + 1);
             end;
-            if (items[i].Cell = nil) and (st = '<table:table-cell/>') then st := '<table:table-cell/>';
+            extra := lay.NoteAt(items[i].R, c);
+            if extra <> '' then
+            begin
+              extra := NoteXml(extra);
+              vi := Pos('>', st);
+              if st[vi - 1] = '/' then st := Copy(st, 1, vi - 2) + '>' + extra + '</table:table-cell>'
+              else Insert(extra, st, vi + 1);
+            end;
           end;
           row := row + st;
           lastCol := c;
@@ -765,7 +918,8 @@ begin
       ' office:version="1.2">'#10);
     PutString(mc, AutomaticStylesXml(book, names));
     PutString(mc, '<office:body><office:spreadsheet>'#10);
-    for i := 0 to book.Count - 1 do WriteSheet(mc, book[i], book.Names[i], names);
+    PutString(mc, ValidationsXml(book));
+    for i := 0 to book.Count - 1 do WriteSheet(mc, book[i], book.Names[i], names, i);
     PutString(mc, DatabaseRangesXml(book));
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,
@@ -1312,9 +1466,216 @@ begin
   else if (f = '') and (CellText(cn) <> '') then Result := '''' + CellText(cn);
 end;
 
+type
+  TValDef = record
+    Name: string;
+    Rule: TValRule;
+  end;
+
+var
+  GValDefs: array of TValDef;
+  GValCells: TStringList;          { name + #9 + row + #9 + column of each cell that has a rule }
+
+{ the condition of a validation back into a rule; False for kinds we do not have (dates, formulas) }
+function ParseValCond(const s0: string; var q: TValRule): Boolean;
+var
+  s, rest, body, a: string;
+  p, k: Integer;
+  parts: TStringList;
+
+  function Unq(const v: string): string;
+  begin
+    Result := Trim(v);
+    if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+      Result := StringReplace(Copy(Result, 2, Length(Result) - 2), '""', '"', [rfReplaceAll]);
+  end;
+
+  function Compare(const c: string; const pre: string): Boolean;
+  var
+    z: string;
+  begin
+    Result := False;
+    if Copy(c, 1, Length(pre) + 11) = pre + '-is-between' then
+    begin
+      z := Copy(c, Length(pre) + 13, Length(c) - Length(pre) - 13);
+      p := Pos(',', z); if p = 0 then p := Pos(';', z);
+      if p = 0 then exit;
+      q.Op := 0; q.V1 := Unq(Copy(z, 1, p - 1)); q.V2 := Unq(Copy(z, p + 1, MaxInt));
+      exit(True);
+    end;
+    if Copy(c, 1, Length(pre) + 15) = pre + '-is-not-between' then
+    begin
+      z := Copy(c, Length(pre) + 17, Length(c) - Length(pre) - 17);
+      p := Pos(',', z); if p = 0 then p := Pos(';', z);
+      if p = 0 then exit;
+      q.Op := 1; q.V1 := Unq(Copy(z, 1, p - 1)); q.V2 := Unq(Copy(z, p + 1, MaxInt));
+      exit(True);
+    end;
+    if Copy(c, 1, Length(pre) + 2) <> pre + '()' then exit;
+    z := Copy(c, Length(pre) + 3, MaxInt);
+    if Copy(z, 1, 2) = '>=' then begin q.Op := 6; k := 2; end
+    else if Copy(z, 1, 2) = '<=' then begin q.Op := 7; k := 2; end
+    else if (Copy(z, 1, 2) = '!=') or (Copy(z, 1, 2) = '<>') then begin q.Op := 3; k := 2; end
+    else if Copy(z, 1, 1) = '>' then begin q.Op := 4; k := 1; end
+    else if Copy(z, 1, 1) = '<' then begin q.Op := 5; k := 1; end
+    else if Copy(z, 1, 1) = '=' then begin q.Op := 2; k := 1; end
+    else exit;
+    q.V1 := Unq(Copy(z, k + 1, MaxInt));
+    q.V2 := '';
+    Result := True;
+  end;
+
+begin
+  Result := False;
+  s := Trim(s0);
+  if Copy(s, 1, 3) = 'of:' then Delete(s, 1, 3);
+  if Copy(s, 1, 24) = 'cell-content-is-in-list(' then
+  begin
+    body := Copy(s, 25, Length(s) - 25);
+    q.Kind := 2; q.Op := 0; q.V2 := '';
+    if Copy(body, 1, 2) = '[.' then
+    begin
+      a := StringReplace(Copy(body, 3, Length(body) - 3), '$', '', [rfReplaceAll]);
+      q.V1 := StringReplace(a, ':.', ':', []);
+      exit(Pos('.', q.V1) = 0);
+    end;
+    parts := TStringList.Create;
+    try
+      parts.Delimiter := ';';
+      parts.StrictDelimiter := True;
+      parts.QuoteChar := #0;
+      parts.DelimitedText := body;
+      q.V1 := '';
+      for p := 0 to parts.Count - 1 do
+      begin
+        if p > 0 then q.V1 := q.V1 + ',';
+        q.V1 := q.V1 + Unq(parts[p]);
+      end;
+    finally
+      parts.Free;
+    end;
+    exit(True);
+  end;
+  if Copy(s, 1, 35) = 'cell-content-is-whole-number() and ' then begin q.Kind := 0; rest := Copy(s, 36, MaxInt); end
+  else if Copy(s, 1, 37) = 'cell-content-is-decimal-number() and ' then begin q.Kind := 1; rest := Copy(s, 38, MaxInt); end
+  else if Copy(s, 1, 22) = 'cell-content-text-leng' then begin q.Kind := 3; rest := s; end
+  else exit;
+  if q.Kind = 3 then Result := Compare(rest, 'cell-content-text-length')
+  else Result := Compare(rest, 'cell-content');
+end;
+
+{ the validations of the workbook, before the sheets }
+procedure ReadValidationDefs(ss: TDOMNode);
+var
+  list, d, e, pp: TDOMNode;
+  q: TValRule;
+  txt, mt: string;
+begin
+  SetLength(GValDefs, 0);
+  list := ss.FindNode('table:content-validations');
+  if list = nil then exit;
+  d := list.FirstChild;
+  while d <> nil do
+  begin
+    if (d.NodeType = ELEMENT_NODE) and (UTF8Encode(d.NodeName) = 'table:content-validation') then
+    begin
+      q := Default(TValRule);
+      q.AllowBlank := Attr(d, 'table:allow-empty-cell') <> 'false';
+      if ParseValCond(Attr(d, 'table:condition'), q) then
+      begin
+        e := d.FirstChild;
+        while e <> nil do
+        begin
+          if (e.NodeType = ELEMENT_NODE) and (UTF8Encode(e.NodeName) = 'table:error-message') then
+          begin
+            mt := Attr(e, 'table:message-type');
+            if mt = 'warning' then q.Style := 1 else if mt = 'information' then q.Style := 2 else q.Style := 0;
+            q.Title := Attr(e, 'table:title');
+            txt := '';
+            pp := e.FirstChild;
+            while pp <> nil do
+            begin
+              if (pp.NodeType = ELEMENT_NODE) and (UTF8Encode(pp.NodeName) = 'text:p') then
+              begin
+                if txt <> '' then txt := txt + #10;
+                txt := txt + UTF8Encode(pp.TextContent);
+              end;
+              pp := pp.NextSibling;
+            end;
+            q.Msg := txt;
+          end;
+          e := e.NextSibling;
+        end;
+        SetLength(GValDefs, Length(GValDefs) + 1);
+        GValDefs[High(GValDefs)].Name := Attr(d, 'table:name');
+        GValDefs[High(GValDefs)].Rule := q;
+      end;
+    end;
+    d := d.NextSibling;
+  end;
+end;
+
+{ the cells of GValCells grouped into rectangles, one rule for each }
+procedure FlushValidations(sh: TSheet);
+type
+  TRun = record R, C1, C2: Integer; end;
+var
+  d, i, j, k, p1, p2, r, c: Integer;
+  runs: array of TRun;
+  parts: TStringList;
+  q: TValRule;
+  used: array of Boolean;
+begin
+  parts := TStringList.Create;
+  try
+    parts.Delimiter := #9;
+    parts.StrictDelimiter := True;
+    for d := 0 to High(GValDefs) do
+    begin
+      runs := nil;
+      { the cells with this name, in the order they were read (row by row, left to right) }
+      for i := 0 to GValCells.Count - 1 do
+      begin
+        parts.DelimitedText := GValCells[i];
+        if parts[0] <> GValDefs[d].Name then continue;
+        r := StrToInt(parts[1]); c := StrToInt(parts[2]);
+        k := Length(runs);
+        if (k > 0) and (runs[k - 1].R = r) and (runs[k - 1].C2 = c - 1) then runs[k - 1].C2 := c
+        else
+        begin
+          SetLength(runs, k + 1);
+          runs[k].R := r; runs[k].C1 := c; runs[k].C2 := c;
+        end;
+      end;
+      SetLength(used, Length(runs));
+      for i := 0 to High(used) do used[i] := False;
+      for i := 0 to High(runs) do
+      begin
+        if used[i] then continue;
+        used[i] := True;
+        p1 := runs[i].R;
+        p2 := runs[i].R;
+        { the rows right under with the same columns join it }
+        for j := i + 1 to High(runs) do
+          if (not used[j]) and (runs[j].R = p2 + 1) and (runs[j].C1 = runs[i].C1) and (runs[j].C2 = runs[i].C2) then
+          begin
+            used[j] := True;
+            p2 := runs[j].R;
+          end;
+        q := GValDefs[d].Rule;
+        q.R1 := p1; q.R2 := p2; q.C1 := runs[i].C1; q.C2 := runs[i].C2;
+        sh.Layout.AddVal(q);
+      end;
+    end;
+  finally
+    parts.Free;
+  end;
+  GValCells.Clear;
+end;
+
 procedure ReadCells(sh: TSheet; rowNode: TDOMNode; r: Integer; first: Boolean);
 var
-  cn: TDOMNode;
+  cn, an, pn: TDOMNode;
   col, crep, j, sc, sr: Integer;
   raw, nm, sn: string;
   idx: Word;
@@ -1335,6 +1696,33 @@ begin
         if crep > 1000 then crep := 1;                 { a long run of the same cell: the first only }
         for j := 0 to crep - 1 do
           if (col + 1 + j <= MaxCol) and (r <= MaxRow) then sh.Put(r, col + 1 + j, raw);
+      end;
+      sn := Attr(cn, 'table:content-validation-name');
+      if sn <> '' then
+        for j := 0 to Min(crep, 256) - 1 do
+          if (col + 1 + j <= MaxCol) and (r <= MaxRow) then GValCells.Add(sn + #9 + IntToStr(r) + #9 + IntToStr(col + 1 + j));
+      if nm = 'table:table-cell' then
+      begin
+        an := cn.FirstChild;
+        while an <> nil do
+        begin
+          if (an.NodeType = ELEMENT_NODE) and (UTF8Encode(an.NodeName) = 'office:annotation') then
+          begin
+            raw := '';
+            pn := an.FirstChild;
+            while pn <> nil do
+            begin
+              if (pn.NodeType = ELEMENT_NODE) and (UTF8Encode(pn.NodeName) = 'text:p') then
+              begin
+                if raw <> '' then raw := raw + #10;
+                raw := raw + UTF8Encode(pn.TextContent);
+              end;
+              pn := pn.NextSibling;
+            end;
+            if (raw <> '') and (col + 1 <= MaxCol) and (r <= MaxRow) then sh.Layout.SetNote(r, col + 1, raw);
+          end;
+          an := an.NextSibling;
+        end;
       end;
       sn := Attr(cn, 'table:style-name');
       if sn <> '' then
@@ -1365,7 +1753,8 @@ begin
   while cn <> nil do
   begin
     if (cn.NodeType = ELEMENT_NODE) and (UTF8Encode(cn.NodeName) = 'table:table-cell') and
-       (HasAttr(cn, 'table:style-name') or HasAttr(cn, 'table:number-columns-spanned') or HasAttr(cn, 'table:number-rows-spanned')) then exit(True);
+       (HasAttr(cn, 'table:style-name') or HasAttr(cn, 'table:number-columns-spanned') or HasAttr(cn, 'table:number-rows-spanned') or
+        HasAttr(cn, 'table:content-validation-name') or (cn.FindNode('office:annotation') <> nil)) then exit(True);
     cn := cn.NextSibling;
   end;
 end;
@@ -1765,6 +2154,8 @@ begin
     ss := doc.DocumentElement.FindNode('office:body');
     if ss <> nil then ss := ss.FindNode('office:spreadsheet');
     if ss = nil then raise Exception.Create('Not an OpenDocument spreadsheet');
+    if GValCells = nil then GValCells := TStringList.Create;
+    ReadValidationDefs(ss);
     n := ss.FirstChild;
     while n <> nil do
     begin
@@ -1797,8 +2188,10 @@ begin
       row := 0;
       col := 0;
       book[i].Layout.Clear;
+      GValCells.Clear;
       ReadColumns(book[i], TDOMNode(tables[i]), col);
       ReadRows(book[i], TDOMNode(tables[i]), row);
+      FlushValidations(book[i]);
     end;
     for i := 0 to tables.Count - 1 do
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));

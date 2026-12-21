@@ -74,6 +74,25 @@ type
     Bold, Italic, Underline, Strike: Boolean;
   end;
 
+  { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length;
+    Op (not for a list) 0 between V1 and V2, 1 not between, 2 equal, 3 not equal, 4 greater than, 5 less than,
+    6 greater or equal, 7 less or equal.  A list is V1: the items written with commas, or a range like A1:A9.
+    Style of the message when the entry is refused: 0 stop (not accepted), 1 warning (may go on), 2 information. }
+  TValRule = record
+    R1, C1, R2, C2: Integer;
+    Kind, Op: Integer;
+    V1, V2: string;
+    AllowBlank: Boolean;
+    Style: Integer;
+    Title, Msg: string;
+  end;
+
+  { a note (comment) of one cell }
+  TNote = record
+    R, C: Integer;
+    Text: string;
+  end;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;
@@ -88,10 +107,13 @@ type
     FHidRows, FHidCols: TSizeMap;     { hidden rows and columns (the value is not used) }
     FMerges: array of TMerge;
     FConds: array of TCondRule;
+    FVals: array of TValRule;
+    FNotes: array of TNote;
     FOwnTable: Boolean;
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapConds(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapValsNotes(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
   public
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
@@ -135,6 +157,16 @@ type
     procedure SetCond(i: Integer; const rule: TCondRule);
     procedure DeleteCond(i: Integer);
     procedure ClearConds;
+    function ValCount: Integer;
+    function Val(i: Integer): TValRule;
+    procedure AddVal(const rule: TValRule);
+    procedure SetVal(i: Integer; const rule: TValRule);
+    procedure DeleteVal(i: Integer);
+    function ValAt(r, c: Integer): Integer;          { the first rule that covers the cell, or -1 }
+    function NoteCount: Integer;
+    function NoteItem(i: Integer): TNote;
+    function NoteAt(r, c: Integer): string;          { '' when there is none }
+    procedure SetNote(r, c: Integer; const text: string);   { '' removes it }
     function MergeCount: Integer;
     function Merge(i: Integer): TMerge;
     function AddMerge(r1, c1, r2, c2: Integer): Boolean;   { False when it overlaps another or is a single cell }
@@ -280,6 +312,8 @@ begin
   SetLength(AutoVals, 0);
   SetLength(FMerges, 0);
   SetLength(FConds, 0);
+  SetLength(FVals, 0);
+  SetLength(FNotes, 0);
   FreezeRows := 0;
   FreezeCols := 0;
 end;
@@ -495,6 +529,135 @@ begin
   end;
 end;
 
+procedure TSheetLayout.RemapValsNotes(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  oldV: array of TValRule;
+  oldN: array of TNote;
+  i, a, b: Integer;
+  m: TValRule;
+  nt: TNote;
+begin
+  oldV := FVals;
+  FVals := nil;
+  for i := 0 to High(oldV) do
+  begin
+    m := oldV[i];
+    if isRow then begin a := m.R1; b := m.R2; end else begin a := m.C1; b := m.C2; end;
+    if not del then
+    begin
+      if a >= at then Inc(a, count);
+      if b >= at then Inc(b, count);
+    end
+    else
+    begin
+      if (a >= at) and (a <= last) then a := at else if a > last then Dec(a, last - at + 1);
+      if (b >= at) and (b <= last) then b := at - 1 else if b > last then Dec(b, last - at + 1);
+      if b < a then continue;
+    end;
+    if isRow then begin m.R1 := a; m.R2 := b; end else begin m.C1 := a; m.C2 := b; end;
+    SetLength(FVals, Length(FVals) + 1);
+    FVals[High(FVals)] := m;
+  end;
+  oldN := FNotes;
+  FNotes := nil;
+  for i := 0 to High(oldN) do
+  begin
+    nt := oldN[i];
+    if isRow then a := nt.R else a := nt.C;
+    if not del then
+    begin
+      if a >= at then Inc(a, count);
+    end
+    else
+    begin
+      if (a >= at) and (a <= last) then continue;
+      if a > last then Dec(a, last - at + 1);
+    end;
+    if isRow then nt.R := a else nt.C := a;
+    SetLength(FNotes, Length(FNotes) + 1);
+    FNotes[High(FNotes)] := nt;
+  end;
+end;
+
+function TSheetLayout.ValCount: Integer;
+begin
+  Result := Length(FVals);
+end;
+
+function TSheetLayout.Val(i: Integer): TValRule;
+begin
+  Result := FVals[i];
+end;
+
+procedure TSheetLayout.AddVal(const rule: TValRule);
+begin
+  SetLength(FVals, Length(FVals) + 1);
+  FVals[High(FVals)] := rule;
+end;
+
+procedure TSheetLayout.SetVal(i: Integer; const rule: TValRule);
+begin
+  FVals[i] := rule;
+end;
+
+procedure TSheetLayout.DeleteVal(i: Integer);
+var
+  k: Integer;
+begin
+  for k := i to High(FVals) - 1 do FVals[k] := FVals[k + 1];
+  SetLength(FVals, Length(FVals) - 1);
+end;
+
+function TSheetLayout.ValAt(r, c: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FVals) do
+    if (r >= FVals[i].R1) and (r <= FVals[i].R2) and (c >= FVals[i].C1) and (c <= FVals[i].C2) then exit(i);
+  Result := -1;
+end;
+
+function TSheetLayout.NoteCount: Integer;
+begin
+  Result := Length(FNotes);
+end;
+
+function TSheetLayout.NoteItem(i: Integer): TNote;
+begin
+  Result := FNotes[i];
+end;
+
+function TSheetLayout.NoteAt(r, c: Integer): string;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FNotes) do
+    if (FNotes[i].R = r) and (FNotes[i].C = c) then exit(FNotes[i].Text);
+  Result := '';
+end;
+
+procedure TSheetLayout.SetNote(r, c: Integer; const text: string);
+var
+  i, k: Integer;
+begin
+  for i := 0 to High(FNotes) do
+    if (FNotes[i].R = r) and (FNotes[i].C = c) then
+    begin
+      if text <> '' then FNotes[i].Text := text
+      else
+      begin
+        for k := i to High(FNotes) - 1 do FNotes[k] := FNotes[k + 1];
+        SetLength(FNotes, Length(FNotes) - 1);
+      end;
+      exit;
+    end;
+  if text = '' then exit;
+  SetLength(FNotes, Length(FNotes) + 1);
+  FNotes[High(FNotes)].R := r;
+  FNotes[High(FNotes)].C := c;
+  FNotes[High(FNotes)].Text := text;
+end;
+
 function TSheetLayout.MergeCount: Integer;
 begin
   Result := Length(FMerges);
@@ -679,6 +842,7 @@ begin
   if isRow then RemapSizes(FRows, at, count, False, 0, MaxRow) else RemapSizes(FCols, at, count, False, 0, MaxCol);
   RemapMerges(isRow, at, count, False, 0);
   RemapConds(isRow, at, count, False, 0);
+  RemapValsNotes(isRow, at, count, False, 0);
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
   if AutoOn then
     if isRow then
@@ -707,6 +871,7 @@ begin
   if isRow then RemapSizes(FRows, first, n, True, last, MaxRow) else RemapSizes(FCols, first, n, True, last, MaxCol);
   RemapMerges(isRow, first, n, True, last);
   RemapConds(isRow, first, n, True, last);
+  RemapValsNotes(isRow, first, n, True, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
   if AutoOn then
   begin
