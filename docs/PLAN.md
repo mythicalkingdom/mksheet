@@ -23,6 +23,11 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
    are written in `uFnOpen` (IF AND OR NOT XOR CONCATENATE ISBLANK ISERROR IFERROR PRODUCT COUNT COUNTA SUMIF COUNTIF VLOOKUP HLOOKUP MATCH INDEX ROW COLUMN MEDIAN STDEV VAR LARGE SMALL SIGN TRUNC FACT LOG SUBSTITUTE SEARCH REPLACE TODAY WEEKDAY POWER INT MOD ROUND ROUNDUP ROUNDDOWN
    CHOOSE MID FIND ...).  Still to do: the long tail of functions (text, date, statistics, lookup, financial, matrix), error kinds (done: #DIV/0! #REF! #NAME? #NUM! #VALUE!)
    (#DIV/0! #N/A #VALUE! #REF! #NAME? #NUM!), text-to-number conversion rules, array formulas, display of truth values in uCellFmt.
+4a. **ODS, first part** (done: `uOds`; `tests/ods_test.pas` reads our file with `soffice --headless` and compares the numbers, and reads
+   what LibreOffice saves): sheets, numbers, text, booleans, dates and times (as serial numbers), errors, formulas in the file form
+   (`of:=SUM([.A1:.B2])`, `[$Sheet2.A1]`), gaps of rows and columns, repeated rows and columns.  Still to do (step 5 with the styles):
+   number formats, fonts, colours, borders, column widths and row heights, merged cells, named ranges, freeze panes, notes, hidden
+   sheets, protection; cached values of formulas from other producers are recalculated instead.
 2b. **Workbook** (done: `uWorkbook`, sheet-qualified references, dependencies and calculation across sheets, rename/delete/move; still to do: row/column insert, delete and copy that also rewrite references on the other sheets, workbook-wide names, a sheet delete that can be undone): several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
    the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
 3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The

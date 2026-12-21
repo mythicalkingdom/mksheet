@@ -135,6 +135,8 @@ type
     function MappedText(m: TRefMapper): string;
     procedure Emit(w: TRpnWriter);          { the formula as RPN, ending without a return }
     procedure CollectRefs(c: TRefCollector);
+    { the formula as an OpenDocument file has it (OpenFormula, references in brackets), with the =  }
+    function FileText: string;
     { the canonical text again, after a sheet was renamed }
     function Refresh: string;
     property Text: string read FText;    { canonical text, e.g. +A1+B2 }
@@ -202,6 +204,8 @@ function FindOFFunc(const ofName: string): Integer;
 
 var
   SheetDirectory: TSheetDirectory = nil;
+  { references written as in the content of an OpenDocument file: [.A1:.B2], [$Sheet2.A1] }
+  FileForm: Boolean = False;
 
 { ---- the @function table, for the file formats ---- }
 function FuncCount: Integer;
@@ -481,6 +485,7 @@ begin
 end;
 
 function SheetPrefix(id: Integer): string; forward;
+function RefText(r, c: Integer; absR, absC: Boolean): string; forward;
 
 { ------------------------------------------------------------------ evaluation }
 
@@ -518,8 +523,16 @@ begin
 end;
 
 function TRefNode.ToText: string;
+var
+  sp: string;
 begin
   if (Sheet <> 0) and (SheetPrefix(Sheet) = '') then exit('@ERR');
+  if FileForm then
+  begin
+    sp := SheetPrefix(Sheet);
+    if sp <> '' then sp := '$' + Copy(sp, 1, Length(sp) - 1);
+    exit('[' + sp + '.' + RefText(Row, Col, AbsRow, AbsCol) + ']');
+  end;
   Result := SheetPrefix(Sheet);
   if AbsCol then Result := '$';
   Result := Result + ColText(Col);
@@ -537,6 +550,12 @@ var
   s: string;
 begin
   if (A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '') then exit('@ERR');
+  if FileForm then
+  begin
+    s := SheetPrefix(A.Sheet);
+    if s <> '' then s := '$' + Copy(s, 1, Length(s) - 1);
+    exit('[' + s + '.' + RefText(A.Row, A.Col, A.AbsRow, A.AbsCol) + ':.' + RefText(B.Row, B.Col, B.AbsRow, B.AbsCol) + ']');
+  end;
   s := B.ToText;
   if B.Sheet <> 0 then Delete(s, 1, Length(SheetPrefix(B.Sheet)));      { Sheet.A1..B2 }
   if FormulaDialect = fdOpen then Result := A.ToText + ':' + s else Result := A.ToText + '..' + s;
@@ -949,6 +968,23 @@ end;
 
 procedure TNode.Refs(c: TRefCollector);
 begin
+end;
+
+function TFormula.FileText: string;
+var
+  old: Boolean;
+  oldD: TFormulaDialect;
+begin
+  old := FileForm;
+  oldD := FormulaDialect;
+  FileForm := True;
+  FormulaDialect := fdOpen;
+  try
+    Result := '=' + FRoot.ToText;
+  finally
+    FileForm := old;
+    FormulaDialect := oldD;
+  end;
 end;
 
 function TFormula.Refresh: string;

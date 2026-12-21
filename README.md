@@ -11,6 +11,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uFormula | formula text to a tree and back (the Release 2 dialect: `@SUM(A1..B2)`, `+A1*2`), the function registry, `TValue` |
 | uCalc | recalculation: natural order by dependencies (only what a change affects, no recursion), columnwise and rowwise sweeps, iteration, circular references |
 | uFnOpen | the OpenFormula function names and the functions that only OpenFormula has |
+| uOds | OpenDocument spreadsheets (.ods): cells, formulas and values of all sheets; read and written, checked against LibreOffice |
 | uWorkbook | several sheets: names, stable sheet numbers, rename / delete / move; formulas refer to `Sheet2.A1`, `'My sheet'.A1..B9` |
 | uDepGraph | the index of which formulas use which cells and ranges |
 | uLimits | the size of a worksheet: classic 256 x 8192 or full 16384 x 1,048,576 (a variable a program sets once) |
