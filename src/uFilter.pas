@@ -8,12 +8,12 @@ interface
 uses uSheet;
 
 type
-  TFilterOp = (foEquals, foNotEquals, foContains, foBeginsWith, foGreater, foLess, foGreaterEq, foLessEq, foEmpty, foNotEmpty);
+  TFilterOp = (foEquals, foNotEquals, foContains, foBeginsWith, foGreater, foLess, foGreaterEq, foLessEq, foEmpty, foNotEmpty, foEndsWith);
 
 const
   FilterOpNames: array[TFilterOp] of string = (
     'equals', 'does not equal', 'contains', 'begins with', 'is greater than', 'is less than',
-    'is greater than or equal to', 'is less than or equal to', 'is empty', 'is not empty');
+    'is greater than or equal to', 'is less than or equal to', 'is empty', 'is not empty', 'ends with');
 
 { does the cell of (r, c) meet the condition?  Numbers compare as numbers when the value is a number too, else as text
   (upper and lower case alike) }
@@ -80,6 +80,7 @@ begin
     foNotEquals: Result := cmp <> 0;
     foContains: Result := Pos(LowerCase(value), LowerCase(txt)) > 0;
     foBeginsWith: Result := Copy(LowerCase(txt), 1, Length(value)) = LowerCase(value);
+    foEndsWith: Result := (Length(txt) >= Length(value)) and (Copy(LowerCase(txt), Length(txt) - Length(value) + 1, MaxInt) = LowerCase(value));
     foGreater: Result := cmp > 0;
     foLess: Result := cmp < 0;
     foGreaterEq: Result := cmp >= 0;

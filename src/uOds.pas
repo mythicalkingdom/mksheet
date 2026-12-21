@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -292,6 +292,121 @@ begin
       key := Pt(lay.RowHeight(rows[k]));
       if names.Rows.IndexOf(key) < 0 then names.Rows.Add(key);
     end;
+  end;
+end;
+
+function OdsSheetRef(const sheet: string): string; forward;
+function OdsAddr(const sheet: string; r, c: Integer): string; forward;
+
+{ ---- conditional formats (as LibreOffice writes them: a style for the look and a condition text) ---- }
+
+function CondStyleName(const q: TCondRule): string;
+begin
+  Result := 'cf' + IntToHex(q.FontColor and $FFFFFF, 6) + IntToHex(q.BackColor and $FFFFFF, 6) +
+    IntToStr(Ord(q.FontColor >= 0)) + IntToStr(Ord(q.BackColor >= 0)) +
+    IntToStr(Ord(q.Bold)) + IntToStr(Ord(q.Italic)) + IntToStr(Ord(q.Underline)) + IntToStr(Ord(q.Strike));
+end;
+
+function CondStyleXml(const q: TCondRule): string;
+var
+  cp, tp: string;
+begin
+  cp := '';
+  tp := '';
+  if q.BackColor >= 0 then cp := ' fo:background-color="' + ColorToText(q.BackColor) + '"';
+  if q.FontColor >= 0 then tp := tp + ' fo:color="' + ColorToText(q.FontColor) + '"';
+  if q.Bold then tp := tp + ' fo:font-weight="bold"';
+  if q.Italic then tp := tp + ' fo:font-style="italic"';
+  if q.Underline then tp := tp + ' style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"';
+  if q.Strike then tp := tp + ' style:text-line-through-style="solid"';
+  Result := '<style:style style:name="' + CondStyleName(q) + '" style:family="table-cell">';
+  if cp <> '' then Result := Result + '<style:table-cell-properties' + cp + '/>';
+  if tp <> '' then Result := Result + '<style:text-properties' + tp + '/>';
+  Result := Result + '</style:style>'#10;
+end;
+
+function CondValueText(const v: string): string;
+var
+  d: Double;
+  fs: TFormatSettings;
+begin
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  if TryStrToFloat(Trim(v), d, fs) then Result := Trim(v)
+  else Result := '"' + StringReplace(v, '"', '""', [rfReplaceAll]) + '"';
+end;
+
+function CondConditionText(const q: TCondRule; const base: string): string;
+
+  function Esc(const v: string): string;
+  begin
+    Result := StringReplace(v, '"', '""', [rfReplaceAll]);
+  end;
+
+begin
+  case q.Op of
+    0: Result := '=' + CondValueText(q.V1);
+    1: Result := '!=' + CondValueText(q.V1);
+    4: Result := '>' + CondValueText(q.V1);
+    5: Result := '<' + CondValueText(q.V1);
+    6: Result := '>=' + CondValueText(q.V1);
+    7: Result := '<=' + CondValueText(q.V1);
+    10: Result := 'between(' + CondValueText(q.V1) + ',' + CondValueText(q.V2) + ')';
+    11: Result := 'not-between(' + CondValueText(q.V1) + ',' + CondValueText(q.V2) + ')';
+    8: Result := 'formula-is(ISBLANK([.' + base + ']))';
+    9: Result := 'formula-is(NOT(ISBLANK([.' + base + '])))';
+    2: Result := 'contains-text("' + Esc(q.V1) + '")';
+    3: Result := 'begins-with("' + Esc(q.V1) + '")';
+    12: Result := 'ends-with("' + Esc(q.V1) + '")';
+  else
+    Result := '';
+  end;
+end;
+
+function OdsPlainSheet(const sheet: string): string;
+begin
+  if (sheet <> '') and (Pos(' ', sheet) = 0) and (Pos('''', sheet) = 0) and (Pos('.', sheet) = 0) then Result := sheet
+  else Result := '''' + StringReplace(sheet, '''', '''''', [rfReplaceAll]) + '''';
+end;
+
+function CondFormatsXml(sh: TSheet; const sheet: string): string;
+var
+  i: Integer;
+  q: TCondRule;
+  cond, sn: string;
+begin
+  Result := '';
+  sn := OdsPlainSheet(sheet);
+  for i := 0 to sh.Layout.CondCount - 1 do
+  begin
+    q := sh.Layout.Cond(i);
+    cond := CondConditionText(q, ColName(q.C1) + IntToStr(q.R1));
+    if cond = '' then Continue;
+    Result := Result + '<calcext:conditional-format calcext:target-range-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) +
+      ':' + XmlEsc(sn) + '.' + ColName(q.C2) + IntToStr(q.R2) + '"><calcext:condition calcext:apply-style-name="' + CondStyleName(q) +
+      '" calcext:value="' + XmlEsc(cond) + '" calcext:base-cell-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) + '"/></calcext:conditional-format>';
+  end;
+  if Result <> '' then Result := '<calcext:conditional-formats>' + Result + '</calcext:conditional-formats>'#10;
+end;
+
+{ the named styles of the conditional formats, for styles.xml }
+function CondStylesXml(book: TWorkbook): string;
+var
+  seenCf: TStringList;
+  i, n: Integer;
+begin
+  Result := '';
+  seenCf := TStringList.Create;
+  try
+    for i := 0 to book.Count - 1 do
+      for n := 0 to book[i].Layout.CondCount - 1 do
+        if seenCf.IndexOf(CondStyleName(book[i].Layout.Cond(n))) < 0 then
+        begin
+          seenCf.Add(CondStyleName(book[i].Layout.Cond(n)));
+          Result := Result + CondStyleXml(book[i].Layout.Cond(n));
+        end;
+  finally
+    seenCf.Free;
   end;
 end;
 
@@ -586,6 +701,7 @@ begin
         PutString(m, '<table:table-row' + vis + '>' + row + '</table:table-row>'#10);
       lastRow := r;
     end;
+    PutString(m, CondFormatsXml(sh, name));
     PutString(m, NamesXml(sh, name));
     PutString(m, '</table:table>'#10);
   finally
@@ -631,8 +747,8 @@ begin
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
-      '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" office:version="1.2">' +
-      '<office:styles/></office:document-styles>'#10);
+      '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">' +
+      '<office:styles>' + CondStylesXml(book) + '</office:styles></office:document-styles>'#10);
     if SettingsXml(book) <> '' then
     begin
       PutString(mset, SettingsXml(book));
@@ -1396,6 +1512,116 @@ begin
   end;
 end;
 
+{ one condition text of a conditional format back into a rule (the kinds we know; what LibreOffice writes) }
+function ParseCondText(const s0: string; var q: TCondRule): Boolean;
+var
+  s, a: string;
+  k, p: Integer;
+
+  function Unq(const v: string): string;
+  begin
+    Result := Trim(v);
+    if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+      Result := StringReplace(Copy(Result, 2, Length(Result) - 2), '""', '"', [rfReplaceAll]);
+  end;
+
+  function Pair(const body: string; op: Integer): Boolean;
+  begin
+    p := Pos(',', body);
+    if p = 0 then p := Pos(';', body);
+    if p = 0 then exit(False);
+    q.V1 := Unq(Copy(body, 1, p - 1));
+    q.V2 := Unq(Copy(body, p + 1, MaxInt));
+    q.Op := op;
+    Result := True;
+  end;
+
+  function Inner(const prefix: string): string;
+  begin
+    Result := Copy(s, Length(prefix) + 1, Length(s) - Length(prefix) - 1);
+  end;
+
+begin
+  Result := False;
+  s := Trim(s0);
+  if s = '' then exit;
+  if Copy(s, 1, 8) = 'between(' then exit(Pair(Inner('between('), 10));
+  if Copy(s, 1, 12) = 'not-between(' then exit(Pair(Inner('not-between('), 11));
+  if Copy(s, 1, 14) = 'contains-text(' then begin q.Op := 2; q.V1 := Unq(Inner('contains-text(')); exit(True); end;
+  if Copy(s, 1, 12) = 'begins-with(' then begin q.Op := 3; q.V1 := Unq(Inner('begins-with(')); exit(True); end;
+  if Copy(s, 1, 10) = 'ends-with(' then begin q.Op := 12; q.V1 := Unq(Inner('ends-with(')); exit(True); end;
+  if Copy(s, 1, 11) = 'formula-is(' then
+  begin
+    a := UpperCase(Inner('formula-is('));
+    if Copy(a, 1, 8) = 'ISBLANK(' then begin q.Op := 8; exit(True); end;
+    if Copy(a, 1, 12) = 'NOT(ISBLANK(' then begin q.Op := 9; exit(True); end;
+    if (Copy(a, 1, 9) = 'LEN(TRIM(') and (Copy(a, Length(a) - 1, 2) = '=0') then begin q.Op := 8; exit(True); end;
+    if (Copy(a, 1, 9) = 'LEN(TRIM(') and (Copy(a, Length(a) - 1, 2) = '>0') then begin q.Op := 9; exit(True); end;
+    exit;
+  end;
+  k := 0;
+  if Copy(s, 1, 2) = '>=' then begin q.Op := 6; k := 2; end
+  else if Copy(s, 1, 2) = '<=' then begin q.Op := 7; k := 2; end
+  else if (Copy(s, 1, 2) = '!=') or (Copy(s, 1, 2) = '<>') then begin q.Op := 1; k := 2; end
+  else if s[1] = '>' then begin q.Op := 4; k := 1; end
+  else if s[1] = '<' then begin q.Op := 5; k := 1; end
+  else if s[1] = '=' then begin q.Op := 0; k := 1; end;
+  if k = 0 then exit;
+  q.V1 := Unq(Copy(s, k + 1, MaxInt));
+  Result := True;
+end;
+
+{ the conditional formats of a sheet }
+procedure ReadConds(sh: TSheet; tableNode: TDOMNode);
+var
+  list, f, c: TDOMNode;
+  addr, a, b, sa, sb, nm: string;
+  p, r1, c1, r2, c2, ri: Integer;
+  q: TCondRule;
+  st: TCellStyle;
+  si: Word;
+begin
+  list := tableNode.FindNode('calcext:conditional-formats');
+  if list = nil then exit;
+  f := list.FirstChild;
+  while f <> nil do
+  begin
+    if (f.NodeType = ELEMENT_NODE) and (UTF8Encode(f.NodeName) = 'calcext:conditional-format') then
+    begin
+      addr := Trim(Attr(f, 'calcext:target-range-address'));
+      p := Pos(' ', addr);
+      if p > 0 then addr := Copy(addr, 1, p - 1);
+      p := Pos(':', addr);
+      if p = 0 then begin a := addr; b := addr; end else begin a := Copy(addr, 1, p - 1); b := Copy(addr, p + 1, MaxInt); end;
+      if ParseOdsAddr(a, sa, r1, c1) and ParseOdsAddr(b, sb, r2, c2) then
+      begin
+        c := f.FirstChild;
+        while c <> nil do
+        begin
+          if (c.NodeType = ELEMENT_NODE) and (UTF8Encode(c.NodeName) = 'calcext:condition') then
+          begin
+            q := NewCondRule(NormRange(r1, c1, r2, c2), 0, '', '');
+            nm := Attr(c, 'calcext:apply-style-name');
+            if ParseCondText(Attr(c, 'calcext:value'), q) and (nm <> '') then
+            begin
+              si := StyleNumber(nm);
+              st := Ctx.Book.Styles.Get(si);
+              q.FontColor := st.FontColor;
+              q.BackColor := st.BackColor;
+              q.Bold := st.Bold; q.Italic := st.Italic; q.Underline := st.Underline; q.Strike := st.Strike;
+              sh.Layout.AddCond(q);
+            end;
+          end;
+          c := c.NextSibling;
+        end;
+      end;
+    end;
+    f := f.NextSibling;
+  end;
+  ri := 0;
+  if ri = 0 then ;
+end;
+
 procedure ReadFreezeIn(book: TWorkbook; x: TDOMNode);
 var
   k, e, it: TDOMNode;
@@ -1524,6 +1750,7 @@ begin
     end;
     for i := 0 to tables.Count - 1 do
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));
+    for i := 0 to tables.Count - 1 do ReadConds(book[i], TDOMNode(tables[i]));
     ReadNames(book, nil, ss.FindNode('table:named-expressions'));
     if sink.Get('settings.xml') <> nil then
     begin

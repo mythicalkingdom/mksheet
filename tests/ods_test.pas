@@ -3,7 +3,7 @@
 program ods_test;
 {$mode objfpc}{$H+}
 
-uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uOds, uStyles, uNumFmt;
+uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uOds, uStyles, uNumFmt, uCondFmt;
 
 var
   Fails, Total: Integer;
@@ -155,6 +155,7 @@ var
   lines: TStringList;
   fields: TStringList;
   m: TMerge;
+  q: TCondRule;
   want, got: string;
 begin
   bk := TWorkbook.Create;
@@ -181,6 +182,16 @@ begin
   sh.Layout.SetColWidth(5, 30.5);
   sh.Layout.SetRowHeight(20, 40);
   sh.Layout.SetRowHeight(30, 25);                        { a row with a height only }
+  with sh.Layout do
+  begin
+    AddCond(NewCondRule(NormRange(1, 1, 10, 1), 4, '5', ''));
+    SetCond(0, Cond(0));
+  end;
+  q := sh.Layout.Cond(0); q.BackColor := $FFC7CE; q.FontColor := $9C0006; q.Bold := True; sh.Layout.SetCond(0, q);
+  q := NewCondRule(NormRange(1, 2, 3, 2), 10, '1', '9'); q.BackColor := $C6EFCE; sh.Layout.AddCond(q);
+  q := NewCondRule(NormRange(5, 2, 8, 2), 2, 'foo', ''); q.Italic := True; q.FontColor := $0000FF; sh.Layout.AddCond(q);
+  q := NewCondRule(NormRange(1, 3, 4, 3), 8, '', ''); q.BackColor := $FFFF00; sh.Layout.AddCond(q);
+  q := NewCondRule(NormRange(1, 4, 4, 4), 0, 'abc', ''); q.Underline := True; sh.Layout.AddCond(q);
   sh.Layout.SetRowHidden(40, True);
   sh.Layout.SetRowHidden(41, True);
   sh.Layout.SetColHidden(3, True);
@@ -208,6 +219,17 @@ begin
   Check(sh2.Layout.StyleIndex(22, 4) = sh2.Layout.StyleIndex(20, 2), 'a style on an empty cell');
   Check((Abs(sh2.Layout.ColWidth(2) - 100) < 0.01) and (Abs(sh2.Layout.ColWidth(5) - 30.5) < 0.01) and not sh2.Layout.ColWidthIsSet(4), 'column widths');
   Check((Abs(sh2.Layout.RowHeight(20) - 40) < 0.01) and (Abs(sh2.Layout.RowHeight(30) - 25) < 0.01), 'row heights');
+  Check(sh2.Layout.CondCount = 5, 'conditional formats come back: ' + IntToStr(sh2.Layout.CondCount));
+  if sh2.Layout.CondCount = 5 then
+  begin
+    q := sh2.Layout.Cond(0);
+    Check((q.R1 = 1) and (q.R2 = 10) and (q.C1 = 1) and (q.Op = 4) and (q.V1 = '5') and (q.BackColor = $FFC7CE) and (q.FontColor = $9C0006) and q.Bold, 'a greater-than rule with its look');
+    q := sh2.Layout.Cond(1);
+    Check((q.Op = 10) and (q.V1 = '1') and (q.V2 = '9') and (q.BackColor = $C6EFCE), 'a between rule');
+    q := sh2.Layout.Cond(2);
+    Check((q.Op = 2) and (q.V1 = 'foo') and q.Italic, 'a contains rule');
+    Check((sh2.Layout.Cond(3).Op = 8) and (sh2.Layout.Cond(4).Op = 0) and (sh2.Layout.Cond(4).V1 = 'abc') and sh2.Layout.Cond(4).Underline, 'empty and equals rules');
+  end;
   Check(sh2.Layout.RowHidden(40) and sh2.Layout.RowHidden(41) and not sh2.Layout.RowHidden(39) and not sh2.Layout.RowHidden(42), 'hidden rows');
   Check(sh2.Layout.ColHidden(3) and sh2.Layout.ColHidden(7) and not sh2.Layout.ColHidden(2) and not sh2.Layout.ColHidden(4), 'hidden columns');
   Check(Abs(sh2.Layout.ColWidth(3) - 100) < 0.01, 'a hidden column keeps its width');

@@ -63,6 +63,17 @@ type
     R1, C1, R2, C2: Integer;
   end;
 
+  { a conditional format: the cells of a range that meet a condition look different.  Op: 0 equals, 1 does not equal, 2 contains,
+    3 begins with, 4 is greater than, 5 is less than, 6 greater or equal, 7 less or equal, 8 is empty, 9 is not empty,
+    10 is between V1 and V2, 11 is not between, 12 ends with }
+  TCondRule = record
+    R1, C1, R2, C2: Integer;
+    Op: Integer;
+    V1, V2: string;
+    FontColor, BackColor: Integer;          { $RRGGBB, -1 unchanged }
+    Bold, Italic, Underline, Strike: Boolean;
+  end;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;
@@ -76,9 +87,11 @@ type
     FRows: TSizeMap;
     FHidRows, FHidCols: TSizeMap;     { hidden rows and columns (the value is not used) }
     FMerges: array of TMerge;
+    FConds: array of TCondRule;
     FOwnTable: Boolean;
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapConds(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
   public
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
@@ -108,6 +121,12 @@ type
     procedure SetRowHeight(r: Integer; h: Double);
     function ColsSet: TIntArray;
     function RowsSet: TIntArray;
+    function CondCount: Integer;
+    function Cond(i: Integer): TCondRule;
+    procedure AddCond(const rule: TCondRule);
+    procedure SetCond(i: Integer; const rule: TCondRule);
+    procedure DeleteCond(i: Integer);
+    procedure ClearConds;
     function MergeCount: Integer;
     function Merge(i: Integer): TMerge;
     function AddMerge(r1, c1, r2, c2: Integer): Boolean;   { False when it overlaps another or is a single cell }
@@ -249,6 +268,7 @@ begin
   FHidRows.Clear;
   FHidCols.Clear;
   SetLength(FMerges, 0);
+  SetLength(FConds, 0);
   FreezeRows := 0;
   FreezeCols := 0;
 end;
@@ -401,6 +421,69 @@ begin
   Result := Sorted(Result);
 end;
 
+function TSheetLayout.CondCount: Integer;
+begin
+  Result := Length(FConds);
+end;
+
+function TSheetLayout.Cond(i: Integer): TCondRule;
+begin
+  Result := FConds[i];
+end;
+
+procedure TSheetLayout.AddCond(const rule: TCondRule);
+begin
+  SetLength(FConds, Length(FConds) + 1);
+  FConds[High(FConds)] := rule;
+end;
+
+procedure TSheetLayout.SetCond(i: Integer; const rule: TCondRule);
+begin
+  FConds[i] := rule;
+end;
+
+procedure TSheetLayout.DeleteCond(i: Integer);
+var
+  k: Integer;
+begin
+  for k := i to High(FConds) - 1 do FConds[k] := FConds[k + 1];
+  SetLength(FConds, Length(FConds) - 1);
+end;
+
+procedure TSheetLayout.ClearConds;
+begin
+  SetLength(FConds, 0);
+end;
+
+procedure TSheetLayout.RemapConds(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  old: array of TCondRule;
+  i, a, b: Integer;
+  m: TCondRule;
+begin
+  old := FConds;
+  FConds := nil;
+  for i := 0 to High(old) do
+  begin
+    m := old[i];
+    if isRow then begin a := m.R1; b := m.R2; end else begin a := m.C1; b := m.C2; end;
+    if not del then
+    begin
+      if a >= at then Inc(a, count);
+      if b >= at then Inc(b, count);
+    end
+    else
+    begin
+      if (a >= at) and (a <= last) then a := at else if a > last then Dec(a, last - at + 1);
+      if (b >= at) and (b <= last) then b := at - 1 else if b > last then Dec(b, last - at + 1);
+      if b < a then continue;
+    end;
+    if isRow then begin m.R1 := a; m.R2 := b; end else begin m.C1 := a; m.C2 := b; end;
+    SetLength(FConds, Length(FConds) + 1);
+    FConds[High(FConds)] := m;
+  end;
+end;
+
 function TSheetLayout.MergeCount: Integer;
 begin
   Result := Length(FMerges);
@@ -543,6 +626,8 @@ begin
   RemapCells(isRow, at, count, False, 0);
   if isRow then RemapSizes(FRows, at, count, False, 0, MaxRow) else RemapSizes(FCols, at, count, False, 0, MaxCol);
   RemapMerges(isRow, at, count, False, 0);
+  RemapConds(isRow, at, count, False, 0);
+  if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
   if isRow and (at <= FreezeRows) then Inc(FreezeRows, count);
   if (not isRow) and (at <= FreezeCols) then Inc(FreezeCols, count);
 end;
@@ -556,6 +641,8 @@ begin
   RemapCells(isRow, first, n, True, last);
   if isRow then RemapSizes(FRows, first, n, True, last, MaxRow) else RemapSizes(FCols, first, n, True, last, MaxCol);
   RemapMerges(isRow, first, n, True, last);
+  RemapConds(isRow, first, n, True, last);
+  if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
   if isRow and (FreezeRows >= first) then FreezeRows := Max(first - 1, FreezeRows - n);
   if (not isRow) and (FreezeCols >= first) then FreezeCols := Max(first - 1, FreezeCols - n);
 end;
