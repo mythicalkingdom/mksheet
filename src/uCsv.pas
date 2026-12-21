@@ -47,7 +47,7 @@ procedure ParseCsv(const text: string; delim, quote: Char; rows: TList);
   (percent, date, time) or '' }
 { what is typed into a cell (not imported text): + or - at the start of something that is not a plain number makes a formula
   (+A1+B1 is =+A1+B1, -A1*2 is =-A1*2), +5 is 5; when it would not be a formula, or the sign is followed by a space
-  (+44 20 7946, - item), it stays as typed }
+  (+44 20 7946, - item), it stays as typed.  The classic @SUM(A1..A3) is =SUM(A1:A3). }
 function TypedEntry(const text: string): string;
 
 function EntryToRaw(const text: string; detect, formulas: Boolean; out numFmt: string): string;
@@ -260,16 +260,37 @@ function TypedEntry(const text: string): string;
 var
   d: Double;
   f: TFormula;
-  pos: Integer;
+  perr, i: Integer;
+  t: string;
+  q: Boolean;
 begin
   Result := text;
+  if (FormulaDialect = fdOpen) and (Length(text) > 2) and (text[1] = '@') and (text[2] in ['A'..'Z', 'a'..'z']) and (Pos('(', text) > 0) then
+  begin
+    { the classic way: @SUM(A1..A3) }
+    t := '=' + Copy(text, 2, MaxInt);
+    q := False;
+    i := 1;
+    while i < Length(t) do
+    begin
+      if t[i] = '"' then q := not q
+      else if (not q) and (t[i] = '.') and (t[i + 1] = '.') then begin t[i] := ':'; Delete(t, i + 1, 1); end;
+      Inc(i);
+    end;
+    if CompileFormula(t, f, perr) then
+    begin
+      f.Free;
+      Result := t;
+    end;
+    Exit;
+  end;
   if (FormulaDialect <> fdOpen) or (Length(text) < 2) or not (text[1] in ['+', '-']) or (text[2] = ' ') then Exit;
   if IsNumberLiteral(text, d) then
   begin
     if text[1] = '+' then Result := Copy(text, 2, MaxInt);
     Exit;
   end;
-  if CompileFormula('=' + text, f, pos) then
+  if CompileFormula('=' + text, f, perr) then
   begin
     f.Free;
     Result := '=' + text;

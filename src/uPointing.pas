@@ -226,7 +226,7 @@ var
   s, e, i: Integer;
 begin
   Result := False;
-  if (text = '') or not (text[1] in ['=', '+', '-']) or (caret < 2) then Exit;       { + and - start a formula too }
+  if (text = '') or not (text[1] in ['=', '+', '-', '@']) or (caret < 2) then Exit;       { + - and @ start a formula too }
   if InString(text, caret) then Exit;
   PointSpan(text, caret, s, e);
   if e > s then Exit(True);
