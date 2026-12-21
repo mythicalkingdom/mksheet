@@ -13,6 +13,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uFnOpen | the OpenFormula function names and the functions that only OpenFormula has |
 | uStyles | how cells look: fonts, colours, alignment, borders, number format codes; column widths, row heights, merged cells, frozen panes |
 | uNumFmt | number format codes (0.00, #,##0, 0%, yyyy-mm-dd, h:mm AM/PM ...): showing a number the way a code says |
+| uCsv | CSV / TSV / clipboard text in and out; what a typed entry becomes (number, percent, date, truth value, formula, text) |
 | uOds | OpenDocument spreadsheets (.ods): cells, formulas and values of all sheets; read and written, checked against LibreOffice |
 | uWorkbook | several sheets: names, stable sheet numbers, rename / delete / move; formulas refer to `Sheet2.A1`, `'My sheet'.A1..B9` |
 | uDepGraph | the index of which formulas use which cells and ranges |
