@@ -43,6 +43,8 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
 8a. **Helper interface** (done: `uHelper`, `tools/mksheet_helper.pas`): JSON lines in and out; new, open, save (.ods .xlsx .csv .tsv), sheets,
    add_sheet, get, set (typed like a user types), range, set_range, recalc, csv.  Still to do: styles, merges and widths through the
    interface, named ranges, a socket or pipe server for a running mkcalc window, undo.
+8b. **Undo** (done: `uUndo`): `Remember` a block (cells and looks) or `RememberAll` (also sizes, merges, names, frozen panes) before a change;
+   `Undo` and `Redo` swap it back, on the right sheet; a limit on entries and on cells held.  Not undone: sheets added, deleted, renamed.
 2b. **Workbook** (done: `uWorkbook`, sheet-qualified references, dependencies and calculation across sheets, rename/delete/move; still to do: row/column insert, delete and copy that also rewrite references on the other sheets, workbook-wide names, a sheet delete that can be undone): several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
    the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
 3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The
