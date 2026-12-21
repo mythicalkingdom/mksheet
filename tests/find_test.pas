@@ -60,6 +60,9 @@ begin
   Check(FindNext(book, b, 1, 1, True, o, h) and (h.Sheet = a) and (h.R = 1), 'and wraps to the first');
   o.AllSheets := False;
 
+  Check(FindPrevious(book, a, 1, 3, o, h) and (h.R = 1) and (h.C = 1), 'previous');
+  Check(FindPrevious(book, a, 1, 1, o, h) and (h.R = 4) and (h.C = 4), 'previous wraps to the end');
+
   { by columns }
   o.Text := 'p';
   o.ByColumns := True;

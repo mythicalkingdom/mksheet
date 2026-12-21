@@ -53,6 +53,9 @@ function TextMatches(const hay: string; const o: TFindOptions): Boolean;
   after = False the cell (r, c) itself counts.  False when nothing matches. }
 function FindNext(book: TWorkbook; sh: TSheet; r, c: Integer; after: Boolean; const o: TFindOptions; out hit: TFindHit): Boolean;
 
+{ the same, going backwards: the nearest match before (r, c), wrapping round to the end }
+function FindPrevious(book: TWorkbook; sh: TSheet; r, c: Integer; const o: TFindOptions; out hit: TFindHit): Boolean;
+
 { all the matches in the order of the options }
 function FindAll(book: TWorkbook; sh: TSheet; const o: TFindOptions; hits: TList): Integer;     { hits holds PFindHit (freed by the caller) }
 
@@ -210,6 +213,33 @@ begin
     for i := 0 to hits.Count - 1 do
       if (Compare(hits[i], @here) > 0) or ((not after) and (Compare(hits[i], @here) = 0)) then begin k := i; Break; end;
     if k < 0 then k := 0;                                    { wrapped round }
+    hit := PFindHit(hits[k])^;
+    Result := True;
+  finally
+    for i := 0 to hits.Count - 1 do Dispose(PFindHit(hits[i]));
+    hits.Free;
+  end;
+end;
+
+function FindPrevious(book: TWorkbook; sh: TSheet; r, c: Integer; const o: TFindOptions; out hit: TFindHit): Boolean;
+var
+  hits: TList;
+  i, k: Integer;
+  here: TFindHit;
+begin
+  Result := False;
+  hits := TList.Create;
+  try
+    if FindAll(book, sh, o, hits) = 0 then Exit;
+    here.Sheet := sh;
+    here.R := r;
+    here.C := c;
+    SortByColumns := o.ByColumns;
+    SortBook := book;
+    k := -1;
+    for i := hits.Count - 1 downto 0 do
+      if Compare(hits[i], @here) < 0 then begin k := i; Break; end;
+    if k < 0 then k := hits.Count - 1;
     hit := PFindHit(hits[k])^;
     Result := True;
   finally
