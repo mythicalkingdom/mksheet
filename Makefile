@@ -33,3 +33,11 @@ build/bench: tests/bench.pas $(SRCS)
 	$(FPC) $(FLAGS) $<
 
 .PHONY: bench
+
+# the helper program: JSON requests, one per line (see src/uHelper.pas)
+build/mksheet-helper: tools/mksheet_helper.pas $(SRCS)
+	$(FPC) $(FLAGS) -o$@ $<
+
+helper: build/mksheet-helper
+
+.PHONY: helper

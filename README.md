@@ -15,6 +15,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uNumFmt | number format codes (0.00, #,##0, 0%, yyyy-mm-dd, h:mm AM/PM ...): showing a number the way a code says |
 | uCsv | CSV / TSV / clipboard text in and out; what a typed entry becomes (number, percent, date, truth value, formula, text) |
 | uXlsx | Excel workbooks (.xlsx) read and written: sheets, values, formulas (shared formulas too), styles, widths, heights, merges, frozen panes |
+| uHelper | the helper interface: a session that answers JSON requests (open, save, get, set, range, set_range, csv ...); `make helper` builds `mksheet-helper`, which speaks it over standard input and output |
 | uOds | OpenDocument spreadsheets (.ods): cells, formulas and values of all sheets; read and written, checked against LibreOffice |
 | uWorkbook | several sheets: names, stable sheet numbers, rename / delete / move; formulas refer to `Sheet2.A1`, `'My sheet'.A1..B9` |
 | uDepGraph | the index of which formulas use which cells and ranges |
