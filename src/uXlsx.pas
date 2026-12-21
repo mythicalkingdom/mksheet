@@ -1,0 +1,1150 @@
+{ mksheet - the spreadsheet layer of the MK programs (no GUI, no terminal).
+  Copyright (C) 2026 The mksheet authors
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>. }
+
+{ Excel workbooks (.xlsx): sheets, values, formulas, number formats, fonts, colours, borders,
+  alignment, column widths, row heights, merged cells and frozen panes, read and written.
+  Needs FormulaDialect = fdOpen (the formulas are translated to and from Excel's spelling). }
+unit uXlsx;
+{$mode objfpc}{$H+}
+
+interface
+
+uses Classes, SysUtils, uSheet, uWorkbook;
+
+procedure SaveXlsx(book: TWorkbook; const fileName: string);
+procedure LoadXlsx(book: TWorkbook; const fileName: string);
+
+{ OpenFormula text (without the =) to Excel's: ; becomes , and Sheet.A1 becomes Sheet!A1 }
+function OpenToExcelFormula(const f: string): string;
+function ExcelToOpenFormula(const f: string): string;
+
+implementation
+
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates;
+
+const
+  NsMain = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  NsRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+function XmlEsc(const s: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 1 to Length(s) do
+    case s[i] of
+      '&': Result := Result + '&amp;';
+      '<': Result := Result + '&lt;';
+      '>': Result := Result + '&gt;';
+      '"': Result := Result + '&quot;';
+      #10: Result := Result + '&#10;';
+      #13: Result := Result + '&#13;';
+      #9: Result := Result + '&#9;';
+    else
+      Result := Result + s[i];
+    end;
+end;
+
+procedure PutString(m: TStream; const s: string);
+begin
+  if s <> '' then m.WriteBuffer(s[1], Length(s));
+end;
+
+function Num(d: Double): string;
+begin
+  Result := NumToRaw(d);
+end;
+
+function PtStr(d: Double): string;
+begin
+  Result := FormatFloat('0.###', d, DefaultFormatSettings);
+end;
+
+{ ------------------------------------------------------------------ formula spelling }
+
+function IdentChar(c: Char): Boolean;
+begin
+  Result := c in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.'];
+end;
+
+{ Between the two spellings the separators and the sheet marks change; strings and quoted sheet names are left alone. }
+function Translate(const f: string; toExcel: Boolean): string;
+var
+  i, j, n: Integer;
+  c: Char;
+  name: string;
+begin
+  Result := '';
+  n := Length(f);
+  i := 1;
+  while i <= n do
+  begin
+    c := f[i];
+    if c = '"' then
+    begin
+      j := i + 1;
+      while j <= n do
+      begin
+        if f[j] = '"' then
+          if (j < n) and (f[j + 1] = '"') then Inc(j) else break;
+        Inc(j);
+      end;
+      Result := Result + Copy(f, i, j - i + 1);
+      i := j + 1;
+      continue;
+    end;
+    if c = '''' then
+    begin
+      j := i + 1;
+      while j <= n do
+      begin
+        if f[j] = '''' then
+          if (j < n) and (f[j + 1] = '''') then Inc(j) else break;
+        Inc(j);
+      end;
+      Result := Result + Copy(f, i, j - i + 1);
+      i := j + 1;
+      { the mark after a quoted sheet name }
+      if (i <= n) and ((f[i] = '.') or (f[i] = '!')) and (n > i) and (f[i + 1] <> '.') then
+      begin
+        if toExcel then Result := Result + '!' else Result := Result + '.';
+        Inc(i);
+      end;
+      continue;
+    end;
+    if toExcel and (c = ';') then begin Result := Result + ','; Inc(i); continue; end;
+    if (not toExcel) and (c = ',') then begin Result := Result + ';'; Inc(i); continue; end;
+    if c in ['A'..'Z', 'a'..'z', '_', '$'] then
+    begin
+      { a word: a sheet name when a . (or !) follows and no second dot }
+      j := i;
+      if f[j] = '$' then Inc(j);
+      while (j <= n) and (f[j] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(j);
+      name := Copy(f, i, j - i);
+      if (j < n) and (f[j + 1] <> '.') and (((f[j] = '.') and toExcel) or ((f[j] = '!') and not toExcel)) then
+      begin
+        if toExcel then Result := Result + name + '!' else Result := Result + name + '.';
+        i := j + 1;
+        continue;
+      end;
+      Result := Result + name;
+      i := j;
+      continue;
+    end;
+    Result := Result + c;
+    Inc(i);
+  end;
+end;
+
+function OpenToExcelFormula(const f: string): string;
+begin
+  Result := Translate(f, True);
+end;
+
+function ExcelToOpenFormula(const f: string): string;
+begin
+  Result := Translate(f, False);
+end;
+
+{ ------------------------------------------------------------------ cell addresses }
+
+function ColLetters(c: Integer): string;
+begin
+  Result := '';
+  while c > 0 do
+  begin
+    Result := Chr(65 + (c - 1) mod 26) + Result;
+    c := (c - 1) div 26;
+  end;
+end;
+
+function ParseRef(const s: string; out r, c: Integer): Boolean;
+var
+  i: Integer;
+begin
+  r := 0; c := 0;
+  i := 1;
+  while (i <= Length(s)) and (UpCase(s[i]) in ['A'..'Z']) do
+  begin
+    c := c * 26 + Ord(UpCase(s[i])) - 64;
+    Inc(i);
+  end;
+  r := StrToIntDef(Copy(s, i, 9), 0);
+  Result := (c > 0) and (r > 0);
+end;
+
+{ ------------------------------------------------------------------ writing }
+
+type
+  TBook = class
+    Fonts, Fills, Borders: TStringList;
+  end;
+
+function ArgbColor(c: Integer): string;
+begin
+  Result := 'FF' + UpperCase(IntToHex(c and $FFFFFF, 6));
+end;
+
+function FontXml(const s: TCellStyle): string;
+begin
+  Result := '<font>';
+  if s.Bold then Result := Result + '<b/>';
+  if s.Italic then Result := Result + '<i/>';
+  if s.Strike then Result := Result + '<strike/>';
+  if s.Underline then Result := Result + '<u/>';
+  if s.FontSize > 0 then Result := Result + '<sz val="' + PtStr(s.FontSize) + '"/>' else Result := Result + '<sz val="11"/>';
+  if s.FontColor >= 0 then Result := Result + '<color rgb="' + ArgbColor(s.FontColor) + '"/>';
+  if s.FontName <> '' then Result := Result + '<name val="' + XmlEsc(s.FontName) + '"/>' else Result := Result + '<name val="Calibri"/>';
+  Result := Result + '</font>';
+end;
+
+function BorderSideXml(const tag: string; const b: TBorder): string;
+var
+  st: string;
+begin
+  if b.Kind = bkNone then exit('<' + tag + '/>');
+  case b.Kind of
+    bkHair: st := 'hair';
+    bkThin: st := 'thin';
+    bkMedium: st := 'medium';
+    bkThick: st := 'thick';
+    bkDashed: st := 'dashed';
+    bkDotted: st := 'dotted';
+    bkDouble: st := 'double';
+  end;
+  Result := '<' + tag + ' style="' + st + '">';
+  if b.Color >= 0 then Result := Result + '<color rgb="' + ArgbColor(b.Color) + '"/>' else Result := Result + '<color auto="1"/>';
+  Result := Result + '</' + tag + '>';
+end;
+
+function BorderXml(const s: TCellStyle): string;
+begin
+  Result := '<border>' + BorderSideXml('left', s.Borders[0]) + BorderSideXml('right', s.Borders[1]) +
+    BorderSideXml('top', s.Borders[2]) + BorderSideXml('bottom', s.Borders[3]) + '<diagonal/></border>';
+end;
+
+function Intern(l: TStringList; const x: string): Integer;
+begin
+  Result := l.IndexOf(x);
+  if Result < 0 then Result := l.Add(x);
+end;
+
+function BuiltinFormatId(const code: string): Integer;
+begin
+  Result := -1;
+  if (code = '') or SameText(code, 'General') then Result := 0
+  else if code = '0' then Result := 1
+  else if code = '0.00' then Result := 2
+  else if code = '#,##0' then Result := 3
+  else if code = '#,##0.00' then Result := 4
+  else if code = '0%' then Result := 9
+  else if code = '0.00%' then Result := 10
+  else if code = '0.00E+00' then Result := 11
+  else if code = '@' then Result := 49;
+end;
+
+function StylesXml(styles: TStyleTable): string;
+var
+  fonts, fills, borders, codes: TStringList;
+  i, id, fi, fl, bi: Integer;
+  s: TCellStyle;
+  xfs, al, fillx: string;
+begin
+  fonts := TStringList.Create;
+  fills := TStringList.Create;
+  borders := TStringList.Create;
+  codes := TStringList.Create;
+  try
+    fonts.Add(FontXml(DefaultCellStyle));
+    fills.Add('<fill><patternFill patternType="none"/></fill>');
+    fills.Add('<fill><patternFill patternType="gray125"/></fill>');
+    borders.Add(BorderXml(DefaultCellStyle));
+    xfs := '';
+    for i := 0 to styles.Count - 1 do
+    begin
+      s := styles.Get(i);
+      fi := Intern(fonts, FontXml(s));
+      if s.BackColor >= 0 then
+        fl := Intern(fills, '<fill><patternFill patternType="solid"><fgColor rgb="' + ArgbColor(s.BackColor) + '"/><bgColor indexed="64"/></patternFill></fill>')
+      else
+        fl := 0;
+      bi := Intern(borders, BorderXml(s));
+      id := BuiltinFormatId(s.NumFmt);
+      if id < 0 then
+      begin
+        id := codes.IndexOf(s.NumFmt);
+        if id < 0 then id := codes.Add(s.NumFmt);
+        id := 164 + id;
+      end;
+      al := '';
+      case s.HAlign of
+        haLeft: al := al + ' horizontal="left"';
+        haCenter: al := al + ' horizontal="center"';
+        haRight: al := al + ' horizontal="right"';
+        haJustify: al := al + ' horizontal="justify"';
+      end;
+      case s.VAlign of
+        vaMiddle: al := al + ' vertical="center"';
+        vaTop: al := al + ' vertical="top"';
+      end;
+      if s.Wrap then al := al + ' wrapText="1"';
+      if s.Indent > 0 then al := al + ' indent="' + IntToStr(s.Indent) + '"';
+      xfs := xfs + '<xf numFmtId="' + IntToStr(id) + '" fontId="' + IntToStr(fi) + '" fillId="' + IntToStr(fl) + '" borderId="' + IntToStr(bi) +
+        '" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"';
+      if al <> '' then xfs := xfs + ' applyAlignment="1"><alignment' + al + '/></xf>' else xfs := xfs + '/>';
+    end;
+    Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<styleSheet xmlns="' + NsMain + '">';
+    if codes.Count > 0 then
+    begin
+      Result := Result + '<numFmts count="' + IntToStr(codes.Count) + '">';
+      for i := 0 to codes.Count - 1 do
+        Result := Result + '<numFmt numFmtId="' + IntToStr(164 + i) + '" formatCode="' + XmlEsc(codes[i]) + '"/>';
+      Result := Result + '</numFmts>';
+    end;
+    Result := Result + '<fonts count="' + IntToStr(fonts.Count) + '">';
+    for i := 0 to fonts.Count - 1 do Result := Result + fonts[i];
+    Result := Result + '</fonts><fills count="' + IntToStr(fills.Count) + '">';
+    for i := 0 to fills.Count - 1 do Result := Result + fills[i];
+    Result := Result + '</fills><borders count="' + IntToStr(borders.Count) + '">';
+    for i := 0 to borders.Count - 1 do Result := Result + borders[i];
+    Result := Result + '</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="' + IntToStr(styles.Count) + '">' + xfs + '</cellXfs>' +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'#10;
+    fillx := '';
+  finally
+    codes.Free;
+    borders.Free;
+    fills.Free;
+    fonts.Free;
+  end;
+end;
+
+procedure CollectAll(cell: TCell; data: Pointer);
+begin
+  TList(data).Add(cell);
+end;
+
+function ByRowCol(a, b: Pointer): Integer;
+begin
+  Result := TCell(a).Row - TCell(b).Row;
+  if Result = 0 then Result := TCell(a).Col - TCell(b).Col;
+end;
+
+function SheetXml(sh: TSheet; strings: TStringList; const sel: string): string;
+var
+  cells, extra: TList;
+  lay: TSheetLayout;
+  i, k, r, lastRow, c, mi: Integer;
+  cell: TCell;
+  m: TMerge;
+  cols, rowsSet: TIntArray;
+  keys: TInt64Array;
+  body, rowX, cx, ref, t, v, f, sattr: string;
+  seen: TStringList;
+  d: Double;
+  val: TValue;
+  idx: Word;
+  rowsOfCells: TStringList;
+
+  function CellXml(cl: TCell; rr, cc: Integer): string;
+  begin
+    ref := ColLetters(cc) + IntToStr(rr);
+    sattr := '';
+    idx := lay.StyleIndex(rr, cc);
+    if idx <> 0 then sattr := ' s="' + IntToStr(idx) + '"';
+    if cl = nil then exit('<c r="' + ref + '"' + sattr + '/>');
+    if cl.Formula <> nil then
+    begin
+      f := OpenToExcelFormula(Copy(cl.Formula.Text, 2, MaxInt));
+      val := cl.Val;
+      case val.Kind of
+        vkNum:
+          if val.IsBool then begin t := ' t="b"'; v := '<v>' + IntToStr(Ord(val.Num <> 0)) + '</v>'; end
+          else begin t := ''; v := '<v>' + Num(val.Num) + '</v>'; end;
+        vkStr: begin t := ' t="str"'; v := '<v>' + XmlEsc(val.Str) + '</v>'; end;
+      else
+        begin
+          t := ' t="e"';
+          v := '<v>' + ErrText(val) + '</v>';
+          if val.Kind = vkNA then v := '<v>#N/A</v>';
+        end;
+      end;
+      exit('<c r="' + ref + '"' + sattr + t + '><f>' + XmlEsc(f) + '</f>' + v + '</c>');
+    end;
+    if IsNumberLiteral(cl.Raw, d) then exit('<c r="' + ref + '"' + sattr + '><v>' + Num(d) + '</v></c>');
+    if (cl.Raw <> '') and (cl.Raw[1] in LabelPrefixes) then v := Copy(cl.Raw, 2, MaxInt) else v := cl.Raw;
+    Result := '<c r="' + ref + '"' + sattr + ' t="s"><v>' + IntToStr(Intern(strings, v)) + '</v></c>';
+  end;
+
+begin
+  lay := sh.Layout;
+  cells := TList.Create;
+  seen := TStringList.Create;
+  seen.Sorted := True;
+  seen.Duplicates := dupIgnore;
+  extra := TList.Create;
+  rowsOfCells := TStringList.Create;
+  try
+    sh.EachCell(@CollectAll, cells);
+    cells.Sort(@ByRowCol);
+    { rows as text: row number -> cells xml }
+    body := '';
+    lastRow := 0;
+    keys := lay.StyledKeys;
+    { cells with content or style, row by row: gather all keys }
+    for i := 0 to cells.Count - 1 do
+      seen.Add(IntToHex((Int64(TCell(cells[i]).Row) shl 16) or TCell(cells[i]).Col, 12));
+    for i := 0 to High(keys) do
+      seen.Add(IntToHex(keys[i], 12));
+    for mi := 0 to lay.MergeCount - 1 do
+    begin
+      m := lay.Merge(mi);
+      seen.Add(IntToHex((Int64(m.R1) shl 16) or m.C1, 12));
+    end;
+    rowsSet := lay.RowsSet;
+    for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
+    lastRow := -1;
+    rowX := '';
+    for i := 0 to seen.Count - 1 do
+    begin
+      r := Integer(StrToInt64('$' + seen[i]) shr 16);
+      c := Integer(StrToInt64('$' + seen[i]) and $FFFF);
+      if r <> lastRow then
+      begin
+        if lastRow >= 0 then
+        begin
+          body := body + '<row r="' + IntToStr(lastRow) + '"';
+          if lay.RowHeightIsSet(lastRow) then body := body + ' ht="' + PtStr(lay.RowHeight(lastRow)) + '" customHeight="1"';
+          body := body + '>' + rowX + '</row>';
+        end;
+        lastRow := r;
+        rowX := '';
+      end;
+      if (c = 1) and (sh.Find(r, 1) = nil) and (lay.StyleIndex(r, 1) = 0) then continue;     { a row marker }
+      rowX := rowX + CellXml(sh.Find(r, c), r, c);
+    end;
+    if lastRow >= 0 then
+    begin
+      body := body + '<row r="' + IntToStr(lastRow) + '"';
+      if lay.RowHeightIsSet(lastRow) then body := body + ' ht="' + PtStr(lay.RowHeight(lastRow)) + '" customHeight="1"';
+      body := body + '>' + rowX + '</row>';
+    end;
+    Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">';
+    Result := Result + '<sheetViews><sheetView workbookViewId="0"' + sel + '>';
+    if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then
+    begin
+      Result := Result + '<pane';
+      if lay.FreezeCols > 0 then Result := Result + ' xSplit="' + IntToStr(lay.FreezeCols) + '"';
+      if lay.FreezeRows > 0 then Result := Result + ' ySplit="' + IntToStr(lay.FreezeRows) + '"';
+      Result := Result + ' topLeftCell="' + ColLetters(lay.FreezeCols + 1) + IntToStr(lay.FreezeRows + 1) + '" state="frozen"/>';
+    end;
+    Result := Result + '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>';
+    cols := lay.ColsSet;
+    if Length(cols) > 0 then
+    begin
+      Result := Result + '<cols>';
+      for i := 0 to High(cols) do
+        Result := Result + '<col min="' + IntToStr(cols[i]) + '" max="' + IntToStr(cols[i]) + '" width="' +
+          PtStr((lay.ColWidth(cols[i]) / 0.75 - 5) / 7) + '" customWidth="1"/>';
+      Result := Result + '</cols>';
+    end;
+    Result := Result + '<sheetData>' + body + '</sheetData>';
+    if lay.MergeCount > 0 then
+    begin
+      Result := Result + '<mergeCells count="' + IntToStr(lay.MergeCount) + '">';
+      for mi := 0 to lay.MergeCount - 1 do
+      begin
+        m := lay.Merge(mi);
+        Result := Result + '<mergeCell ref="' + ColLetters(m.C1) + IntToStr(m.R1) + ':' + ColLetters(m.C2) + IntToStr(m.R2) + '"/>';
+      end;
+      Result := Result + '</mergeCells>';
+    end;
+    Result := Result + '</worksheet>'#10;
+    k := 0;
+    if k = 1 then;
+  finally
+    rowsOfCells.Free;
+    extra.Free;
+    seen.Free;
+    cells.Free;
+  end;
+end;
+
+procedure SaveXlsx(book: TWorkbook; const fileName: string);
+var
+  z: TZipper;
+  streams: TList;
+  strings: TStringList;
+  i: Integer;
+  ct, wb, rels, ss: string;
+
+  procedure AddText(const name, text: string);
+  var
+    m: TMemoryStream;
+  begin
+    m := TMemoryStream.Create;
+    PutString(m, text);
+    m.Position := 0;
+    streams.Add(m);
+    z.Entries.AddFileEntry(m, name);
+  end;
+
+begin
+  z := TZipper.Create;
+  streams := TList.Create;
+  strings := TStringList.Create;
+  strings.CaseSensitive := True;
+  try
+    ct := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>';
+    wb := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<workbook xmlns="' + NsMain + '" xmlns:r="' + NsRel + '"><sheets>';
+    rels := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
+    for i := 0 to book.Count - 1 do
+    begin
+      ct := ct + '<Override PartName="/xl/worksheets/sheet' + IntToStr(i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
+      wb := wb + '<sheet name="' + XmlEsc(book.Names[i]) + '" sheetId="' + IntToStr(i + 1) + '" r:id="rId' + IntToStr(i + 1) + '"/>';
+      rels := rels + '<Relationship Id="rId' + IntToStr(i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + IntToStr(i + 1) + '.xml"/>';
+    end;
+    rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+      '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>';
+    wb := wb + '</sheets></workbook>';
+    ct := ct + '</Types>';
+    AddText('[Content_Types].xml', ct);
+    AddText('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10 +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+    AddText('xl/workbook.xml', wb);
+    AddText('xl/_rels/workbook.xml.rels', rels);
+    AddText('xl/styles.xml', StylesXml(book.Styles));
+    for i := 0 to book.Count - 1 do
+      AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', SheetXml(book[i], strings, ''));
+    ss := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<sst xmlns="' + NsMain + '" count="' + IntToStr(strings.Count) + '" uniqueCount="' + IntToStr(strings.Count) + '">';
+    for i := 0 to strings.Count - 1 do
+      ss := ss + '<si><t xml:space="preserve">' + XmlEsc(strings[i]) + '</t></si>';
+    ss := ss + '</sst>'#10;
+    AddText('xl/sharedStrings.xml', ss);
+    if FileExists(fileName) then DeleteFile(fileName);
+    z.SaveToFile(fileName);
+  finally
+    for i := 0 to streams.Count - 1 do TObject(streams[i]).Free;
+    streams.Free;
+    strings.Free;
+    z.Free;
+  end;
+end;
+
+{ ------------------------------------------------------------------ reading }
+
+type
+  TZipSink = class
+    Names: TStringList;
+    constructor Create;
+    destructor Destroy; override;
+    procedure OnCreate(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
+    procedure OnDone(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
+    function Get(const Name: string): TMemoryStream;
+  end;
+
+constructor TZipSink.Create;
+begin
+  Names := TStringList.Create;
+  Names.CaseSensitive := True;
+end;
+
+destructor TZipSink.Destroy;
+var
+  i: Integer;
+begin
+  for i := 0 to Names.Count - 1 do Names.Objects[i].Free;
+  Names.Free;
+  inherited Destroy;
+end;
+
+procedure TZipSink.OnCreate(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
+begin
+  AStream := TMemoryStream.Create;
+end;
+
+procedure TZipSink.OnDone(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
+begin
+  AStream.Position := 0;
+  Names.AddObject(AItem.ArchiveFileName, AStream);
+end;
+
+function TZipSink.Get(const Name: string): TMemoryStream;
+var
+  i: Integer;
+begin
+  i := Names.IndexOf(Name);
+  if i < 0 then Result := nil else
+  begin
+    Result := TMemoryStream(Names.Objects[i]);
+    Result.Position := 0;
+  end;
+end;
+
+function ParseXml(ms: TMemoryStream): TXMLDocument;
+var
+  parser: TDOMParser;
+  src: TXMLInputSource;
+begin
+  parser := TDOMParser.Create;
+  try
+    parser.Options.PreserveWhitespace := True;
+    src := TXMLInputSource.Create(ms);
+    try
+      parser.Parse(src, Result);
+    finally
+      src.Free;
+    end;
+  finally
+    parser.Free;
+  end;
+end;
+
+function Attr(n: TDOMNode; const name: string): string;
+var
+  a: TDOMNode;
+begin
+  Result := '';
+  if n.Attributes = nil then exit;
+  a := n.Attributes.GetNamedItem(DOMString(name));
+  if a <> nil then Result := UTF8Encode(a.NodeValue);
+end;
+
+function Child(n: TDOMNode; const name: string): TDOMNode;
+var
+  c: TDOMNode;
+begin
+  Result := nil;
+  if n = nil then exit;
+  c := n.FirstChild;
+  while c <> nil do
+  begin
+    if (c.NodeType = ELEMENT_NODE) and (UTF8Encode(c.NodeName) = name) then exit(c);
+    c := c.NextSibling;
+  end;
+end;
+
+function AllText(n: TDOMNode): string;
+var
+  c: TDOMNode;
+begin
+  Result := '';
+  c := n.FirstChild;
+  while c <> nil do
+  begin
+    if c.NodeType = TEXT_NODE then Result := Result + UTF8Encode(c.NodeValue)
+    else if c.NodeType = ELEMENT_NODE then
+    begin
+      if UTF8Encode(c.NodeName) <> 'rPh' then Result := Result + AllText(c);
+    end;
+    c := c.NextSibling;
+  end;
+end;
+
+{ a string item: <t> or runs <r><t> }
+function SiText(si: TDOMNode): string;
+var
+  c: TDOMNode;
+begin
+  Result := '';
+  c := si.FirstChild;
+  while c <> nil do
+  begin
+    if c.NodeType = ELEMENT_NODE then
+    begin
+      if UTF8Encode(c.NodeName) = 't' then Result := Result + AllText(c)
+      else if UTF8Encode(c.NodeName) = 'r' then Result := Result + AllText(c);
+    end;
+    c := c.NextSibling;
+  end;
+end;
+
+function BuiltinCode(id: Integer): string;
+begin
+  case id of
+    0: Result := '';
+    1: Result := '0';
+    2: Result := '0.00';
+    3: Result := '#,##0';
+    4: Result := '#,##0.00';
+    9: Result := '0%';
+    10: Result := '0.00%';
+    11: Result := '0.00E+00';
+    14: Result := 'mm/dd/yyyy';
+    15: Result := 'd-mmm-yy';
+    16: Result := 'd-mmm';
+    17: Result := 'mmm-yy';
+    18: Result := 'h:mm AM/PM';
+    19: Result := 'h:mm:ss AM/PM';
+    20: Result := 'h:mm';
+    21: Result := 'h:mm:ss';
+    22: Result := 'm/d/yyyy h:mm';
+    37: Result := '#,##0;(#,##0)';
+    38: Result := '#,##0;[Red](#,##0)';
+    39: Result := '#,##0.00;(#,##0.00)';
+    40: Result := '#,##0.00;[Red](#,##0.00)';
+    45: Result := 'mm:ss';
+    46: Result := 'h:mm:ss';
+    47: Result := 'mm:ss.0';
+    48: Result := '##0.0E+0';
+    49: Result := '@';
+  else
+    Result := '';
+  end;
+end;
+
+function RgbOf(n: TDOMNode): Integer;
+var
+  v: string;
+begin
+  Result := -1;
+  if n = nil then exit;
+  v := Attr(n, 'rgb');
+  if Length(v) = 8 then Result := StrToIntDef('$' + Copy(v, 3, 6), -1)
+  else if Length(v) = 6 then Result := StrToIntDef('$' + v, -1);
+end;
+
+function BorderOf(side: TDOMNode): TBorder;
+var
+  st: string;
+begin
+  Result.Kind := bkNone;
+  Result.Color := -1;
+  if side = nil then exit;
+  st := Attr(side, 'style');
+  if st = '' then exit;
+  if st = 'hair' then Result.Kind := bkHair
+  else if (st = 'medium') or (st = 'mediumDashed') or (st = 'mediumDashDot') then Result.Kind := bkMedium
+  else if st = 'thick' then Result.Kind := bkThick
+  else if (st = 'dashed') or (st = 'dashDot') or (st = 'dashDotDot') then Result.Kind := bkDashed
+  else if st = 'dotted' then Result.Kind := bkDotted
+  else if st = 'double' then Result.Kind := bkDouble
+  else Result.Kind := bkThin;
+  Result.Color := RgbOf(Child(side, 'color'));
+end;
+
+{ the cell formats (cellXfs) as styles of the workbook's table; xf number -> style number }
+function ReadStyles(doc: TXMLDocument; table: TStyleTable): TIntArray;
+var
+  root, n, x, f, a: TDOMNode;
+  codes: TStringList;
+  fonts, fills, borders: TList;
+  i, id: Integer;
+  st: TCellStyle;
+  code, v: string;
+begin
+  SetLength(Result, 0);
+  if doc = nil then exit;
+  root := doc.DocumentElement;
+  codes := TStringList.Create;
+  fonts := TList.Create;
+  fills := TList.Create;
+  borders := TList.Create;
+  try
+    n := Child(root, 'numFmts');
+    if n <> nil then
+    begin
+      x := n.FirstChild;
+      while x <> nil do
+      begin
+        if (x.NodeType = ELEMENT_NODE) and (UTF8Encode(x.NodeName) = 'numFmt') then
+          codes.Values[Attr(x, 'numFmtId')] := Attr(x, 'formatCode');
+        x := x.NextSibling;
+      end;
+    end;
+    n := Child(root, 'fonts');
+    if n <> nil then begin x := n.FirstChild; while x <> nil do begin if x.NodeType = ELEMENT_NODE then fonts.Add(x); x := x.NextSibling; end; end;
+    n := Child(root, 'fills');
+    if n <> nil then begin x := n.FirstChild; while x <> nil do begin if x.NodeType = ELEMENT_NODE then fills.Add(x); x := x.NextSibling; end; end;
+    n := Child(root, 'borders');
+    if n <> nil then begin x := n.FirstChild; while x <> nil do begin if x.NodeType = ELEMENT_NODE then borders.Add(x); x := x.NextSibling; end; end;
+    n := Child(root, 'cellXfs');
+    if n = nil then exit;
+    x := n.FirstChild;
+    while x <> nil do
+    begin
+      if (x.NodeType = ELEMENT_NODE) and (UTF8Encode(x.NodeName) = 'xf') then
+      begin
+        st := DefaultCellStyle;
+        id := StrToIntDef(Attr(x, 'numFmtId'), 0);
+        if id >= 164 then code := codes.Values[IntToStr(id)] else code := BuiltinCode(id);
+        if SameText(code, 'General') then code := '';
+        st.NumFmt := code;
+        i := StrToIntDef(Attr(x, 'fontId'), 0);
+        if (i >= 0) and (i < fonts.Count) then
+        begin
+          f := TDOMNode(fonts[i]);
+          if Child(f, 'b') <> nil then st.Bold := Attr(Child(f, 'b'), 'val') <> '0';
+          if Child(f, 'i') <> nil then st.Italic := Attr(Child(f, 'i'), 'val') <> '0';
+          if Child(f, 'strike') <> nil then st.Strike := True;
+          if Child(f, 'u') <> nil then st.Underline := Attr(Child(f, 'u'), 'val') <> 'none';
+          if Child(f, 'sz') <> nil then st.FontSize := StrToFloatDef(Attr(Child(f, 'sz'), 'val'), 0, DefaultFormatSettings);
+          if Child(f, 'name') <> nil then st.FontName := Attr(Child(f, 'name'), 'val');
+          st.FontColor := RgbOf(Child(f, 'color'));
+          { the default font of the file is the default look }
+          if i = 0 then begin st.FontName := ''; st.FontSize := 0; end;
+        end;
+        i := StrToIntDef(Attr(x, 'fillId'), 0);
+        if (i >= 2) and (i < fills.Count) then
+        begin
+          f := Child(TDOMNode(fills[i]), 'patternFill');
+          if (f <> nil) and (Attr(f, 'patternType') = 'solid') then st.BackColor := RgbOf(Child(f, 'fgColor'));
+        end;
+        i := StrToIntDef(Attr(x, 'borderId'), 0);
+        if (i >= 0) and (i < borders.Count) then
+        begin
+          f := TDOMNode(borders[i]);
+          st.Borders[0] := BorderOf(Child(f, 'left'));
+          st.Borders[1] := BorderOf(Child(f, 'right'));
+          st.Borders[2] := BorderOf(Child(f, 'top'));
+          st.Borders[3] := BorderOf(Child(f, 'bottom'));
+        end;
+        a := Child(x, 'alignment');
+        if a <> nil then
+        begin
+          v := Attr(a, 'horizontal');
+          if v = 'left' then st.HAlign := haLeft else if v = 'center' then st.HAlign := haCenter
+          else if v = 'right' then st.HAlign := haRight else if v = 'justify' then st.HAlign := haJustify;
+          v := Attr(a, 'vertical');
+          if v = 'center' then st.VAlign := vaMiddle else if v = 'top' then st.VAlign := vaTop;
+          st.Wrap := Attr(a, 'wrapText') = '1';
+          st.Indent := StrToIntDef(Attr(a, 'indent'), 0);
+        end;
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := table.Intern(st);
+      end;
+      x := x.NextSibling;
+    end;
+  finally
+    borders.Free;
+    fills.Free;
+    fonts.Free;
+    codes.Free;
+  end;
+end;
+
+type
+  TShiftMapper = class(TRefMapper)
+  public
+    DR, DC: Integer;
+    function Applies(refSheet: Integer): Boolean; override;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+  end;
+
+function TShiftMapper.Applies(refSheet: Integer): Boolean;
+begin
+  Result := True;
+end;
+
+function TShiftMapper.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
+begin
+  if not absR then Inc(r, DR);
+  if not absC then Inc(c, DC);
+  Result := (r >= 1) and (r <= MaxRow) and (c >= 1) and (c <= MaxCol);
+end;
+
+type
+  TShared = record
+    Row, Col: Integer;
+    Text: string;
+  end;
+
+procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray);
+var
+  root, sd, row, cell, f, v, n, pane: TDOMNode;
+  ref, t, ftext, vtext, fType, si, raw, cached: string;
+  r, c, i, k, mn, mx, rr, cc: Integer;
+  shared: array of TShared;
+  idx: Integer;
+  w: Double;
+  mp: TShiftMapper;
+  fo: TFormula;
+  ppos: Integer;
+  st: Integer;
+  dval: Double;
+begin
+  root := doc.DocumentElement;
+  SetLength(shared, 0);
+  n := Child(root, 'cols');
+  if n <> nil then
+  begin
+    cell := n.FirstChild;
+    while cell <> nil do
+    begin
+      if (cell.NodeType = ELEMENT_NODE) and (UTF8Encode(cell.NodeName) = 'col') then
+      begin
+        mn := StrToIntDef(Attr(cell, 'min'), 0);
+        mx := StrToIntDef(Attr(cell, 'max'), 0);
+        w := StrToFloatDef(Attr(cell, 'width'), 0, DefaultFormatSettings);
+        if (w > 0) and (mn > 0) and (mx - mn < 1100) then
+          for k := mn to Min(mx, MaxCol) do sh.Layout.SetColWidth(k, (w * 7 + 5) * 0.75);
+      end;
+      cell := cell.NextSibling;
+    end;
+  end;
+  n := Child(root, 'sheetViews');
+  if n <> nil then
+  begin
+    n := Child(n, 'sheetView');
+    pane := Child(n, 'pane');
+    if (pane <> nil) and (Attr(pane, 'state') = 'frozen') then
+    begin
+      sh.Layout.FreezeCols := StrToIntDef(Attr(pane, 'xSplit'), 0);
+      sh.Layout.FreezeRows := StrToIntDef(Attr(pane, 'ySplit'), 0);
+    end;
+  end;
+  sd := Child(root, 'sheetData');
+  if sd <> nil then
+  begin
+    row := sd.FirstChild;
+    while row <> nil do
+    begin
+      if (row.NodeType = ELEMENT_NODE) and (UTF8Encode(row.NodeName) = 'row') then
+      begin
+        r := StrToIntDef(Attr(row, 'r'), 0);
+        if (Attr(row, 'ht') <> '') and (r > 0) and (Attr(row, 'customHeight') <> '0') then
+          sh.Layout.SetRowHeight(r, StrToFloatDef(Attr(row, 'ht'), 0, DefaultFormatSettings));
+        cell := row.FirstChild;
+        while cell <> nil do
+        begin
+          if (cell.NodeType = ELEMENT_NODE) and (UTF8Encode(cell.NodeName) = 'c') then
+          begin
+            ref := Attr(cell, 'r');
+            if ParseRef(ref, rr, cc) and (rr <= MaxRow) and (cc <= MaxCol) then
+            begin
+              t := Attr(cell, 't');
+              f := Child(cell, 'f');
+              v := Child(cell, 'v');
+              vtext := '';
+              if v <> nil then vtext := AllText(v);
+              raw := '';
+              cached := '';
+              if t = 's' then
+              begin
+                idx := StrToIntDef(vtext, -1);
+                if (idx >= 0) and (idx < strings.Count) then cached := '''' + strings[idx];
+              end
+              else if t = 'inlineStr' then
+              begin
+                if Child(cell, 'is') <> nil then cached := '''' + SiText(Child(cell, 'is'));
+              end
+              else if t = 'str' then cached := '''' + vtext
+              else if t = 'b' then
+              begin
+                if vtext = '1' then cached := '=TRUE()' else cached := '=FALSE()';
+              end
+              else if t = 'e' then cached := '''' + vtext
+              else if vtext <> '' then cached := vtext;
+              if f <> nil then
+              begin
+                ftext := AllText(f);
+                fType := Attr(f, 't');
+                si := Attr(f, 'si');
+                if fType = 'shared' then
+                begin
+                  if ftext <> '' then
+                  begin
+                    k := StrToIntDef(si, 0);
+                    if k >= Length(shared) then SetLength(shared, k + 1);
+                    shared[k].Row := rr; shared[k].Col := cc; shared[k].Text := ftext;
+                  end
+                  else
+                  begin
+                    k := StrToIntDef(si, -1);
+                    if (k >= 0) and (k < Length(shared)) and (shared[k].Text <> '') then
+                    begin
+                      ftext := '';
+                      if CompileFormula('=' + ExcelToOpenFormula(shared[k].Text), fo, ppos) then
+                      begin
+                        mp := TShiftMapper.Create;
+                        try
+                          mp.DR := rr - shared[k].Row;
+                          mp.DC := cc - shared[k].Col;
+                          mp.Sheet := -1;
+                          ftext := Copy(fo.MappedText(mp), 2, MaxInt);
+                          ftext := OpenToExcelFormula(ftext);
+                        finally
+                          mp.Free;
+                        end;
+                        fo.Free;
+                      end;
+                    end;
+                  end;
+                end;
+                if ftext <> '' then raw := '=' + ExcelToOpenFormula(ftext);
+              end;
+              if raw <> '' then
+              begin
+                sh.Put(rr, cc, raw);
+                if sh.Find(rr, cc).Formula = nil then
+                  { not a formula we can read: keep what the file says it is worth }
+                  if cached <> '' then sh.Put(rr, cc, cached);
+              end
+              else if cached <> '' then
+                sh.Put(rr, cc, cached);
+              st := StrToIntDef(Attr(cell, 's'), 0);
+              if (st > 0) and (st < Length(xf)) and (xf[st] <> 0) then sh.Layout.SetStyleIndex(rr, cc, xf[st]);
+            end;
+          end;
+          cell := cell.NextSibling;
+        end;
+      end;
+      row := row.NextSibling;
+    end;
+  end;
+  n := Child(root, 'mergeCells');
+  if n <> nil then
+  begin
+    cell := n.FirstChild;
+    while cell <> nil do
+    begin
+      if (cell.NodeType = ELEMENT_NODE) and (UTF8Encode(cell.NodeName) = 'mergeCell') then
+      begin
+        ref := Attr(cell, 'ref');
+        i := Pos(':', ref);
+        if (i > 0) and ParseRef(Copy(ref, 1, i - 1), r, c) and ParseRef(Copy(ref, i + 1, MaxInt), rr, cc) then
+          sh.Layout.AddMerge(r, c, rr, cc);
+      end;
+      cell := cell.NextSibling;
+    end;
+  end;
+  dval := 0;
+  if dval = 1 then;
+end;
+
+procedure LoadXlsx(book: TWorkbook; const fileName: string);
+var
+  sink: TZipSink;
+  uz: TUnZipper;
+  wdoc, rdoc, sdoc, ssdoc, shdoc: TXMLDocument;
+  n, s: TDOMNode;
+  rels: TStringList;
+  names, targets: TStringList;
+  strings: TStringList;
+  xf: TIntArray;
+  i: Integer;
+  target, rid, base: string;
+  sh: TSheet;
+begin
+  if FormulaDialect <> fdOpen then raise Exception.Create('Excel files need the OpenFormula dialect');
+  sink := TZipSink.Create;
+  uz := TUnZipper.Create;
+  rels := TStringList.Create;
+  names := TStringList.Create;
+  targets := TStringList.Create;
+  strings := TStringList.Create;
+  strings.CaseSensitive := True;
+  wdoc := nil; rdoc := nil; sdoc := nil; ssdoc := nil;
+  try
+    uz.FileName := fileName;
+    uz.OnCreateStream := @sink.OnCreate;
+    uz.OnDoneStream := @sink.OnDone;
+    uz.UnZipAllFiles;
+    if sink.Get('xl/workbook.xml') = nil then raise Exception.Create('Not an Excel workbook (no xl/workbook.xml)');
+    wdoc := ParseXml(sink.Get('xl/workbook.xml'));
+    if sink.Get('xl/_rels/workbook.xml.rels') <> nil then
+    begin
+      rdoc := ParseXml(sink.Get('xl/_rels/workbook.xml.rels'));
+      n := rdoc.DocumentElement.FirstChild;
+      while n <> nil do
+      begin
+        if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'Relationship') then
+          rels.Values[Attr(n, 'Id')] := Attr(n, 'Target');
+        n := n.NextSibling;
+      end;
+    end;
+    if sink.Get('xl/sharedStrings.xml') <> nil then
+    begin
+      ssdoc := ParseXml(sink.Get('xl/sharedStrings.xml'));
+      n := ssdoc.DocumentElement.FirstChild;
+      while n <> nil do
+      begin
+        if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'si') then strings.Add(SiText(n));
+        n := n.NextSibling;
+      end;
+    end;
+    s := Child(wdoc.DocumentElement, 'sheets');
+    if s <> nil then
+    begin
+      n := s.FirstChild;
+      while n <> nil do
+      begin
+        if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'sheet') then
+        begin
+          names.Add(Attr(n, 'name'));
+          rid := Attr(n, 'r:id');
+          target := rels.Values[rid];
+          if (target <> '') and (target[1] = '/') then target := Copy(target, 2, MaxInt) else target := 'xl/' + target;
+          targets.Add(target);
+        end;
+        n := n.NextSibling;
+      end;
+    end;
+    if names.Count = 0 then raise Exception.Create('The workbook has no sheet');
+    while book.Count > 1 do book.Delete(book[book.Count - 1]);
+    book[0].Clear;
+    book[0].Layout.Clear;
+    book.Styles.Clear;
+    for i := 0 to names.Count - 1 do
+    begin
+      if i = 0 then
+      begin
+        if not book.Rename(book[0], names[0]) then book.Rename(book[0], 'Sheet1');
+      end
+      else
+      begin
+        sh := book.Add(names[i]);
+        if sh = nil then book.Add('');
+      end;
+    end;
+    SetLength(xf, 0);
+    if sink.Get('xl/styles.xml') <> nil then
+    begin
+      sdoc := ParseXml(sink.Get('xl/styles.xml'));
+      xf := ReadStyles(sdoc, book.Styles);
+    end;
+    for i := 0 to names.Count - 1 do
+    begin
+      if sink.Get(targets[i]) = nil then continue;
+      shdoc := ParseXml(sink.Get(targets[i]));
+      try
+        book[i].Layout.Clear;
+        ReadSheet(book[i], shdoc, strings, xf);
+      finally
+        shdoc.Free;
+      end;
+    end;
+  finally
+    sdoc.Free;
+    ssdoc.Free;
+    rdoc.Free;
+    wdoc.Free;
+    strings.Free;
+    targets.Free;
+    names.Free;
+    rels.Free;
+    uz.Free;
+    sink.Free;
+  end;
+  base := '';
+  if base = '' then;
+end;
+
+end.

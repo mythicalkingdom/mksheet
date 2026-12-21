@@ -35,6 +35,11 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
 6. **CSV and clipboard** (done: `uCsv`; checked against LibreOffice's reading of the same text): delimiter guess, quotes and line breaks in
    fields, entries typed or pasted become numbers, percentages, ISO dates and times, truth values, formulas or text; export as plain values or
    as shown.  Still to do: other character sets (the classic `uCharsets` converts), HTML on the clipboard, locale decimal commas.
+7. **XLSX** (first part done: `uXlsx`; our file is read by LibreOffice and the file LibreOffice saves is read by us, both checked in
+   `xlsx_test`): sheets, numbers, text (shared strings), truth values, errors, formulas with the cached results, shared formulas,
+   cell formats, fonts, colours, borders, alignment, number formats, column widths, row heights, merged cells, frozen panes.
+   Still to do: named ranges, dates in 1904 mode, hidden sheets, comments, conditional formats, charts, array formulas, theme colours and
+   indexed colours (only RGB colours are read), functions Excel spells differently.
 2b. **Workbook** (done: `uWorkbook`, sheet-qualified references, dependencies and calculation across sheets, rename/delete/move; still to do: row/column insert, delete and copy that also rewrite references on the other sheets, workbook-wide names, a sheet delete that can be undone): several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
    the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
 3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The

@@ -92,7 +92,7 @@ type
     { the sheet being changed, and the sheet of the formula whose text is being rewritten
       (0 = the sheet itself): only references into the changed sheet are mapped }
     Sheet, Home: Integer;
-    function Applies(refSheet: Integer): Boolean;
+    function Applies(refSheet: Integer): Boolean; virtual;
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; virtual; abstract;
     { default: map both corners with MapCell, then put them in order }
     function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; virtual;

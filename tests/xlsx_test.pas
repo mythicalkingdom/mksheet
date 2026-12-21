@@ -1,0 +1,224 @@
+{ SPDX-License-Identifier: GPL-3.0-or-later }
+{ XLSX files: our own round trip, LibreOffice reading our file, and our reading of the files LibreOffice saves. }
+program xlsx_test;
+{$mode objfpc}{$H+}
+
+uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uNumFmt, uOds, uXlsx;
+
+var
+  Fails, Total: Integer;
+
+procedure Check(cond: Boolean; const what: string);
+begin
+  Inc(Total);
+  if not cond then
+  begin
+    Inc(Fails);
+    WriteLn('FAIL: ', what);
+  end;
+end;
+
+function Raw(sh: TSheet; r, c: Integer): string;
+begin
+  if sh.Find(r, c) = nil then Result := '' else Result := sh.Find(r, c).Raw;
+end;
+
+function Num(sh: TSheet; r, c: Integer): Double;
+var
+  cell: TCell;
+  d: Double;
+begin
+  cell := sh.Find(r, c);
+  if cell = nil then exit(-999999);
+  if cell.Formula <> nil then
+  begin
+    if cell.Val.Kind <> vkNum then exit(-999998);
+    exit(cell.Val.Num);
+  end;
+  if IsNumberLiteral(cell.Raw, d) then exit(d);
+  Result := -999997;
+end;
+
+function RunTool(const exe: string; const args: array of string): Boolean;
+var
+  p: TProcess;
+  i: Integer;
+begin
+  p := TProcess.Create(nil);
+  try
+    p.Executable := exe;
+    for i := 0 to High(args) do p.Parameters.Add(args[i]);
+    p.Options := [poWaitOnExit, poUsePipes];
+    try
+      p.Execute;
+      Result := p.ExitStatus = 0;
+    except
+      Result := False;
+    end;
+  finally
+    p.Free;
+  end;
+end;
+
+var
+  book, b2: TWorkbook;
+  calc, calc2: TCalc;
+  s1, s2, t1: TSheet;
+  dir, f1, g: string;
+  st, st2: TCellStyle;
+  m: TMerge;
+  r: Integer;
+  lines, fields: TStringList;
+begin
+  FormulaDialect := fdOpen;
+  MaxCol := HardMaxCol;
+  MaxRow := HardMaxRow;
+
+  Check(OpenToExcelFormula('SUM(A1:B2;Sheet2.C3)') = 'SUM(A1:B2,Sheet2!C3)', 'to Excel: ' + OpenToExcelFormula('SUM(A1:B2;Sheet2.C3)'));
+  Check(OpenToExcelFormula('''My costs''.A1+Data.A1*2') = '''My costs''!A1+Data!A1*2', 'to Excel, quoted: ' + OpenToExcelFormula('''My costs''.A1+Data.A1*2'));
+  Check(OpenToExcelFormula('CONCATENATE("a;b.c";1.5)') = 'CONCATENATE("a;b.c",1.5)', 'to Excel, a string: ' + OpenToExcelFormula('CONCATENATE("a;b.c";1.5)'));
+  Check(ExcelToOpenFormula('SUM(A1:B2,Sheet2!C3)') = 'SUM(A1:B2;Sheet2.C3)', 'from Excel');
+  Check(ExcelToOpenFormula('''My costs''!A1:B3') = '''My costs''.A1:B3', 'from Excel, quoted');
+  Check(ExcelToOpenFormula('STDEV.S(A1:A3)') = 'STDEV.S(A1:A3)', 'a function with a dot stays');
+
+  dir := GetTempDir + 'mksheet-xlsx-test' + IntToStr(GetProcessID) + PathDelim;
+  ForceDirectories(dir);
+  book := TWorkbook.Create;
+  s1 := book.Add('Data');
+  s2 := book.Add('My costs');
+  calc := TCalc.CreateBook(book);
+  for r := 1 to 5 do s1.Put(r, 1, IntToStr(r * 10));
+  s1.Put(1, 2, '''hello  world');
+  s1.Put(2, 2, '''a & b <c> "q"');
+  s1.Put(1, 3, '=SUM(A1:A5)');
+  s1.Put(2, 3, '=A1*2+$A$2');
+  s1.Put(3, 3, '=IF(A3>20;"big";"small")');
+  s1.Put(4, 3, '=''My costs''.A1+Data.A1');
+  s1.Put(5, 3, '=SUM(''My costs''.A1:B3)');
+  s1.Put(6, 3, '=1/0');
+  s1.Put(7, 3, '=A1>5');
+  s1.Put(8, 3, '=VLOOKUP(30;A1:A5;1;0)');
+  s1.Put(9, 3, '=ROUND(2.675;2)+50%');
+  s1.Put(1000, 5, '5');
+  s1.Put(1000, 8, '=E1000+1');
+  s2.Put(1, 1, '7');
+  s2.Put(2, 2, '8');
+  s2.Put(3, 1, '=Data.A5-A1');
+  st := DefaultCellStyle;
+  st.FontName := 'Liberation Serif'; st.FontSize := 14; st.Bold := True; st.Italic := True; st.Underline := True;
+  st.FontColor := $FF0000; st.BackColor := $FFFF00; st.HAlign := haCenter; st.VAlign := vaTop; st.Wrap := True;
+  st.Borders[0].Kind := bkThin; st.Borders[0].Color := $0000FF; st.Borders[3].Kind := bkThick; st.Borders[2].Kind := bkDouble;
+  s1.Layout.SetStyle(1, 2, st);
+  st := DefaultCellStyle;
+  st.NumFmt := '#,##0.00';
+  s1.Layout.SetStyle(1, 1, st);
+  st.NumFmt := '0.0%';
+  s1.Layout.SetStyle(2, 1, st);
+  st.NumFmt := 'yyyy-mm-dd';
+  s1.Layout.SetStyle(3, 1, st);
+  s1.Layout.SetColWidth(2, 100);
+  s1.Layout.SetRowHeight(4, 30);
+  s1.Layout.AddMerge(20, 1, 21, 3);
+  s1.Put(20, 1, '''merged');
+  s1.Layout.FreezeRows := 1;
+  s1.Layout.FreezeCols := 2;
+  calc.Recalc;
+  f1 := dir + 'one.xlsx';
+  SaveXlsx(book, f1);
+  Check(FileExists(f1), 'written');
+
+  b2 := TWorkbook.Create;
+  b2.Add('x');
+  calc2 := TCalc.CreateBook(b2);
+  LoadXlsx(b2, f1);
+  calc2.Recalc;
+  t1 := b2[0];
+  Check((b2.Count = 2) and (b2.Names[0] = 'Data') and (b2.Names[1] = 'My costs'), 'sheets');
+  Check(Num(t1, 1, 3) = 150, 'sum');
+  Check(Raw(t1, 4, 3) = '=''My costs''.A1+Data.A1', 'cross sheet text: ' + Raw(t1, 4, 3));
+  Check(Raw(t1, 5, 3) = '=SUM(''My costs''.A1:B3)', 'range text: ' + Raw(t1, 5, 3));
+  Check(Raw(t1, 9, 3) = '=ROUND(2.675;2)+50%', 'percent: ' + Raw(t1, 9, 3));
+  Check(Raw(t1, 1, 2) = '''hello  world', 'text with two spaces');
+  Check(Raw(t1, 2, 2) = '''a & b <c> "q"', 'text with markup');
+  Check(Num(b2[1], 3, 1) = 43, 'second sheet formula');
+  Check(Num(t1, 1000, 8) = 6, 'far cell');
+  st2 := b2.Styles.Get(t1.Layout.StyleIndex(1, 2));
+  Check((st2.FontName = 'Liberation Serif') and (st2.FontSize = 14) and st2.Bold and st2.Italic and st2.Underline, 'font');
+  Check((st2.FontColor = $FF0000) and (st2.BackColor = $FFFF00) and (st2.HAlign = haCenter) and (st2.VAlign = vaTop) and st2.Wrap, 'colours and alignment');
+  Check((st2.Borders[0].Kind = bkThin) and (st2.Borders[0].Color = $0000FF) and (st2.Borders[3].Kind = bkThick) and (st2.Borders[2].Kind = bkDouble), 'borders');
+  Check((b2.Styles.Get(t1.Layout.StyleIndex(1, 1)).NumFmt = '#,##0.00') and (b2.Styles.Get(t1.Layout.StyleIndex(2, 1)).NumFmt = '0.0%') and
+        (b2.Styles.Get(t1.Layout.StyleIndex(3, 1)).NumFmt = 'yyyy-mm-dd'), 'number formats');
+  Check(Abs(t1.Layout.ColWidth(2) - 100) < 1, 'column width: ' + FloatToStr(t1.Layout.ColWidth(2)));
+  Check(Abs(t1.Layout.RowHeight(4) - 30) < 0.01, 'row height');
+  Check(t1.Layout.MergeAt(21, 2, m) and (m.R1 = 20) and (m.C2 = 3), 'merge');
+  Check((t1.Layout.FreezeRows = 1) and (t1.Layout.FreezeCols = 2), 'frozen panes');
+  calc2.Free;
+  b2.Free;
+
+  if FileExists('/usr/bin/soffice') then
+  begin
+    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false,1', '--outdir', dir, f1]), 'LibreOffice converts our xlsx');
+    if FileExists(dir + 'one-Data.csv') then g := dir + 'one-Data.csv' else g := dir + 'one.csv';
+    lines := TStringList.Create;
+    fields := TStringList.Create;
+    try
+      if FileExists(g) then
+      begin
+        lines.LoadFromFile(g);
+        fields.Delimiter := ',';
+        fields.StrictDelimiter := True;
+        fields.DelimitedText := lines[0];
+        Check(fields[0] = '10.00', 'LibreOffice shows A1 with its format: ' + fields[0]);
+        Check(fields[2] = '150', 'LibreOffice calculates the sum: ' + fields[2]);
+        fields.DelimitedText := lines[3];
+        Check(fields[2] = '17', 'across sheets: ' + fields[2]);
+        fields.DelimitedText := lines[4];
+        Check(fields[2] = '58', 'a range on another sheet: ' + fields[2]);
+        fields.DelimitedText := lines[2];
+        Check(StringReplace(fields[2], '"', '', [rfReplaceAll]) = 'big', 'IF: ' + fields[2]);
+        fields.DelimitedText := lines[5];
+        Check(Pos('#DIV/0!', fields[2]) > 0, 'error: ' + fields[2]);
+      end
+      else
+        Check(False, 'LibreOffice wrote the csv');
+    finally
+      fields.Free;
+      lines.Free;
+    end;
+    { what LibreOffice saves as xlsx we read }
+    g := dir + 'lo' + PathDelim;
+    ForceDirectories(g);
+    SheetDirectory := book;
+    SaveOds(book, dir + 'two.ods');
+    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'xlsx', '--outdir', g, dir + 'two.ods']), 'LibreOffice saves an xlsx');
+    b2 := TWorkbook.Create;
+    b2.Add('x');
+    calc2 := TCalc.CreateBook(b2);
+    if FileExists(g + 'two.xlsx') then
+    begin
+      LoadXlsx(b2, g + 'two.xlsx');
+      calc2.Recalc;
+      t1 := b2[0];
+      Check(b2.Count = 2, 'its sheets');
+      Check(Num(t1, 1, 3) = 150, 'its sum');
+      Check(Raw(t1, 5, 3) = '=SUM(''My costs''.A1:B3)', 'its range: ' + Raw(t1, 5, 3));
+      Check(Num(b2[1], 3, 1) = 43, 'its second sheet: ' + FloatToStr(Num(b2[1], 3, 1)) + ' ' + Raw(b2[1], 3, 1));
+      Check(Raw(t1, 1, 2) = '''hello  world', 'its text: ' + Raw(t1, 1, 2));
+      Check(Num(t1, 1000, 8) = 6, 'its far cell');
+      st2 := b2.Styles.Get(t1.Layout.StyleIndex(1, 2));
+      Check(st2.Bold and st2.Italic and (st2.FontColor = $FF0000) and (st2.BackColor = $FFFF00) and (st2.HAlign = haCenter), 'its style');
+      Check(b2.Styles.Get(t1.Layout.StyleIndex(1, 1)).NumFmt = '#,##0.00', 'its number format: ' + b2.Styles.Get(t1.Layout.StyleIndex(1, 1)).NumFmt);
+      Check(t1.Layout.MergeAt(21, 2, m), 'its merge');
+      Check(Abs(t1.Layout.ColWidth(2) - 100) < 3, 'its column width: ' + FloatToStr(t1.Layout.ColWidth(2)));
+    end
+    else
+      Check(False, 'LibreOffice wrote the xlsx');
+    calc2.Free;
+    b2.Free;
+  end;
+  calc.Free;
+  book.Free;
+  FormulaDialect := fdClassic;
+  WriteLn(Total - Fails, '/', Total, ' checks passed');
+  if Fails > 0 then Halt(1);
+end.
