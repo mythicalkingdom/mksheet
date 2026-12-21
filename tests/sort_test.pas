@@ -37,6 +37,7 @@ var
   st: TCellStyle;
   i: Integer;
   t0: Double;
+  g: TRange;
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -82,6 +83,15 @@ begin
   Check((Raw(sh, 20, 2) = '=A20*2') and (sh.Find(20, 2).Val.Num = 2), 'a formula keeps its references to its own row');
   Check(SortBlock(sh, NormRange(20, 1, 21, 2), [Key(5, False)], False) <> '', 'a column outside the block');
   Check(SortBlock(sh, NormRange(20, 1, 20, 2), [Key(1, False)], False) <> '', 'one row: nothing to sort');
+  { the region around a cell, and the header guess }
+  sh.Put(30, 2, '''Name'); sh.Put(30, 3, '''Qty'); sh.Put(31, 2, '''x'); sh.Put(31, 3, '4'); sh.Put(32, 3, '9');
+  g := CurrentRegion(sh, 31, 3);
+  Check((g.R1 = 30) and (g.C1 = 2) and (g.R2 = 32) and (g.C2 = 3), 'the region grows to the data around the cell: ' + IntToStr(g.R1) + ',' + IntToStr(g.C1) + '-' + IntToStr(g.R2) + ',' + IntToStr(g.C2));
+  Check(GuessHeader(sh, g), 'titles above numbers');
+  Check(not GuessHeader(sh, NormRange(31, 2, 32, 3)), 'no titles when the first row has a number');
+  g := CurrentRegion(sh, 90, 90);
+  Check((g.R1 = 90) and (g.R2 = 90), 'an empty cell is a region of its own');
+
   { many rows }
   for i := 1 to 20000 do begin sh.Put(100 + i, 1, IntToStr((i * 7919) mod 20011)); sh.Put(100 + i, 2, '''x' + IntToStr(i)); end;
   t0 := Now;

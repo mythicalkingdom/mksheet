@@ -30,12 +30,18 @@ type
     Descending: Boolean;
   end;
 
+{ the block of cells around (r, c) that touch each other (rows, columns and corners), as Excel finds the data to sort }
+function CurrentRegion(sh: TSheet; r, c: Integer): TRange;
+
+{ does the first row look like column titles?  Text all along it, and numbers in the row under it somewhere }
+function GuessHeader(sh: TSheet; const g: TRange): Boolean;
+
 { sorts the rows of g by the keys, the first one first; with hasHeader the first row of g stays where it is }
 function SortBlock(sh: TSheet; const g: TRange; const keys: array of TSortKeySpec; hasHeader: Boolean): string;
 
 implementation
 
-uses SysUtils, uFormula, uEditOps;
+uses SysUtils, Math, uFormula, uEditOps, uLimits;
 
 type
   TKey = record
@@ -91,6 +97,53 @@ begin
   else if a.Kind = 2 then Result := CompareText(a.Txt, b.Txt)
   else Result := 0;
   if desc then Result := -Result;
+end;
+
+function Filled(sh: TSheet; r, c: Integer): Boolean;
+begin
+  Result := (r >= 1) and (c >= 1) and (r <= MaxRow) and (c <= MaxCol) and (sh.Find(r, c) <> nil) and (sh.Find(r, c).Raw <> '');
+end;
+
+function AnyFilled(sh: TSheet; r1, c1, r2, c2: Integer): Boolean;
+var
+  r, c: Integer;
+begin
+  Result := False;
+  for r := r1 to r2 do
+    for c := c1 to c2 do
+      if Filled(sh, r, c) then Exit(True);
+end;
+
+function CurrentRegion(sh: TSheet; r, c: Integer): TRange;
+var
+  changed: Boolean;
+begin
+  Result := NormRange(r, c, r, c);
+  repeat
+    changed := False;
+    if (Result.R1 > 1) and AnyFilled(sh, Result.R1 - 1, Max(1, Result.C1 - 1), Result.R1 - 1, Min(MaxCol, Result.C2 + 1)) then begin Dec(Result.R1); changed := True; end;
+    if (Result.R2 < MaxRow) and AnyFilled(sh, Result.R2 + 1, Max(1, Result.C1 - 1), Result.R2 + 1, Min(MaxCol, Result.C2 + 1)) then begin Inc(Result.R2); changed := True; end;
+    if (Result.C1 > 1) and AnyFilled(sh, Max(1, Result.R1 - 1), Result.C1 - 1, Min(MaxRow, Result.R2 + 1), Result.C1 - 1) then begin Dec(Result.C1); changed := True; end;
+    if (Result.C2 < MaxCol) and AnyFilled(sh, Max(1, Result.R1 - 1), Result.C2 + 1, Min(MaxRow, Result.R2 + 1), Result.C2 + 1) then begin Inc(Result.C2); changed := True; end;
+  until not changed;
+end;
+
+function GuessHeader(sh: TSheet; const g: TRange): Boolean;
+var
+  c: Integer;
+  k: TKey;
+  numbers: Boolean;
+begin
+  Result := False;
+  if g.R2 <= g.R1 then Exit;
+  numbers := False;
+  for c := g.C1 to g.C2 do
+  begin
+    k := KeyOf(sh, g.R1, c);
+    if k.Kind <> 2 then Exit;                 { a number, an error or a hole in the first row: not titles }
+    if KeyOf(sh, g.R1 + 1, c).Kind = 1 then numbers := True;
+  end;
+  Result := numbers;
 end;
 
 function SortBlock(sh: TSheet; const g: TRange; const keys: array of TSortKeySpec; hasHeader: Boolean): string;
