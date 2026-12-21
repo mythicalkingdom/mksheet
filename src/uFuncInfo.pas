@@ -1,0 +1,235 @@
+{ mksheet - the spreadsheet layer of the MK programs (no GUI, no terminal).
+  Copyright (C) 2026 The mksheet authors
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>. }
+
+{ What a person needs to choose and fill in a function: its category, the names of its arguments and a line about it
+  (for a function wizard; no GUI).  The names are the OpenFormula ones. }
+unit uFuncInfo;
+{$mode objfpc}{$H+}
+
+interface
+
+uses Classes;
+
+type
+  TFuncInfo = record
+    Name: string;
+    Category: string;
+    Args: string;               { names of the arguments, separated by ';'; the last one of a list function stands for more }
+    Text: string;
+  end;
+
+function FuncInfoCount: Integer;
+function FuncInfoAt(i: Integer): TFuncInfo;
+function FindFuncInfo(const name: string; out info: TFuncInfo): Boolean;
+{ the categories in the order a wizard shows them }
+procedure FuncCategories(list: TStrings);
+{ NAME(arg1; arg2; [optional]) as help text, using the number of arguments the function takes }
+function FuncSyntax(const info: TFuncInfo; minArgs, maxArgs: Integer): string;
+{ the names of the arguments split out }
+procedure FuncArgNames(const info: TFuncInfo; list: TStrings);
+
+implementation
+
+uses SysUtils;
+
+const
+  Cats: array[0..8] of string = ('Math', 'Trigonometry', 'Statistics', 'Logical', 'Text', 'Date and Time',
+    'Lookup and Reference', 'Information', 'Financial');
+
+  Table: array[0..93] of string = (
+    'ABS|Math|number|The size of a number without its sign',
+    'SQRT|Math|number|The square root of a number',
+    'LOG10|Math|number|The logarithm of a number to base 10',
+    'LN|Math|number|The natural logarithm of a number',
+    'EXP|Math|number|e raised to a power',
+    'LOG|Math|number;base|The logarithm of a number to a base (10 when there is none)',
+    'POWER|Math|number;power|A number raised to a power',
+    'PI|Math||The number pi, 3.14159...',
+    'RAND|Math||A random number from 0 up to 1, new at every calculation',
+    'INT|Math|number|A number rounded down to a whole number',
+    'MOD|Math|number;divisor|What is left when a number is divided by another',
+    'SIGN|Math|number|-1 for a negative number, 0 for zero, 1 for a positive one',
+    'FACT|Math|number|The factorial of a whole number',
+    'ROUND|Math|number;digits|A number rounded to the number of decimals (0 when there is none)',
+    'ROUNDUP|Math|number;digits|A number rounded up, away from zero',
+    'ROUNDDOWN|Math|number;digits|A number rounded down, towards zero',
+    'TRUNC|Math|number;digits|A number cut off at the number of decimals, not rounded',
+    'SUM|Math|number1;number2|The sum of the numbers and the cells of the ranges',
+    'PRODUCT|Math|number1;number2|The numbers multiplied together',
+    'SUMIF|Math|range;condition;sum_range|The sum of the cells that meet a condition',
+    'DEGREES|Trigonometry|angle|An angle in radians converted to degrees',
+    'RADIANS|Trigonometry|angle|An angle in degrees converted to radians',
+    'SIN|Trigonometry|angle|The sine of an angle in radians',
+    'COS|Trigonometry|angle|The cosine of an angle in radians',
+    'TAN|Trigonometry|angle|The tangent of an angle in radians',
+    'ASIN|Trigonometry|number|The angle (radians) whose sine is the number',
+    'ACOS|Trigonometry|number|The angle (radians) whose cosine is the number',
+    'ATAN|Trigonometry|number|The angle (radians) whose tangent is the number',
+    'ATAN2|Trigonometry|x;y|The angle (radians) of the point x, y from the x axis',
+    'AVERAGE|Statistics|number1;number2|The average of the numbers and the cells of the ranges',
+    'MIN|Statistics|number1;number2|The smallest of the numbers',
+    'MAX|Statistics|number1;number2|The largest of the numbers',
+    'COUNT|Statistics|value1;value2|How many numbers there are',
+    'COUNTA|Statistics|value1;value2|How many values there are, of any kind',
+    'COUNTIF|Statistics|range;condition|How many cells meet a condition',
+    'MEDIAN|Statistics|number1;number2|The middle value of the numbers',
+    'VAR|Statistics|number1;number2|The variance of a sample',
+    'VARP|Statistics|number1;number2|The variance of a whole population',
+    'STDEV|Statistics|number1;number2|The standard deviation of a sample',
+    'STDEVP|Statistics|number1;number2|The standard deviation of a whole population',
+    'LARGE|Statistics|range;n|The n-th largest value of a range',
+    'SMALL|Statistics|range;n|The n-th smallest value of a range',
+    'IF|Logical|test;then_value;otherwise_value|One value when the test is true, another when it is not',
+    'AND|Logical|condition1;condition2|True when all the conditions are true',
+    'OR|Logical|condition1;condition2|True when at least one condition is true',
+    'XOR|Logical|condition1;condition2|True when an odd number of the conditions are true',
+    'NOT|Logical|condition|True becomes false, false becomes true',
+    'TRUE|Logical||The truth value true',
+    'FALSE|Logical||The truth value false',
+    'IFERROR|Logical|value;if_error|The value, or the other one when the value is an error',
+    'LEN|Text|text|How many characters a text has',
+    'REPT|Text|text;times|A text repeated a number of times',
+    'UPPER|Text|text|A text in capitals',
+    'LOWER|Text|text|A text in small letters',
+    'PROPER|Text|text|A text with a capital on every word',
+    'TRIM|Text|text|A text without the spaces at the ends and doubled spaces',
+    'CLEAN|Text|text|A text without the characters that do not print',
+    'EXACT|Text|text1;text2|True when two texts are exactly the same, capitals included',
+    'LEFT|Text|text;count|The first characters of a text',
+    'RIGHT|Text|text;count|The last characters of a text',
+    'MID|Text|text;start;count|Characters from the middle of a text',
+    'FIND|Text|find;text;start|Where a text is found inside another (capitals matter)',
+    'SEARCH|Text|find;text;start|Where a text is found inside another (capitals do not matter)',
+    'REPLACE|Text|text;start;count;new_text|A text with a part of it replaced',
+    'SUBSTITUTE|Text|text;old;new;occurrence|A text with one piece of text swapped for another',
+    'CONCATENATE|Text|text1;text2|Several texts joined into one',
+    'T|Text|value|The text of a value, or nothing when it is not text',
+    'DATE|Date and Time|year;month;day|A date made from its year, month and day',
+    'TIME|Date and Time|hour;minute;second|A time made from its hour, minute and second',
+    'NOW|Date and Time||The date and time right now',
+    'TODAY|Date and Time||The date today',
+    'DAY|Date and Time|date|The day of the month of a date',
+    'MONTH|Date and Time|date|The month of a date, 1 to 12',
+    'YEAR|Date and Time|date|The year of a date',
+    'HOUR|Date and Time|time|The hour of a time',
+    'MINUTE|Date and Time|time|The minute of a time',
+    'SECOND|Date and Time|time|The second of a time',
+    'WEEKDAY|Date and Time|date;type|The day of the week of a date (type 1: Sunday is 1)',
+    'CHOOSE|Lookup and Reference|index;value1;value2|The value at a position in the list that follows',
+    'VLOOKUP|Lookup and Reference|search;range;column;sorted|Looks a value up in the first column of a range and gives the cell in a column to its right',
+    'HLOOKUP|Lookup and Reference|search;range;row;sorted|Looks a value up in the first row of a range and gives the cell in a row below it',
+    'MATCH|Lookup and Reference|search;range;type|The position of a value in a range',
+    'INDEX|Lookup and Reference|range;row;column|The cell at a row and column of a range',
+    'ROW|Lookup and Reference|reference|The row number of a cell',
+    'COLUMN|Lookup and Reference|reference|The column number of a cell',
+    'ROWS|Lookup and Reference|range|How many rows a range has',
+    'COLUMNS|Lookup and Reference|range|How many columns a range has',
+    'ISNA|Information|value|True when the value is the error "not available"',
+    'ISERR|Information|value|True when the value is an error other than "not available"',
+    'ISERROR|Information|value|True when the value is any error',
+    'ISNUMBER|Information|value|True when the value is a number',
+    'ISTEXT|Information|value|True when the value is text',
+    'ISBLANK|Information|value|True when the cell is empty',
+    'SLN|Financial|cost;salvage;life|Straight-line depreciation for one period'
+  );
+
+function FuncInfoCount: Integer;
+begin
+  Result := Length(Table);
+end;
+
+function Split(const s: string): TFuncInfo;
+var
+  p: TStringList;
+begin
+  p := TStringList.Create;
+  try
+    p.Delimiter := '|';
+    p.StrictDelimiter := True;
+    p.DelimitedText := s;
+    Result.Name := p[0];
+    Result.Category := p[1];
+    Result.Args := p[2];
+    Result.Text := p[3];
+  finally
+    p.Free;
+  end;
+end;
+
+function FuncInfoAt(i: Integer): TFuncInfo;
+begin
+  Result := Split(Table[i]);
+end;
+
+function FindFuncInfo(const name: string; out info: TFuncInfo): Boolean;
+var
+  i: Integer;
+  n: string;
+begin
+  n := UpperCase(name) + '|';
+  for i := 0 to High(Table) do
+    if Copy(Table[i], 1, Length(n)) = n then
+    begin
+      info := Split(Table[i]);
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+procedure FuncCategories(list: TStrings);
+var
+  i: Integer;
+begin
+  list.Clear;
+  for i := 0 to High(Cats) do list.Add(Cats[i]);
+end;
+
+procedure FuncArgNames(const info: TFuncInfo; list: TStrings);
+begin
+  list.Clear;
+  if info.Args = '' then Exit;
+  list.Delimiter := ';';
+  list.StrictDelimiter := True;
+  list.DelimitedText := info.Args;
+end;
+
+function FuncSyntax(const info: TFuncInfo; minArgs, maxArgs: Integer): string;
+var
+  names: TStringList;
+  i, shown: Integer;
+  s: string;
+begin
+  names := TStringList.Create;
+  try
+    FuncArgNames(info, names);
+    if maxArgs > 100 then shown := names.Count else shown := maxArgs;
+    s := '';
+    for i := 0 to shown - 1 do
+    begin
+      if i > 0 then s := s + '; ';
+      if i < names.Count then
+        if i < minArgs then s := s + names[i] else s := s + '[' + names[i] + ']'
+      else
+        s := s + '[...]';
+    end;
+    if (maxArgs > 100) and (names.Count > 0) then s := s + '; ...';
+    Result := info.Name + '(' + s + ')';
+  finally
+    names.Free;
+  end;
+end;
+
+end.

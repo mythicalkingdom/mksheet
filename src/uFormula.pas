@@ -211,6 +211,7 @@ var
 function FuncCount: Integer;
 function FuncIndexByOpcode(opcode: Integer): Integer;          { -1 if none }
 function FuncName(i: Integer): string;
+function FuncOFName(i: Integer): string;                       { the OpenFormula name, '' if it has none }
 function FuncOpcode(i: Integer): Integer;
 function FuncMinArgs(i: Integer): Integer;
 function FuncMaxArgs(i: Integer): Integer;
@@ -1264,6 +1265,11 @@ end;
 function FuncName(i: Integer): string;
 begin
   Result := Funcs[i].Name;
+end;
+
+function FuncOFName(i: Integer): string;
+begin
+  Result := Funcs[i].OFName;
 end;
 
 function FuncOpcode(i: Integer): Integer;
