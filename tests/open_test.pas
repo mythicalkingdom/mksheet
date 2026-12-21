@@ -168,6 +168,27 @@ begin
   calc.RecalcChanged;
   Check(N(s1, 5, 1) = 12, 'and it is still calculated');
 
+  { error kinds }
+  s1.Put(21, 1, '=1/0');
+  s1.Put(22, 1, '=NOSUCHNAME+1');
+  s1.Put(23, 1, '=A21+1');
+  s1.Put(24, 1, '=SQRT(-1)');
+  s1.Put(25, 1, '=''My costs''.A1');
+  calc.Recalc;
+  Check(ErrText(V(s1, 21, 1)) = '#DIV/0!', 'division by zero: ' + ErrText(V(s1, 21, 1)));
+  Check(ErrText(V(s1, 22, 1)) = '#NAME?', 'an unknown name');
+  Check(ErrText(V(s1, 23, 1)) = '#DIV/0!', 'an error passes on through arithmetic');
+  Check(V(s1, 24, 1).Kind = vkErr, 'the square root of a negative number');
+  book.Delete(s2);
+  calc.RecalcChanged;
+  s1.Put(26, 1, '=ISERROR(A21)');
+  calc.Recalc;
+  Check(N(s1, 26, 1) = 1, 'ISERROR');
+  s1.Put(26, 1, '=IFERROR(A21;"x")');
+  calc.Recalc;
+  Check(T(s1, 26, 1) = 'x', 'IFERROR on an error value');
+  Check(Raw(s1, 25, 1) = '=@ERR', 'a deleted sheet in the text: ' + Raw(s1, 25, 1));
+
   { text typed at a prompt }
   Check(calc.EvalText('A1+1', ev) and (ev.Num = 11), 'a prompt formula without the equals sign');
 

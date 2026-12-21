@@ -120,7 +120,7 @@ var
   d: Double;
 begin
   sh := Cur;
-  if sh = nil then exit(ErrValue);
+  if sh = nil then exit(ErrValueOf(ecRef));
   cell := sh.Find(r, c);
   if attr = 'address' then
     exit(StrValue('$' + ColLetter(c) + '$' + IntToStr(r)));
@@ -177,7 +177,7 @@ var
   sh: TSheet;
 begin
   sh := Cur;
-  if sh = nil then exit(ErrValue);
+  if sh = nil then exit(ErrValueOf(ecRef));
   cell := sh.Find(r, c);
   if (cell = nil) or (cell.Raw = '') then exit(EmptyValue);
   Result := ValueOfCell(sh, cell, FCalc);

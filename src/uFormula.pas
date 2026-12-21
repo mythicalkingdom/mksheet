@@ -49,6 +49,7 @@ type
     IsLabel: Boolean;       { came from a text cell: counts as 0 in arithmetic }
     IsEmpty: Boolean;       { came from an empty cell }
     IsBool: Boolean;        { a truth value (OpenFormula): the number is 1 or 0 }
+    ErrCode: Integer;       { for vkErr: which error (ecGeneric ... ecNum) }
   end;
 
   TAccumulator = class
@@ -143,6 +144,16 @@ type
 function NumValue(d: Double): TValue;
 function StrValue(const s: string): TValue;
 function ErrValue: TValue;
+function ErrValueOf(code: Integer): TValue;
+{ how a cell shows an error: ERR (Release 2) or #DIV/0! ... (OpenFormula) }
+function ErrText(const v: TValue): string;
+
+const
+  ecGeneric = 0;      { ERR in Release 2, #VALUE! in OpenFormula }
+  ecDiv0 = 1;         { #DIV/0! }
+  ecRef = 2;          { #REF! }
+  ecName = 3;         { #NAME? }
+  ecNum = 4;          { #NUM! }
 function NAValue: TValue;
 function EmptyValue: TValue;
 
@@ -354,7 +365,12 @@ begin
   Result.IsLabel := False;
   Result.IsEmpty := False;
   Result.IsBool := False;
-  if IsNan(d) or IsInfinite(d) then Result.Kind := vkErr;
+  Result.ErrCode := 0;
+  if IsNan(d) or IsInfinite(d) then
+  begin
+    Result.Kind := vkErr;
+    Result.ErrCode := ecNum;
+  end;
 end;
 
 function StrValue(const s: string): TValue;
@@ -368,6 +384,27 @@ function ErrValue: TValue;
 begin
   Result := NumValue(0);
   Result.Kind := vkErr;
+end;
+
+function ErrValueOf(code: Integer): TValue;
+begin
+  Result := ErrValue;
+  Result.ErrCode := code;
+end;
+
+function ErrText(const v: TValue): string;
+begin
+  if v.Kind = vkNA then
+    if FormulaDialect = fdOpen then exit('#N/A') else exit('NA');
+  if FormulaDialect <> fdOpen then exit('ERR');
+  case v.ErrCode of
+    ecDiv0: Result := '#DIV/0!';
+    ecRef: Result := '#REF!';
+    ecName: Result := '#NAME?';
+    ecNum: Result := '#NUM!';
+  else
+    Result := '#VALUE!';
+  end;
 end;
 
 function NAValue: TValue;
@@ -521,7 +558,7 @@ var
   d: Double;
 begin
   v := Operand.Eval(src);
-  if v.Kind = vkErr then exit(ErrValue);
+  if v.Kind = vkErr then exit(v);
   if v.Kind = vkNA then exit(NAValue);
   if Op = '+' then exit(v);                { unary plus changes nothing (ASSUMED) }
   if not Numeric(v, d) then exit(ErrValue);
@@ -580,7 +617,8 @@ var
 begin
   l := Left.Eval(src);
   r := Right.Eval(src);
-  if (l.Kind = vkErr) or (r.Kind = vkErr) then exit(ErrValue);
+  if l.Kind = vkErr then exit(l);
+  if r.Kind = vkErr then exit(r);
   if (l.Kind = vkNA) or (r.Kind = vkNA) then exit(NAValue);
 
   if Op = '&' then
@@ -612,13 +650,13 @@ begin
   else if Op = '*' then z := x * y
   else if Op = '/' then
   begin
-    if y = 0 then exit(ErrValue);
+    if y = 0 then exit(ErrValueOf(ecDiv0));
     z := x / y;
   end
   else if Op = '^' then
   begin
-    if (x = 0) and (y <= 0) then exit(ErrValue);
-    if (x < 0) and (Frac(y) <> 0) then exit(ErrValue);
+    if (x = 0) and (y <= 0) then exit(ErrValueOf(ecNum));
+    if (x < 0) and (Frac(y) <> 0) then exit(ErrValueOf(ecNum));
     z := Power(x, y);
   end
   else if Op = '#AND#' then z := Ord((x <> 0) and (y <> 0))
@@ -870,7 +908,7 @@ var
 begin
   d := 0;
   v := node.Eval(src);
-  if v.Kind = vkErr then begin bad := ErrValue; exit(False); end;
+  if v.Kind = vkErr then begin bad := v; exit(False); end;
   if v.Kind = vkNA then begin bad := NAValue; exit(False); end;
   { a function argument that is text (not a label cell) is an error }
   if (v.Kind = vkStr) and not v.IsLabel then begin bad := ErrValue; exit(False); end;
@@ -884,7 +922,7 @@ var
 begin
   s := '';
   v := node.Eval(src);
-  if v.Kind = vkErr then begin bad := ErrValue; exit(False); end;
+  if v.Kind = vkErr then begin bad := v; exit(False); end;
   if v.Kind = vkNA then begin bad := NAValue; exit(False); end;
   if v.Kind = vkStr then begin s := v.Str; exit(True); end;
   if v.IsEmpty then exit(True);
@@ -897,7 +935,7 @@ var
   r1, c1, r2, c2: Integer;
 begin
   src.Active := 0;
-  if not src.LookupName(Name, r1, c1, r2, c2) then exit(ErrValue);
+  if not src.LookupName(Name, r1, c1, r2, c2) then exit(ErrValueOf(ecName));
   if (r1 = r2) and (c1 = c2) then
     Result := src.CellValue(r1, c1)
   else

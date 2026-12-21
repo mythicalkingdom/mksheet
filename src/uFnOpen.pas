@@ -240,7 +240,7 @@ var
 begin
   if not ArgNumber(a[0], s, x, bad) then exit(bad);
   if not ArgNumber(a[1], s, y, bad) then exit(bad);
-  if y = 0 then exit(ErrValue);
+  if y = 0 then exit(ErrValueOf(ecDiv0));
   Result := NumValue(x - y * Floor(x / y));
 end;
 

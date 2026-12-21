@@ -310,6 +310,8 @@ begin
   f := EffectiveFormat(cell, sh);
   if f.Kind = fkHidden then exit('');
   if f.Kind = fkText then exit(cell.Raw);
+  if (cell.Formula <> nil) and (cell.Val.Kind = vkNum) and cell.Val.IsBool then
+    exit(BoolToStr(cell.Val.Num <> 0, 'TRUE', 'FALSE'));
   if CellNumber(cell, d) then
   begin
     if (d = 0) and not sh.ZeroDisplay then exit('');
@@ -318,9 +320,8 @@ begin
   if cell.Formula <> nil then
     case cell.Val.Kind of
       vkStr: Result := cell.Val.Str;
-      vkNA: Result := 'NA';
     else
-      Result := 'ERR';
+      Result := ErrText(cell.Val);
     end
   else if (cell.Raw <> '') and FormulaStart(cell.Raw[1]) then
     Result := 'ERR'                  { text that is neither a number nor a valid formula }
