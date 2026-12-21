@@ -1000,7 +1000,8 @@ var
   n: string;
 begin
   n := UpperCase(FuncName(Def));
-  if (n = 'NOW') or (n = 'RAND') or (n = 'CELLPOINTER') or (n = 'CELL') then c.AddVolatile;
+  if Copy(n, 1, 3) = 'OF:' then Delete(n, 1, 3);
+  if (n = 'NOW') or (n = 'TODAY') or (n = 'RAND') or (n = 'CELLPOINTER') or (n = 'CELL') then c.AddVolatile;
   for i := 0 to High(Args) do Args[i].Refs(c);
 end;
 

@@ -168,6 +168,33 @@ begin
   calc.RecalcChanged;
   Check(N(s1, 5, 1) = 12, 'and it is still calculated');
 
+  { lookups, statistics, conditions }
+  s1.Put(30, 1, 'a'); s1.Put(30, 2, '1');
+  s1.Put(31, 1, 'b'); s1.Put(31, 2, '2');
+  s1.Put(32, 1, 'c'); s1.Put(32, 2, '3');
+  s1.Put(30, 1, '''a'); s1.Put(31, 1, '''b'); s1.Put(32, 1, '''c');
+  Check(F('=VLOOKUP("b";A30:B32;2;0)') = 2, 'VLOOKUP exact');
+  Check(F('=INDEX(A30:B32;3;2)') = 3, 'INDEX');
+  Check(F('=MATCH("c";A30:A32;0)') = 3, 'MATCH');
+  Check(F('=ROWS(A30:B32)*10+COLUMNS(A30:B32)') = 32, 'ROWS and COLUMNS');
+  Check(F('=SUMIF(B30:B32;">1")') = 5, 'SUMIF');
+  Check(F('=SUMIF(A30:A32;"b";B30:B32)') = 2, 'SUMIF with a sum range');
+  Check(F('=COUNTIF(B30:B32;"<3")') = 2, 'COUNTIF');
+  Check(F('=MEDIAN(B30:B32;10)') = 2.5, 'MEDIAN');
+  Check(Abs(F('=STDEV(B30:B32)') - 1) < 1e-12, 'STDEV');
+  Check(F('=LARGE(B30:B32;1)') = 3, 'LARGE');
+  Check(F('=SMALL(B30:B32;2)') = 2, 'SMALL');
+  Check(F('=SIGN(-5)') = -1, 'SIGN');
+  Check(F('=TRUNC(-2.7)') = -2, 'TRUNC');
+  Check(F('=FACT(5)') = 120, 'FACT');
+  Check(F('=LOG(8;2)') = 3, 'LOG with a base');
+  Check(F('=WEEKDAY(36526)') = 7, 'WEEKDAY: 1 Jan 2000 was a Saturday');
+  Check(F('=LEN(SUBSTITUTE("aXbXc";"X";"--"))') = 7, 'SUBSTITUTE');
+  Check(F('=SEARCH("B";"abc")') = 2, 'SEARCH ignores case');
+  Check(F('=LEN(REPLACE("abcdef";2;3;"X"))') = 4, 'REPLACE');
+  Check(F('=XOR(TRUE;FALSE)') = 1, 'XOR');
+  Check(F('=TODAY()') >= 46000, 'TODAY');
+
   { error kinds }
   s1.Put(21, 1, '=1/0');
   s1.Put(22, 1, '=NOSUCHNAME+1');

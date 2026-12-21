@@ -24,9 +24,10 @@ interface
 
 implementation
 
-uses SysUtils, Math, uFormula;
+uses SysUtils, Math, uFormula, uFnTime;
 
 type
+  TDoubles = array of Double;
   TCollectAcc = class(TAccumulator)
   public
     Vals: array of Double;
@@ -329,6 +330,498 @@ begin
   Result := NumValue(p + Trunc(st) - 1);
 end;
 
+{ ---------------------------------------------------------------- ranges as tables }
+
+type
+  TTable = record
+    Rows, Cols: Integer;
+    R1, C1: Integer;
+    V: array of TValue;          { row by row }
+  end;
+
+function ReadTable(node: TNode; s: TCellSource; out t: TTable): Boolean;
+var
+  r1, c1, r2, c2, r, c: Integer;
+begin
+  Result := RectOf(node, s, r1, c1, r2, c2);
+  if not Result then exit;
+  t.R1 := r1; t.C1 := c1;
+  t.Rows := r2 - r1 + 1;
+  t.Cols := c2 - c1 + 1;
+  SetLength(t.V, t.Rows * t.Cols);
+  for r := 0 to t.Rows - 1 do
+    for c := 0 to t.Cols - 1 do
+      t.V[r * t.Cols + c] := s.CellValue(r1 + r, c1 + c);
+end;
+
+{ criteria for SUMIF and COUNTIF: 5, ">5", "<>x", "=abc" }
+function Matches(const v: TValue; const crit: TValue): Boolean;
+var
+  op, rest: string;
+  x: Double;
+  cmp: Integer;
+  cv: TValue;
+begin
+  if crit.Kind = vkNum then
+    exit((v.Kind = vkNum) and not v.IsEmpty and (v.Num = crit.Num));
+  if crit.Kind <> vkStr then exit(False);
+  rest := crit.Str;
+  op := '=';
+  if Copy(rest, 1, 2) = '<>' then begin op := '<>'; Delete(rest, 1, 2); end
+  else if Copy(rest, 1, 2) = '<=' then begin op := '<='; Delete(rest, 1, 2); end
+  else if Copy(rest, 1, 2) = '>=' then begin op := '>='; Delete(rest, 1, 2); end
+  else if (rest <> '') and (rest[1] in ['<', '>', '=']) then begin op := rest[1]; Delete(rest, 1, 1); end;
+  if IsNumberLiteral(rest, x) then
+  begin
+    if (v.Kind <> vkNum) or v.IsEmpty then exit(op = '<>');
+    if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
+  end
+  else
+  begin
+    if v.Kind <> vkStr then exit(op = '<>');
+    cmp := CompareText(v.Str, rest);
+  end;
+  if op = '=' then Result := cmp = 0
+  else if op = '<>' then Result := cmp <> 0
+  else if op = '<' then Result := cmp < 0
+  else if op = '>' then Result := cmp > 0
+  else if op = '<=' then Result := cmp <= 0
+  else Result := cmp >= 0;
+  cv := v;
+end;
+
+function FnSumIf(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t, u: TTable;
+  crit: TValue;
+  i: Integer;
+  sum: Double;
+begin
+  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  crit := a[1].Eval(s);
+  if crit.Kind = vkErr then exit(crit);
+  u := t;
+  if Length(a) > 2 then
+    if not ReadTable(a[2], s, u) then exit(ErrValue);
+  sum := 0;
+  for i := 0 to High(t.V) do
+    if Matches(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) then sum := sum + u.V[i].Num;
+  Result := NumValue(sum);
+end;
+
+function FnCountIf(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: TTable;
+  crit: TValue;
+  i, n: Integer;
+begin
+  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  crit := a[1].Eval(s);
+  if crit.Kind = vkErr then exit(crit);
+  n := 0;
+  for i := 0 to High(t.V) do if Matches(t.V[i], crit) then Inc(n);
+  Result := NumValue(n);
+end;
+
+function SameValue(const x, y: TValue): Boolean;
+begin
+  if (x.Kind = vkNum) and (y.Kind = vkNum) then exit(x.Num = y.Num);
+  if (x.Kind = vkStr) and (y.Kind = vkStr) then exit(CompareText(x.Str, y.Str) = 0);
+  Result := False;
+end;
+
+{ x < y for numbers, text after numbers }
+function Less(const x, y: TValue): Boolean;
+begin
+  if (x.Kind = vkNum) and (y.Kind = vkNum) then exit(x.Num < y.Num);
+  if (x.Kind = vkStr) and (y.Kind = vkStr) then exit(CompareText(x.Str, y.Str) < 0);
+  Result := (x.Kind = vkNum) and (y.Kind = vkStr);
+end;
+
+{ the position (0-based) of key in a list of values; sorted: the last one that is not greater }
+function FindIn(const v: array of TValue; first, step, n: Integer; const key: TValue; sorted: Boolean): Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  if sorted then
+  begin
+    for i := 0 to n - 1 do
+      if v[first + i * step].IsEmpty then continue
+      else if Less(key, v[first + i * step]) then break
+      else if (v[first + i * step].Kind = key.Kind) then Result := i;
+  end
+  else
+    for i := 0 to n - 1 do
+      if SameValue(v[first + i * step], key) then exit(i);
+end;
+
+function Lookup(const a: TNodeArray; s: TCellSource; vertical: Boolean): TValue;
+var
+  t: TTable;
+  key: TValue;
+  idx: Double;
+  bad: TValue;
+  sorted: Boolean;
+  p, k: Integer;
+  z: Double;
+begin
+  key := a[0].Eval(s);
+  if key.Kind in [vkErr, vkNA] then exit(key);
+  if not ReadTable(a[1], s, t) then exit(ErrValue);
+  if not ArgNumber(a[2], s, idx, bad) then exit(bad);
+  sorted := True;
+  if Length(a) > 3 then
+  begin
+    if not ArgNumber(a[3], s, z, bad) then exit(bad);
+    sorted := z <> 0;
+  end;
+  k := Trunc(idx);
+  if vertical then
+  begin
+    if (k < 1) or (k > t.Cols) then exit(ErrValue);
+    p := FindIn(t.V, 0, t.Cols, t.Rows, key, sorted);
+    if p < 0 then exit(NAValue);
+    Result := t.V[p * t.Cols + k - 1];
+  end
+  else
+  begin
+    if (k < 1) or (k > t.Rows) then exit(ErrValue);
+    p := FindIn(t.V, 0, 1, t.Cols, key, sorted);
+    if p < 0 then exit(NAValue);
+    Result := t.V[(k - 1) * t.Cols + p];
+  end;
+  if Result.IsEmpty then Result := NumValue(0);
+end;
+
+function FnVLookup(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  Result := Lookup(a, s, True);
+end;
+
+function FnHLookup(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  Result := Lookup(a, s, False);
+end;
+
+{ MATCH(key; range; type): type 1 (default) the largest value <= key in sorted data, 0 exact, -1 the smallest >= key }
+function FnMatch(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: TTable;
+  key: TValue;
+  ty: Double;
+  bad: TValue;
+  p, i: Integer;
+begin
+  key := a[0].Eval(s);
+  if key.Kind in [vkErr, vkNA] then exit(key);
+  if not ReadTable(a[1], s, t) then exit(ErrValue);
+  ty := 1;
+  if Length(a) > 2 then
+    if not ArgNumber(a[2], s, ty, bad) then exit(bad);
+  if (t.Rows <> 1) and (t.Cols <> 1) then exit(NAValue);
+  if ty = 0 then p := FindIn(t.V, 0, 1, Length(t.V), key, False)
+  else if ty > 0 then p := FindIn(t.V, 0, 1, Length(t.V), key, True)
+  else
+  begin
+    p := -1;
+    for i := 0 to High(t.V) do
+      if not Less(t.V[i], key) then p := i else break;
+  end;
+  if p < 0 then exit(NAValue);
+  Result := NumValue(p + 1);
+end;
+
+{ INDEX(range; row; column) from 1; 0 or none: the whole row/column is not supported }
+function FnIndexO(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: TTable;
+  r, c: Double;
+  bad: TValue;
+begin
+  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  r := 1; c := 1;
+  if Length(a) > 1 then if not ArgNumber(a[1], s, r, bad) then exit(bad);
+  if Length(a) > 2 then if not ArgNumber(a[2], s, c, bad) then exit(bad);
+  if t.Rows = 1 then
+    if Length(a) = 2 then begin c := r; r := 1; end;
+  if (r < 1) or (r > t.Rows) or (c < 1) or (c > t.Cols) then exit(ErrValueOf(ecRef));
+  Result := t.V[(Trunc(r) - 1) * t.Cols + Trunc(c) - 1];
+  if Result.IsEmpty then Result := NumValue(0);
+end;
+
+function FnRowO(const a: TNodeArray; s: TCellSource): TValue;
+var
+  r1, c1, r2, c2: Integer;
+begin
+  if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
+  Result := NumValue(r1);
+end;
+
+function FnColumnO(const a: TNodeArray; s: TCellSource): TValue;
+var
+  r1, c1, r2, c2: Integer;
+begin
+  if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
+  Result := NumValue(c1);
+end;
+
+function FnRowsO(const a: TNodeArray; s: TCellSource): TValue;
+var
+  r1, c1, r2, c2: Integer;
+begin
+  if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
+  Result := NumValue(r2 - r1 + 1);
+end;
+
+function FnColumnsO(const a: TNodeArray; s: TCellSource): TValue;
+var
+  r1, c1, r2, c2: Integer;
+begin
+  if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
+  Result := NumValue(c2 - c1 + 1);
+end;
+
+{ ---------------------------------------------------------------- statistics }
+
+function Sorted(const a: TNodeArray; s: TCellSource; out v: TDoubles; from, upto: Integer): Boolean;
+var
+  acc: TCollectAcc;
+  sub: TNodeArray;
+  i, j, k: Integer;
+  x: Double;
+begin
+  SetLength(sub, upto - from + 1);
+  for i := from to upto do sub[i - from] := a[i];
+  acc := TCollectAcc.Create;
+  try
+    Result := Gather(sub, s, acc);
+    v := Copy(acc.Vals, 0, Length(acc.Vals));
+  finally
+    acc.Free;
+  end;
+  for i := 1 to High(v) do
+  begin
+    x := v[i];
+    j := i - 1;
+    while (j >= 0) and (v[j] > x) do begin v[j + 1] := v[j]; Dec(j); end;
+    v[j + 1] := x;
+  end;
+  k := 0;
+end;
+
+function FnMedian(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: TDoubles;
+  n: Integer;
+begin
+  if not Sorted(a, s, v, 0, High(a)) then exit(ErrValue);
+  n := Length(v);
+  if n = 0 then exit(ErrValueOf(ecNum));
+  if Odd(n) then Result := NumValue(v[n div 2]) else Result := NumValue((v[n div 2 - 1] + v[n div 2]) / 2);
+end;
+
+function Variance(const a: TNodeArray; s: TCellSource; sample: Boolean; root: Boolean): TValue;
+var
+  v: TDoubles;
+  n, i: Integer;
+  m, q: Double;
+begin
+  if not Sorted(a, s, v, 0, High(a)) then exit(ErrValue);
+  n := Length(v);
+  if (n = 0) or (sample and (n < 2)) then exit(ErrValueOf(ecDiv0));
+  m := 0;
+  for i := 0 to n - 1 do m := m + v[i];
+  m := m / n;
+  q := 0;
+  for i := 0 to n - 1 do q := q + Sqr(v[i] - m);
+  if sample then q := q / (n - 1) else q := q / n;
+  if root then q := Sqrt(q);
+  Result := NumValue(q);
+end;
+
+function FnVarS(const a: TNodeArray; s: TCellSource): TValue; begin Result := Variance(a, s, True, False); end;
+function FnStdevS(const a: TNodeArray; s: TCellSource): TValue; begin Result := Variance(a, s, True, True); end;
+
+function KthOf(const a: TNodeArray; s: TCellSource; large: Boolean): TValue;
+var
+  v: TDoubles;
+  k: Double;
+  bad: TValue;
+begin
+  if not ArgNumber(a[1], s, k, bad) then exit(bad);
+  if not Sorted(a, s, v, 0, 0) then exit(ErrValue);
+  if (k < 1) or (k > Length(v)) then exit(ErrValueOf(ecNum));
+  if large then Result := NumValue(v[Length(v) - Trunc(k)]) else Result := NumValue(v[Trunc(k) - 1]);
+end;
+
+function FnLarge(const a: TNodeArray; s: TCellSource): TValue; begin Result := KthOf(a, s, True); end;
+function FnSmall(const a: TNodeArray; s: TCellSource): TValue; begin Result := KthOf(a, s, False); end;
+
+{ ---------------------------------------------------------------- numbers, text, date }
+
+function Num1(const a: TNodeArray; s: TCellSource; out x: Double; out bad: TValue): Boolean;
+begin
+  Result := ArgNumber(a[0], s, x, bad);
+end;
+
+function FnSign(const a: TNodeArray; s: TCellSource): TValue;
+var x: Double; bad: TValue;
+begin
+  if not Num1(a, s, x, bad) then exit(bad);
+  Result := NumValue(Sign(x));
+end;
+
+function FnTrunc(const a: TNodeArray; s: TCellSource): TValue;
+var x, n, sc: Double; bad: TValue;
+begin
+  if not Num1(a, s, x, bad) then exit(bad);
+  n := 0;
+  if Length(a) > 1 then if not ArgNumber(a[1], s, n, bad) then exit(bad);
+  sc := IntPower(10, Trunc(Abs(n)));
+  if n >= 0 then Result := NumValue(Int(x * sc) / sc) else Result := NumValue(Int(x / sc) * sc);
+end;
+
+function FnFact(const a: TNodeArray; s: TCellSource): TValue;
+var x: Double; bad: TValue; i: Integer; f: Double;
+begin
+  if not Num1(a, s, x, bad) then exit(bad);
+  if (x < 0) or (x > 170) then exit(ErrValueOf(ecNum));
+  f := 1;
+  for i := 2 to Trunc(x) do f := f * i;
+  Result := NumValue(f);
+end;
+
+function FnDegrees(const a: TNodeArray; s: TCellSource): TValue;
+var x: Double; bad: TValue;
+begin
+  if not Num1(a, s, x, bad) then exit(bad);
+  Result := NumValue(x * 180 / Pi);
+end;
+
+function FnRadians(const a: TNodeArray; s: TCellSource): TValue;
+var x: Double; bad: TValue;
+begin
+  if not Num1(a, s, x, bad) then exit(bad);
+  Result := NumValue(x * Pi / 180);
+end;
+
+function FnLogO(const a: TNodeArray; s: TCellSource): TValue;
+var x, b: Double; bad: TValue;
+begin
+  if not Num1(a, s, x, bad) then exit(bad);
+  b := 10;
+  if Length(a) > 1 then if not ArgNumber(a[1], s, b, bad) then exit(bad);
+  if (x <= 0) or (b <= 0) or (b = 1) then exit(ErrValueOf(ecNum));
+  Result := NumValue(Ln(x) / Ln(b));
+end;
+
+function FnXor(const a: TNodeArray; s: TCellSource): TValue;
+var
+  acc: TCollectAcc; i, n: Integer;
+begin
+  acc := TCollectAcc.Create;
+  try
+    if not Gather(a, s, acc) or (Length(acc.Vals) = 0) then exit(ErrValue);
+    n := 0;
+    for i := 0 to High(acc.Vals) do if acc.Vals[i] <> 0 then Inc(n);
+    Result := Bool(Odd(n));
+  finally
+    acc.Free;
+  end;
+end;
+
+function FnSubstitute(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t, f, r: string;
+  bad: TValue;
+  nth: Double;
+  p, k, cnt: Integer;
+begin
+  if not ArgString(a[0], s, t, bad) then exit(bad);
+  if not ArgString(a[1], s, f, bad) then exit(bad);
+  if not ArgString(a[2], s, r, bad) then exit(bad);
+  nth := 0;
+  if Length(a) > 3 then if not ArgNumber(a[3], s, nth, bad) then exit(bad);
+  if f = '' then exit(StrValue(t));
+  if nth = 0 then exit(StrValue(StringReplace(t, f, r, [rfReplaceAll])));
+  cnt := 0;
+  k := 1;
+  while True do
+  begin
+    p := Pos(f, Copy(t, k, MaxInt));
+    if p = 0 then exit(StrValue(t));
+    Inc(cnt);
+    if cnt = Trunc(nth) then
+      exit(StrValue(Copy(t, 1, k + p - 2) + r + Copy(t, k + p - 1 + Length(f), MaxInt)));
+    k := k + p - 1 + Length(f);
+  end;
+end;
+
+function FnSearch(const a: TNodeArray; s: TCellSource): TValue;
+var
+  w, t: string;
+  st: Double;
+  bad: TValue;
+  p: Integer;
+begin
+  if not ArgString(a[0], s, w, bad) then exit(bad);
+  if not ArgString(a[1], s, t, bad) then exit(bad);
+  st := 1;
+  if Length(a) > 2 then if not ArgNumber(a[2], s, st, bad) then exit(bad);
+  if (st < 1) or (st > Length(t) + 1) then exit(ErrValue);
+  p := Pos(LowerCase(w), LowerCase(Copy(t, Trunc(st), MaxInt)));
+  if p = 0 then exit(ErrValue);
+  Result := NumValue(p + Trunc(st) - 1);
+end;
+
+function FnReplaceO(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t, r: string;
+  st, n: Double;
+  bad: TValue;
+begin
+  if not ArgString(a[0], s, t, bad) then exit(bad);
+  if not ArgNumber(a[1], s, st, bad) then exit(bad);
+  if not ArgNumber(a[2], s, n, bad) then exit(bad);
+  if not ArgString(a[3], s, r, bad) then exit(bad);
+  if (st < 1) or (n < 0) then exit(ErrValue);
+  Result := StrValue(Copy(t, 1, Trunc(st) - 1) + r + Copy(t, Trunc(st) + Trunc(n), MaxInt));
+end;
+
+function FnToday(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  Result := NumValue(Int(ClockNow()));
+end;
+
+function FnWeekday(const a: TNodeArray; s: TCellSource): TValue;
+var
+  x, ty: Double;
+  bad: TValue;
+  w: Integer;
+begin
+  if not ArgNumber(a[0], s, x, bad) then exit(bad);
+  ty := 1;
+  if Length(a) > 1 then if not ArgNumber(a[1], s, ty, bad) then exit(bad);
+  w := (Trunc(x) - 1) mod 7;                { 0 = Sunday }
+  if w < 0 then Inc(w, 7);
+  case Trunc(ty) of
+    1: Result := NumValue(w + 1);
+    2: Result := NumValue((w + 6) mod 7 + 1);
+    3: Result := NumValue((w + 6) mod 7);
+  else
+    Result := ErrValueOf(ecNum);
+  end;
+end;
+
+function FnTextO(const a: TNodeArray; s: TCellSource): TValue;
+var v: TValue;
+begin
+  v := a[0].Eval(s);
+  if v.Kind = vkStr then exit(v);
+  Result := StrValue('');
+end;
+
 initialization
   { the same in both languages }
   SetOFName('ABS', 'ABS');
@@ -398,4 +891,32 @@ initialization
   RegisterOFFunc('CHOOSE', 2, 255, @FnChooseO);
   RegisterOFFunc('MID', 3, 3, @FnMidO);
   RegisterOFFunc('FIND', 2, 3, @FnFindO);
+  RegisterOFFunc('SUMIF', 2, 3, @FnSumIf);
+  RegisterOFFunc('COUNTIF', 2, 2, @FnCountIf);
+  RegisterOFFunc('VLOOKUP', 3, 4, @FnVLookup);
+  RegisterOFFunc('HLOOKUP', 3, 4, @FnHLookup);
+  RegisterOFFunc('MATCH', 2, 3, @FnMatch);
+  RegisterOFFunc('INDEX', 1, 3, @FnIndexO);
+  RegisterOFFunc('ROW', 1, 1, @FnRowO);
+  RegisterOFFunc('COLUMN', 1, 1, @FnColumnO);
+  RegisterOFFunc('ROWS', 1, 1, @FnRowsO);
+  RegisterOFFunc('COLUMNS', 1, 1, @FnColumnsO);
+  RegisterOFFunc('MEDIAN', 1, 255, @FnMedian);
+  RegisterOFFunc('VAR', 1, 255, @FnVarS);
+  RegisterOFFunc('STDEV', 1, 255, @FnStdevS);
+  RegisterOFFunc('LARGE', 2, 2, @FnLarge);
+  RegisterOFFunc('SMALL', 2, 2, @FnSmall);
+  RegisterOFFunc('SIGN', 1, 1, @FnSign);
+  RegisterOFFunc('TRUNC', 1, 2, @FnTrunc);
+  RegisterOFFunc('FACT', 1, 1, @FnFact);
+  RegisterOFFunc('DEGREES', 1, 1, @FnDegrees);
+  RegisterOFFunc('RADIANS', 1, 1, @FnRadians);
+  RegisterOFFunc('LOG', 1, 2, @FnLogO);
+  RegisterOFFunc('XOR', 1, 255, @FnXor, True);
+  RegisterOFFunc('SUBSTITUTE', 3, 4, @FnSubstitute);
+  RegisterOFFunc('SEARCH', 2, 3, @FnSearch);
+  RegisterOFFunc('REPLACE', 4, 4, @FnReplaceO);
+  RegisterOFFunc('TODAY', 0, 0, @FnToday);
+  RegisterOFFunc('WEEKDAY', 1, 2, @FnWeekday);
+  RegisterOFFunc('T', 1, 1, @FnTextO);
 end.
