@@ -181,6 +181,10 @@ begin
   sh.Layout.SetColWidth(5, 30.5);
   sh.Layout.SetRowHeight(20, 40);
   sh.Layout.SetRowHeight(30, 25);                        { a row with a height only }
+  sh.Layout.SetRowHidden(40, True);
+  sh.Layout.SetRowHidden(41, True);
+  sh.Layout.SetColHidden(3, True);
+  sh.Layout.SetColHidden(7, True);
   sh.Put(25, 1, '''merged');
   Check(sh.Layout.AddMerge(25, 1, 26, 3), 'a merge');
   Check(not sh.Layout.AddMerge(26, 3, 27, 4), 'a merge that overlaps');
@@ -204,6 +208,9 @@ begin
   Check(sh2.Layout.StyleIndex(22, 4) = sh2.Layout.StyleIndex(20, 2), 'a style on an empty cell');
   Check((Abs(sh2.Layout.ColWidth(2) - 100) < 0.01) and (Abs(sh2.Layout.ColWidth(5) - 30.5) < 0.01) and not sh2.Layout.ColWidthIsSet(4), 'column widths');
   Check((Abs(sh2.Layout.RowHeight(20) - 40) < 0.01) and (Abs(sh2.Layout.RowHeight(30) - 25) < 0.01), 'row heights');
+  Check(sh2.Layout.RowHidden(40) and sh2.Layout.RowHidden(41) and not sh2.Layout.RowHidden(39) and not sh2.Layout.RowHidden(42), 'hidden rows');
+  Check(sh2.Layout.ColHidden(3) and sh2.Layout.ColHidden(7) and not sh2.Layout.ColHidden(2) and not sh2.Layout.ColHidden(4), 'hidden columns');
+  Check(Abs(sh2.Layout.ColWidth(3) - 100) < 0.01, 'a hidden column keeps its width');
   Check(sh2.Layout.MergeAt(26, 2, m) and (m.R1 = 25) and (m.C1 = 1) and (m.R2 = 26) and (m.C2 = 3), 'the merged cells');
   calc2.Free;
   b2.Free;

@@ -74,6 +74,7 @@ type
     FCells: TStyleMap;
     FCols: TSizeMap;
     FRows: TSizeMap;
+    FHidRows, FHidCols: TSizeMap;     { hidden rows and columns (the value is not used) }
     FMerges: array of TMerge;
     FOwnTable: Boolean;
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -96,6 +97,12 @@ type
     function ColWidth(c: Integer): Double;               { points; the default when not set }
     function ColWidthIsSet(c: Integer): Boolean;
     procedure SetColWidth(c: Integer; w: Double);        { 0 resets }
+    function RowHidden(r: Integer): Boolean;
+    procedure SetRowHidden(r: Integer; hide: Boolean);
+    function ColHidden(c: Integer): Boolean;
+    procedure SetColHidden(c: Integer; hide: Boolean);
+    function HiddenRows: TIntArray;                      { ascending }
+    function LastHiddenCol: Integer;
     function RowHeight(r: Integer): Double;
     function RowHeightIsSet(r: Integer): Boolean;
     procedure SetRowHeight(r: Integer; h: Double);
@@ -210,6 +217,8 @@ begin
   FCells := TStyleMap.Create;
   FCols := TSizeMap.Create;
   FRows := TSizeMap.Create;
+  FHidRows := TSizeMap.Create;
+  FHidCols := TSizeMap.Create;
   if table = nil then
   begin
     Styles := TStyleTable.Create;
@@ -226,6 +235,8 @@ begin
   FCells.Free;
   FCols.Free;
   FRows.Free;
+  FHidRows.Free;
+  FHidCols.Free;
   if FOwnTable then Styles.Free;
   inherited Destroy;
 end;
@@ -235,6 +246,8 @@ begin
   FCells.Clear;
   FCols.Clear;
   FRows.Clear;
+  FHidRows.Clear;
+  FHidCols.Clear;
   SetLength(FMerges, 0);
   FreezeRows := 0;
   FreezeCols := 0;
@@ -293,6 +306,50 @@ end;
 procedure TSheetLayout.SetColWidth(c: Integer; w: Double);
 begin
   if w <= 0 then FCols.Remove(c) else FCols.AddOrSetValue(c, w);
+end;
+
+function TSheetLayout.RowHidden(r: Integer): Boolean;
+begin
+  Result := FHidRows.ContainsKey(r);
+end;
+
+procedure TSheetLayout.SetRowHidden(r: Integer; hide: Boolean);
+begin
+  if hide then FHidRows.AddOrSetValue(r, 1) else FHidRows.Remove(r);
+end;
+
+function TSheetLayout.ColHidden(c: Integer): Boolean;
+begin
+  Result := FHidCols.ContainsKey(c);
+end;
+
+procedure TSheetLayout.SetColHidden(c: Integer; hide: Boolean);
+begin
+  if hide then FHidCols.AddOrSetValue(c, 1) else FHidCols.Remove(c);
+end;
+
+function TSheetLayout.LastHiddenCol: Integer;
+var
+  k: Integer;
+begin
+  Result := 0;
+  for k in FHidCols.Keys do if k > Result then Result := k;
+end;
+
+function TSheetLayout.HiddenRows: TIntArray;
+var
+  k, i, j, t: Integer;
+begin
+  SetLength(Result, FHidRows.Count);
+  i := 0;
+  for k in FHidRows.Keys do begin Result[i] := k; Inc(i); end;
+  for i := 1 to High(Result) do
+  begin
+    t := Result[i];
+    j := i - 1;
+    while (j >= 0) and (Result[j] > t) do begin Result[j + 1] := Result[j]; Dec(j); end;
+    Result[j + 1] := t;
+  end;
 end;
 
 function TSheetLayout.RowHeight(r: Integer): Double;

@@ -431,6 +431,7 @@ var
   cells: TList;
   items: TItems;
   n, i, j, r, c, lastRow, lastCol, maxc, k, run, gap, mi: Integer;
+  vis: string;
   cell: TCell;
   row, st, attrs: string;
   lay: TSheetLayout;
@@ -503,6 +504,14 @@ begin
       begin
         { a row marker: a column-0 item }
         AddItem(rows[i], 0, nil, False, 1, 1);
+        seen.Add(IntToHex(Int64(rows[i]) shl 16, 12));
+      end;
+    rows := lay.HiddenRows;
+    for i := 0 to High(rows) do
+      if seen.IndexOf(IntToHex(Int64(rows[i]) shl 16, 12)) < 0 then
+      begin
+        AddItem(rows[i], 0, nil, False, 1, 1);
+        seen.Add(IntToHex(Int64(rows[i]) shl 16, 12));
       end;
     SetLength(items, n);
     SortItems(items);
@@ -510,23 +519,27 @@ begin
     for i := 0 to n - 1 do if items[i].C > maxc then maxc := items[i].C;
     rows := lay.ColsSet;
     if (Length(rows) > 0) and (rows[High(rows)] > maxc) then maxc := rows[High(rows)];
+    if lay.LastHiddenCol > maxc then maxc := lay.LastHiddenCol;
     PutString(m, '<table:table table:name="' + XmlEsc(name) + '">'#10);
     { columns: runs of the same width }
     c := 1;
     while c <= maxc do
     begin
+      vis := '';
+      if lay.ColHidden(c) then vis := ' table:visibility="collapse"';
       if lay.ColWidthIsSet(c) then
       begin
         run := 1;
-        while (c + run <= maxc) and lay.ColWidthIsSet(c + run) and (Pt(lay.ColWidth(c + run)) = Pt(lay.ColWidth(c))) do Inc(run);
-        PutString(m, '<table:table-column table:style-name="co' + IntToStr(names.Cols.IndexOf(Pt(lay.ColWidth(c))) + 1) +
-          '" table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
+        while (c + run <= maxc) and lay.ColWidthIsSet(c + run) and (Pt(lay.ColWidth(c + run)) = Pt(lay.ColWidth(c))) and
+          (lay.ColHidden(c + run) = lay.ColHidden(c)) do Inc(run);
+        PutString(m, '<table:table-column table:style-name="co' + IntToStr(names.Cols.IndexOf(Pt(lay.ColWidth(c))) + 1) + '"' + vis +
+          ' table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
       end
       else
       begin
         run := 1;
-        while (c + run <= maxc) and not lay.ColWidthIsSet(c + run) do Inc(run);
-        PutString(m, '<table:table-column table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
+        while (c + run <= maxc) and not lay.ColWidthIsSet(c + run) and (lay.ColHidden(c + run) = lay.ColHidden(c)) do Inc(run);
+        PutString(m, '<table:table-column' + vis + ' table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
       end;
       Inc(c, run);
     end;
@@ -565,10 +578,12 @@ begin
         end;
         Inc(i);
       end;
+      vis := '';
+      if lay.RowHidden(r) then vis := ' table:visibility="collapse"';
       if lay.RowHeightIsSet(r) then
-        PutString(m, '<table:table-row table:style-name="ro' + IntToStr(names.Rows.IndexOf(Pt(lay.RowHeight(r))) + 1) + '">' + row + '</table:table-row>'#10)
+        PutString(m, '<table:table-row table:style-name="ro' + IntToStr(names.Rows.IndexOf(Pt(lay.RowHeight(r))) + 1) + '"' + vis + '>' + row + '</table:table-row>'#10)
       else
-        PutString(m, '<table:table-row>' + row + '</table:table-row>'#10);
+        PutString(m, '<table:table-row' + vis + '>' + row + '</table:table-row>'#10);
       lastRow := r;
     end;
     PutString(m, NamesXml(sh, name));
@@ -1244,6 +1259,9 @@ begin
     if nm = 'table:table-column' then
     begin
       rep := StrToIntDef(Attr(n, 'table:number-columns-repeated'), 1);
+      if (Attr(n, 'table:visibility') = 'collapse') or (Attr(n, 'table:visibility') = 'filter') then
+        for i := 0 to Min(rep, 1024) - 1 do
+          if col + 1 + i <= MaxCol then sh.Layout.SetColHidden(col + 1 + i, True);
       sn := Attr(n, 'table:style-name');
       if sn <> '' then
       begin
@@ -1288,6 +1306,8 @@ begin
       rrep := StrToIntDef(Attr(n, 'table:number-rows-repeated'), 1);
       if RowHasContent(n) or RowHasStyle(n) then
         for i := 0 to Min(rrep, 1000) - 1 do ReadCells(sh, n, row + 1 + i, i = 0);
+      if ((Attr(n, 'table:visibility') = 'collapse') or (Attr(n, 'table:visibility') = 'filter')) and (rrep <= 1000) then
+        for i := 0 to rrep - 1 do sh.Layout.SetRowHidden(row + 1 + i, True);
       sn := Attr(n, 'table:style-name');
       if sn <> '' then
       begin
