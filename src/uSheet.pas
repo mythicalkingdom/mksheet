@@ -20,7 +20,7 @@ unit uSheet;
 
 interface
 
-uses SysUtils, Classes, Generics.Collections, uLimits, uFormula;
+uses SysUtils, Classes, Generics.Collections, uLimits, uFormula, uStyles;
 
 const
   LabelPrefixes = ['''', '"', '^', '\', '|'];
@@ -133,6 +133,7 @@ type
       the keys of the cells that were put, removed or reverted; AllChanged when it is not worth listing
       (cleared, reset, too many); NamesVersion counts changes of the range names. }
     SheetId: Integer;                { the number the workbook gave it (1 on its own) }
+    Layout: TSheetLayout;            { fonts, colours, widths, merged cells ... (a GUI program's look; the classic program does not use it) }
     TrackChanges: Boolean;
     ChangeLog: array of Int64;
     ChangeCount: Integer;
@@ -314,6 +315,7 @@ begin
   ZeroDisplay := True;
   Iterations := 1;
   SheetId := 1;
+  Layout := TSheetLayout.Create(nil);
 end;
 
 destructor TSheet.Destroy;
@@ -321,6 +323,7 @@ begin
   Clear;
   FCells.Free;
   FNames.Free;
+  Layout.Free;
   inherited Destroy;
 end;
 

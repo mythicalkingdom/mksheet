@@ -30,6 +30,8 @@ function FormatTextByCode(const text, code: string): string;
 function IsDateCode(const code: string): Boolean;
 { the default text of a number (General) }
 function GeneralText(value: Double): string;
+{ the code as an OpenDocument number style element (the first section only); '' for General }
+function CodeToOdfXml(const styleName, code: string): string;
 
 implementation
 
@@ -364,6 +366,8 @@ begin
   Result := out_;
 end;
 
+function IsMinuteAt(const t: TToks; i: Integer): Boolean; forward;
+
 function RenderDate(const t: TToks; v: Double): string;
 var
   dt: TDateTime;
@@ -404,12 +408,7 @@ begin
           else if tk[1] = 'm' then
           begin
             { minute when it follows an hour or precedes seconds }
-            isMinute := False;
-            prevDate := ''; nextDate := '';
-            for k := i - 1 downto 0 do if t[k].Kind = tkDate then begin prevDate := t[k].S; break; end;
-            for k := i + 1 to High(t) do if t[k].Kind = tkDate then begin nextDate := t[k].S; break; end;
-            if (prevDate <> '') and (prevDate[1] = 'h') then isMinute := True;
-            if (nextDate <> '') and (nextDate[1] = 's') then isMinute := True;
+            isMinute := IsMinuteAt(t, i);
             if isMinute then
             begin
               if Length(tk) = 1 then Result := Result + IntToStr(mi) else Result := Result + Format('%.2d', [mi]);
@@ -473,6 +472,123 @@ begin
   if HasKind(t, tkText) and not HasKind(t, tkDigit) then exit(FormatTextByCode(GeneralText(value), sec[idx]));
   if (Length(t) = 1) and (t[0].Kind = tkLit) and SameText(t[0].S, 'General') then exit(GeneralText(value));
   Result := RenderNumber(t, value, neg and (idx = 0));
+end;
+
+function XmlText(const s: string): string;
+begin
+  Result := StringReplace(StringReplace(StringReplace(s, '&', '&amp;', [rfReplaceAll]), '<', '&lt;', [rfReplaceAll]), '>', '&gt;', [rfReplaceAll]);
+end;
+
+function LongAttr(isLong: Boolean): string;
+begin
+  if isLong then Result := ' number:style="long"' else Result := '';
+end;
+
+{ is the m at this place a minute (after an hour, before seconds) rather than a month }
+function IsMinuteAt(const t: TToks; i: Integer): Boolean;
+var
+  k: Integer;
+  prevDate, nextDate: string;
+begin
+  prevDate := '';
+  nextDate := '';
+  for k := i - 1 downto 0 do if t[k].Kind = tkDate then begin prevDate := t[k].S; break; end;
+  for k := i + 1 to High(t) do if t[k].Kind = tkDate then begin nextDate := t[k].S; break; end;
+  Result := ((prevDate <> '') and (prevDate[1] = 'h')) or ((nextDate <> '') and (nextDate[1] = 's'));
+end;
+
+function CodeToOdfXml(const styleName, code: string): string;
+var
+  sec: TStringArray;
+  t: TToks;
+  col, body, lit, root, tk: string;
+  i, intPh, decPh, minInt, expPh, mode, minDec: Integer;
+  thousands, isDate, pct, hasExp, done: Boolean;
+
+  procedure FlushLit;
+  begin
+    if lit <> '' then body := body + '<number:text>' + XmlText(lit) + '</number:text>';
+    lit := '';
+  end;
+
+begin
+  Result := '';
+  if (code = '') or SameText(code, 'General') then exit;
+  sec := Sections(code);
+  col := '';
+  t := Tokenize(sec[0], col);
+  isDate := HasKind(t, tkDate);
+  pct := HasKind(t, tkPercent);
+  hasExp := HasKind(t, tkExp);
+  intPh := 0; decPh := 0; minInt := 0; expPh := 0; minDec := 0;
+  thousands := False;
+  mode := 0;                          { 0 integer part, 1 decimals, 2 exponent }
+  for i := 0 to High(t) do
+    case t[i].Kind of
+      tkDigit:
+        case mode of
+          0: begin Inc(intPh); if t[i].S = '0' then Inc(minInt); end;
+          1: begin Inc(decPh); if t[i].S = '0' then Inc(minDec); end;
+          2: Inc(expPh);
+        end;
+      tkPoint: if mode = 0 then mode := 1;
+      tkExp: mode := 2;
+      tkComma: if (mode = 0) and (i < High(t)) and (t[i + 1].Kind = tkDigit) then thousands := True;
+    end;
+  body := '';
+  lit := '';
+  done := False;
+  for i := 0 to High(t) do
+    case t[i].Kind of
+      tkLit: lit := lit + t[i].S;
+      tkComma, tkPoint: if isDate then lit := lit + t[i].S;
+      tkPercent:
+        begin
+          FlushLit;
+          body := body + '<number:text>%</number:text>';
+        end;
+      tkDigit, tkExp:
+        if not done then
+        begin
+          FlushLit;
+          done := True;
+          if hasExp then
+            body := body + '<number:scientific-number number:decimal-places="' + IntToStr(decPh) + '" number:min-decimal-places="' + IntToStr(minDec) + '" number:min-integer-digits="' +
+              IntToStr(Max(minInt, 1)) + '" number:min-exponent-digits="' + IntToStr(Max(expPh, 1)) + '"/>'
+          else
+          begin
+            body := body + '<number:number number:decimal-places="' + IntToStr(decPh) + '" number:min-decimal-places="' + IntToStr(minDec) + '" number:min-integer-digits="' + IntToStr(minInt) + '"';
+            if thousands then body := body + ' number:grouping="true"';
+            body := body + '/>';
+          end;
+        end;
+      tkDate:
+        begin
+          FlushLit;
+          tk := t[i].S;
+          if tk[1] = 'y' then
+            body := body + '<number:year' + LongAttr(Length(tk) > 2) + '/>'
+          else if tk[1] = 'm' then
+          begin
+            if IsMinuteAt(t, i) then body := body + '<number:minutes' + LongAttr(Length(tk) = 2) + '/>'
+            else if Length(tk) >= 3 then body := body + '<number:month number:textual="true"' + LongAttr(Length(tk) > 3) + '/>'
+            else body := body + '<number:month' + LongAttr(Length(tk) = 2) + '/>';
+          end
+          else if tk[1] = 'd' then
+          begin
+            if Length(tk) >= 3 then body := body + '<number:day-of-week' + LongAttr(Length(tk) > 3) + '/>'
+            else body := body + '<number:day' + LongAttr(Length(tk) = 2) + '/>';
+          end
+          else if tk[1] = 'h' then body := body + '<number:hours' + LongAttr(Length(tk) = 2) + '/>'
+          else if tk[1] = 's' then body := body + '<number:seconds' + LongAttr(Length(tk) = 2) + '/>'
+          else if (tk = 'ampm') or (tk = 'ap') then body := body + '<number:am-pm/>';
+        end;
+    end;
+  FlushLit;
+  if isDate then root := 'date-style'
+  else if pct then root := 'percentage-style'
+  else root := 'number-style';
+  Result := '<number:' + root + ' style:name="' + styleName + '">' + body + '</number:' + root + '>';
 end;
 
 function FormatTextByCode(const text, code: string): string;

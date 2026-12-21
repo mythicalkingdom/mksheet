@@ -3,7 +3,7 @@
 program ods_test;
 {$mode objfpc}{$H+}
 
-uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uOds;
+uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uOds, uStyles, uNumFmt;
 
 var
   Fails, Total: Integer;
@@ -71,6 +71,127 @@ begin
   end;
 end;
 
+{ looks: styles, formats, widths, heights, merged cells; number formats against what LibreOffice shows }
+procedure StyleTests(const dir: string);
+const
+  Codes: array[0..15] of string = ('0.00', '#,##0', '0%', '0.0%', '000', '#,##0.00', '0.00E+00', '"Total: "0.0',
+    'yyyy-mm-dd', 'dd/mm/yyyy', 'd mmm yyyy', 'dddd, mmmm d, yyyy', 'hh:mm:ss', 'h:mm AM/PM', 'yyyy-mm-dd hh:mm', '0.0#');
+  Vals: array[0..15] of Double = (1234.5678, 1234567.891, 0.456, 0.4567, 7, -1234.5, 12345.678, 12.34,
+    36526, 44000.5, 45000, 45123, 0.75, 0.75, 44000.5, 3.14159);
+var
+  bk, b2: TWorkbook;
+  calc, calc2: TCalc;
+  sh, sh2: TSheet;
+  st, s2: TCellStyle;
+  i: Integer;
+  f, g, csv, col: string;
+  lines: TStringList;
+  fields: TStringList;
+  m: TMerge;
+  want, got: string;
+begin
+  bk := TWorkbook.Create;
+  sh := bk.Add('Looks');
+  calc := TCalc.CreateBook(bk);
+  for i := 0 to High(Codes) do
+  begin
+    sh.Put(i + 1, 1, FloatToStr(Vals[i], DefaultFormatSettings));
+    st := DefaultCellStyle;
+    st.NumFmt := Codes[i];
+    sh.Layout.SetStyle(i + 1, 1, st);
+  end;
+  st := DefaultCellStyle;
+  st.FontName := 'Liberation Serif'; st.FontSize := 14; st.Bold := True; st.Italic := True; st.Underline := True; st.Strike := True;
+  st.FontColor := $FF0000; st.BackColor := $FFFF00; st.HAlign := haCenter; st.VAlign := vaTop; st.Wrap := True; st.Indent := 0;
+  st.Borders[0].Kind := bkThin; st.Borders[0].Color := $0000FF;
+  st.Borders[3].Kind := bkThick; st.Borders[3].Color := -1;
+  st.Borders[2].Kind := bkDouble; st.Borders[2].Color := $00FF00;
+  sh.Put(20, 2, '''styled');
+  sh.Layout.SetStyle(20, 2, st);
+  sh.Layout.SetStyle(22, 4, st);                         { a style on an empty cell }
+  sh.Layout.SetColWidth(2, 100);
+  sh.Layout.SetColWidth(3, 100);
+  sh.Layout.SetColWidth(5, 30.5);
+  sh.Layout.SetRowHeight(20, 40);
+  sh.Layout.SetRowHeight(30, 25);                        { a row with a height only }
+  sh.Put(25, 1, '''merged');
+  Check(sh.Layout.AddMerge(25, 1, 26, 3), 'a merge');
+  Check(not sh.Layout.AddMerge(26, 3, 27, 4), 'a merge that overlaps');
+  calc.Recalc;
+  f := dir + 'looks.ods';
+  SaveOds(bk, f);
+
+  b2 := TWorkbook.Create;
+  b2.Add('x');
+  calc2 := TCalc.CreateBook(b2);
+  LoadOds(b2, f);
+  sh2 := b2[0];
+  for i := 0 to High(Codes) do
+    Check(b2.Styles.Get(sh2.Layout.StyleIndex(i + 1, 1)).NumFmt = Codes[i],
+          'number format ' + Codes[i] + ' comes back as ' + b2.Styles.Get(sh2.Layout.StyleIndex(i + 1, 1)).NumFmt);
+  s2 := b2.Styles.Get(sh2.Layout.StyleIndex(20, 2));
+  Check((s2.FontName = 'Liberation Serif') and (s2.FontSize = 14) and s2.Bold and s2.Italic and s2.Underline and s2.Strike, 'font');
+  Check((s2.FontColor = $FF0000) and (s2.BackColor = $FFFF00), 'colours');
+  Check((s2.HAlign = haCenter) and (s2.VAlign = vaTop) and s2.Wrap, 'alignment');
+  Check((s2.Borders[0].Kind = bkThin) and (s2.Borders[0].Color = $0000FF) and (s2.Borders[3].Kind = bkThick) and (s2.Borders[2].Kind = bkDouble), 'borders');
+  Check(sh2.Layout.StyleIndex(22, 4) = sh2.Layout.StyleIndex(20, 2), 'a style on an empty cell');
+  Check((Abs(sh2.Layout.ColWidth(2) - 100) < 0.01) and (Abs(sh2.Layout.ColWidth(5) - 30.5) < 0.01) and not sh2.Layout.ColWidthIsSet(4), 'column widths');
+  Check((Abs(sh2.Layout.RowHeight(20) - 40) < 0.01) and (Abs(sh2.Layout.RowHeight(30) - 25) < 0.01), 'row heights');
+  Check(sh2.Layout.MergeAt(26, 2, m) and (m.R1 = 25) and (m.C1 = 1) and (m.R2 = 26) and (m.C2 = 3), 'the merged cells');
+  calc2.Free;
+  b2.Free;
+
+  { what LibreOffice shows for the formats is what we show }
+  if FileExists('/usr/bin/soffice') then
+  begin
+    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false,1', '--outdir', dir, f]), 'LibreOffice converts the styled file');
+    csv := dir + 'looks-Looks.csv';
+    if not FileExists(csv) then csv := dir + 'looks.csv';
+    if FileExists(csv) then
+    begin
+      lines := TStringList.Create;
+      fields := TStringList.Create;
+      try
+        lines.LoadFromFile(csv);
+        for i := 0 to High(Codes) do
+        begin
+          fields.Delimiter := ',';
+          fields.StrictDelimiter := True;
+          fields.DelimitedText := lines[i];
+          got := fields[0];
+          want := FormatByCode(Vals[i], Codes[i], col);
+          Check(got = want, 'format ' + Codes[i] + ' of ' + FloatToStr(Vals[i], DefaultFormatSettings) + ': LibreOffice shows [' + got + '], we show [' + want + ']');
+        end;
+      finally
+        fields.Free;
+        lines.Free;
+      end;
+    end
+    else
+      Check(False, 'LibreOffice wrote the csv of the styled file');
+    { and its own file read back }
+    g := dir + 'lo' + PathDelim;
+    ForceDirectories(g);
+    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'ods', '--outdir', g, f]), 'LibreOffice saves the styled file');
+    b2 := TWorkbook.Create;
+    b2.Add('x');
+    calc2 := TCalc.CreateBook(b2);
+    LoadOds(b2, g + 'looks.ods');
+    sh2 := b2[0];
+    for i := 0 to High(Codes) do
+      if i <> 15 then
+        Check(IsDateCode(b2.Styles.Get(sh2.Layout.StyleIndex(i + 1, 1)).NumFmt) = IsDateCode(Codes[i]), 'LibreOffice kept the kind of format ' + Codes[i] + ': ' + b2.Styles.Get(sh2.Layout.StyleIndex(i + 1, 1)).NumFmt);
+    s2 := b2.Styles.Get(sh2.Layout.StyleIndex(20, 2));
+    Check(s2.Bold and s2.Italic and (s2.FontColor = $FF0000) and (s2.BackColor = $FFFF00) and (s2.HAlign = haCenter), 'its text style');
+    Check(sh2.Layout.MergeAt(25, 3, m) and (m.R2 = 26), 'its merged cells');
+    Check(Abs(sh2.Layout.ColWidth(2) - 100) < 1, 'its column width');
+    calc2.Free;
+    b2.Free;
+  end;
+  calc.Free;
+  bk.Free;
+end;
+
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -131,7 +252,7 @@ begin
   { LibreOffice reads the file: the numbers it calculates are ours }
   if FileExists('/usr/bin/soffice') then
   begin
-    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,1', '--outdir', dir, f1]),
+    Check(RunTool('/usr/bin/soffice', ['--headless', '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false,1', '--outdir', dir, f1]),
           'LibreOffice converts the file');
     csv := dir + 'one-Data.csv';
     if not FileExists(csv) then csv := dir + 'one.csv';
@@ -198,6 +319,7 @@ begin
 
   calc.Free;
   book.Free;
+  StyleTests(dir);
   FormulaDialect := fdClassic;
   WriteLn(Total - Fails, '/', Total, ' checks passed');
   if Fails > 0 then Halt(1);

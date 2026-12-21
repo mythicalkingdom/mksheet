@@ -28,6 +28,10 @@ unchanged, then grows what a GUI spreadsheet, **mkcalc**, needs.  mkspread keeps
    (`of:=SUM([.A1:.B2])`, `[$Sheet2.A1]`), gaps of rows and columns, repeated rows and columns.  Still to do (step 5 with the styles):
    number formats, fonts, colours, borders, column widths and row heights, merged cells, named ranges, freeze panes, notes, hidden
    sheets, protection; cached values of formulas from other producers are recalculated instead.
+5. **Styles** (first part done: `uStyles`, `uNumFmt`; ODS read and write of cell styles, number formats, column widths, row heights, merged
+   cells; the number formats are checked against what LibreOffice shows for 16 codes): `TSheet.Layout` holds the look of a sheet, the
+   workbook a table of styles.  Still to do: styles that edit operations (insert, delete, copy, sort) carry along, column and row
+   default styles, named cell styles, conditional formats, frozen panes in the file, fonts in the ODS font table, themes.
 2b. **Workbook** (done: `uWorkbook`, sheet-qualified references, dependencies and calculation across sheets, rename/delete/move; still to do: row/column insert, delete and copy that also rewrite references on the other sheets, workbook-wide names, a sheet delete that can be undone): several sheets, references between sheets (`$Sheet2.A1`), full Calc size (16384 columns by 1,048,576 rows; speed at
    the large sizes is expected to suffer: measure, then improve the recalculation order and the storage).
 3. **OpenFormula:** a second dialect of the formula parser and printer over the same tree, and a larger function library.  The

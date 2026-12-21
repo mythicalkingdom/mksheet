@@ -25,7 +25,7 @@ unit uWorkbook;
 
 interface
 
-uses Classes, SysUtils, uSheet, uFormula;
+uses Classes, SysUtils, uSheet, uFormula, uStyles;
 
 type
   TWorkbook = class(TSheetDirectory)
@@ -42,6 +42,8 @@ type
   public
     { raised on every change of the sheet list, name or order (the calculator rebuilds its index) }
     Version: Cardinal;
+    { the styles of all the sheets (a style has the same number on every sheet) }
+    Styles: TStyleTable;
     constructor Create(named: Boolean = True);
     destructor Destroy; override;
     function IdOf(const name: string): Integer; override;
@@ -77,6 +79,7 @@ begin
   FNames := TStringList.Create;
   FNextId := 1;
   FNamed := named;
+  Styles := TStyleTable.Create;
   if named then SheetDirectory := Self;
 end;
 
@@ -89,6 +92,7 @@ begin
     if FOwned[i] then TSheet(FSheets[i]).Free;
   FSheets.Free;
   FNames.Free;
+  Styles.Free;
   inherited Destroy;
 end;
 
@@ -154,6 +158,8 @@ begin
   Result := TSheet.Create;
   Result.SheetId := FNextId;
   Inc(FNextId);
+  Result.Layout.Free;
+  Result.Layout := TSheetLayout.Create(Styles);
   FSheets.Add(Result);
   FNames.Add(n);
   SetLength(FOwned, FSheets.Count);
@@ -167,6 +173,8 @@ begin
   if not Result then exit;
   sheet.SheetId := FNextId;
   Inc(FNextId);
+  sheet.Layout.Free;
+  sheet.Layout := TSheetLayout.Create(Styles);
   FSheets.Add(sheet);
   FNames.Add(name);
   SetLength(FOwned, FSheets.Count);

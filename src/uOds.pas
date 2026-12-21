@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -163,52 +163,351 @@ begin
   else Result := '<table:table-cell' + attr + '>' + body + '</table:table-cell>';
 end;
 
-procedure WriteSheet(m: TStream; sh: TSheet; const name: string);
+type
+  TStyleNames = class
+  public
+    Cell: TStringList;            { style number -> name }
+    Numbers: TStringList;         { format code -> name }
+    Cols: TStringList;            { width text -> name }
+    Rows: TStringList;            { height text -> name }
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+constructor TStyleNames.Create;
+begin
+  Cell := TStringList.Create;
+  Numbers := TStringList.Create;
+  Cols := TStringList.Create;
+  Rows := TStringList.Create;
+  Cell.CaseSensitive := True;
+  Numbers.CaseSensitive := True;
+end;
+
+destructor TStyleNames.Destroy;
+begin
+  Cell.Free;
+  Numbers.Free;
+  Cols.Free;
+  Rows.Free;
+  inherited Destroy;
+end;
+
+function Pt(d: Double): string;
+begin
+  Result := FormatFloat('0.###', d, DefaultFormatSettings) + 'pt';
+end;
+
+function BorderXml(const attr: string; const b: TBorder): string;
+var
+  w, k, c: string;
+begin
+  if b.Kind = bkNone then exit('');
+  w := '0.74pt'; k := 'solid';
+  case b.Kind of
+    bkHair: w := '0.26pt';
+    bkMedium: w := '1.5pt';
+    bkThick: w := '2.25pt';
+    bkDashed: k := 'dashed';
+    bkDotted: k := 'dotted';
+    bkDouble: begin w := '1.1pt'; k := 'double'; end;
+  end;
+  c := ColorToText(b.Color);
+  if c = '' then c := '#000000';
+  Result := ' ' + attr + '="' + w + ' ' + k + ' ' + c + '"';
+end;
+
+function CellStyleXml(const name, dataName: string; const s: TCellStyle): string;
+var
+  cp, pp, tp: string;
+begin
+  cp := '';
+  if s.BackColor >= 0 then cp := cp + ' fo:background-color="' + ColorToText(s.BackColor) + '"';
+  case s.VAlign of
+    vaMiddle: cp := cp + ' style:vertical-align="middle"';
+    vaTop: cp := cp + ' style:vertical-align="top"';
+  end;
+  if s.Wrap then cp := cp + ' fo:wrap-option="wrap"';
+  cp := cp + BorderXml('fo:border-left', s.Borders[0]) + BorderXml('fo:border-right', s.Borders[1]) +
+    BorderXml('fo:border-top', s.Borders[2]) + BorderXml('fo:border-bottom', s.Borders[3]);
+  pp := '';
+  case s.HAlign of
+    haLeft: pp := ' fo:text-align="start"';
+    haCenter: pp := ' fo:text-align="center"';
+    haRight: pp := ' fo:text-align="end"';
+    haJustify: pp := ' fo:text-align="justify"';
+  end;
+  if s.Indent > 0 then pp := pp + ' fo:margin-left="' + Pt(s.Indent * 7.2) + '"';
+  tp := '';
+  if s.FontName <> '' then tp := tp + ' fo:font-family="' + XmlEsc(s.FontName) + '"';
+  if s.FontSize > 0 then tp := tp + ' fo:font-size="' + Pt(s.FontSize) + '"';
+  if s.Bold then tp := tp + ' fo:font-weight="bold"';
+  if s.Italic then tp := tp + ' fo:font-style="italic"';
+  if s.Underline then tp := tp + ' style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"';
+  if s.Strike then tp := tp + ' style:text-line-through-style="solid"';
+  if s.FontColor >= 0 then tp := tp + ' fo:color="' + ColorToText(s.FontColor) + '"';
+  Result := '<style:style style:name="' + name + '" style:family="table-cell"';
+  if dataName <> '' then Result := Result + ' style:data-style-name="' + dataName + '"';
+  Result := Result + '>';
+  if cp <> '' then Result := Result + '<style:table-cell-properties' + cp + '/>';
+  if pp <> '' then Result := Result + '<style:paragraph-properties' + pp + '/>';
+  if tp <> '' then Result := Result + '<style:text-properties' + tp + '/>';
+  Result := Result + '</style:style>'#10;
+end;
+
+{ every style, number format, width and height that a sheet uses, with a name }
+procedure CollectStyles(book: TWorkbook; names: TStyleNames);
+var
+  i, k: Integer;
+  keys: TInt64Array;
+  cols, rows: TIntArray;
+  idx: Word;
+  key: string;
+  lay: TSheetLayout;
+begin
+  for i := 0 to book.Count - 1 do
+  begin
+    lay := book[i].Layout;
+    keys := lay.StyledKeys;
+    for k := 0 to High(keys) do
+    begin
+      idx := lay.StyleIndex(Integer(keys[k] shr 16), Integer(keys[k] and $FFFF));
+      if names.Cell.IndexOf(IntToStr(idx)) < 0 then
+      begin
+        names.Cell.AddObject(IntToStr(idx), TObject(PtrInt(0)));
+        key := book.Styles.Get(idx).NumFmt;
+        if (key <> '') and (names.Numbers.IndexOf(key) < 0) and (CodeToOdfXml('x', key) <> '') then
+          names.Numbers.Add(key);
+      end;
+    end;
+    cols := lay.ColsSet;
+    for k := 0 to High(cols) do
+    begin
+      key := Pt(lay.ColWidth(cols[k]));
+      if names.Cols.IndexOf(key) < 0 then names.Cols.Add(key);
+    end;
+    rows := lay.RowsSet;
+    for k := 0 to High(rows) do
+    begin
+      key := Pt(lay.RowHeight(rows[k]));
+      if names.Rows.IndexOf(key) < 0 then names.Rows.Add(key);
+    end;
+  end;
+end;
+
+function AutomaticStylesXml(book: TWorkbook; names: TStyleNames): string;
+var
+  i, n: Integer;
+  st: TCellStyle;
+  dn: string;
+begin
+  Result := '<office:automatic-styles>'#10;
+  for i := 0 to names.Numbers.Count - 1 do
+    Result := Result + CodeToOdfXml('N' + IntToStr(i + 1), names.Numbers[i]) + #10;
+  for i := 0 to names.Cols.Count - 1 do
+    Result := Result + '<style:style style:name="co' + IntToStr(i + 1) + '" style:family="table-column"><style:table-column-properties style:column-width="' +
+      names.Cols[i] + '"/></style:style>'#10;
+  for i := 0 to names.Rows.Count - 1 do
+    Result := Result + '<style:style style:name="ro' + IntToStr(i + 1) + '" style:family="table-row"><style:table-row-properties style:row-height="' +
+      names.Rows[i] + '" style:use-optimal-row-height="false"/></style:style>'#10;
+  for i := 0 to names.Cell.Count - 1 do
+  begin
+    n := StrToInt(names.Cell[i]);
+    st := book.Styles.Get(n);
+    dn := '';
+    if st.NumFmt <> '' then
+    begin
+      n := names.Numbers.IndexOf(st.NumFmt);
+      if n >= 0 then dn := 'N' + IntToStr(n + 1);
+    end;
+    Result := Result + CellStyleXml('ce' + names.Cell[i], dn, st);
+  end;
+  Result := Result + '</office:automatic-styles>'#10;
+end;
+
+type
+  TItem = record
+    R, C: Integer;
+    Cell: TCell;
+    Covered: Boolean;
+    SpanR, SpanC: Integer;
+    Style: Word;
+  end;
+  TItems = array of TItem;
+
+procedure SortItems(var a: TItems);
+  procedure Quick(lo, hi: Integer);
+  var
+    i, j: Integer;
+    p: Int64;
+    t: TItem;
+  begin
+    i := lo; j := hi;
+    p := (Int64(a[(lo + hi) div 2].R) shl 16) or a[(lo + hi) div 2].C;
+    repeat
+      while (Int64(a[i].R) shl 16) or a[i].C < p do Inc(i);
+      while (Int64(a[j].R) shl 16) or a[j].C > p do Dec(j);
+      if i <= j then
+      begin
+        t := a[i]; a[i] := a[j]; a[j] := t;
+        Inc(i); Dec(j);
+      end;
+    until i > j;
+    if lo < j then Quick(lo, j);
+    if i < hi then Quick(i, hi);
+  end;
+begin
+  if Length(a) > 1 then Quick(0, High(a));
+end;
+
+procedure WriteSheet(m: TStream; sh: TSheet; const name: string; names: TStyleNames);
 var
   cells: TList;
-  i, r, c, lastRow, lastCol, maxc: Integer;
+  items: TItems;
+  n, i, j, r, c, lastRow, lastCol, maxc, k, run, gap, mi: Integer;
   cell: TCell;
-  row: string;
+  row, st, attrs: string;
+  lay: TSheetLayout;
+  keys: TInt64Array;
+  rows: TIntArray;
+  mg: TMerge;
+  seen: TStringList;
 
-  procedure EmptyCells(n: Integer);
+  procedure EmptyCells(cnt: Integer);
   begin
-    if n = 1 then row := row + '<table:table-cell/>'
-    else if n > 1 then row := row + '<table:table-cell table:number-columns-repeated="' + IntToStr(n) + '"/>';
+    if cnt = 1 then row := row + '<table:table-cell/>'
+    else if cnt > 1 then row := row + '<table:table-cell table:number-columns-repeated="' + IntToStr(cnt) + '"/>';
+  end;
+
+  procedure AddItem(rr, cc: Integer; cl: TCell; covered: Boolean; sr, sc: Integer);
+  begin
+    if n = Length(items) then SetLength(items, n * 2 + 16);
+    items[n].R := rr; items[n].C := cc; items[n].Cell := cl; items[n].Covered := covered;
+    items[n].SpanR := sr; items[n].SpanC := sc;
+    items[n].Style := lay.StyleIndex(rr, cc);
+    Inc(n);
   end;
 
 begin
+  lay := sh.Layout;
   cells := TList.Create;
+  seen := TStringList.Create;
+  seen.Sorted := True;
+  seen.Duplicates := dupIgnore;
   try
     sh.EachCell(@CollectAll, cells);
-    cells.Sort(@ByRowCol);
-    maxc := 1;
+    n := 0;
     for i := 0 to cells.Count - 1 do
-      if TCell(cells[i]).Col > maxc then maxc := TCell(cells[i]).Col;
+    begin
+      cell := TCell(cells[i]);
+      AddItem(cell.Row, cell.Col, cell, False, 1, 1);
+      seen.Add(IntToHex((Int64(cell.Row) shl 16) or cell.Col, 12));
+    end;
+    keys := lay.StyledKeys;
+    for i := 0 to High(keys) do
+      if seen.IndexOf(IntToHex(keys[i], 12)) < 0 then
+      begin
+        AddItem(Integer(keys[i] shr 16), Integer(keys[i] and $FFFF), nil, False, 1, 1);
+        seen.Add(IntToHex(keys[i], 12));
+      end;
+    { merged cells: the first cell spans, the others are covered }
+    for mi := 0 to lay.MergeCount - 1 do
+    begin
+      mg := lay.Merge(mi);
+      for r := mg.R1 to mg.R2 do
+        for c := mg.C1 to mg.C2 do
+        begin
+          k := -1;
+          for j := 0 to n - 1 do
+            if (items[j].R = r) and (items[j].C = c) then begin k := j; break; end;
+          if k < 0 then begin AddItem(r, c, nil, False, 1, 1); k := n - 1; end;
+          if (r = mg.R1) and (c = mg.C1) then
+          begin
+            items[k].SpanR := mg.R2 - mg.R1 + 1;
+            items[k].SpanC := mg.C2 - mg.C1 + 1;
+          end
+          else
+            items[k].Covered := True;
+        end;
+    end;
+    { a row that has only a height }
+    rows := lay.RowsSet;
+    for i := 0 to High(rows) do
+      if seen.IndexOf(IntToHex(Int64(rows[i]) shl 16, 12)) < 0 then
+      begin
+        { a row marker: a column-0 item }
+        AddItem(rows[i], 0, nil, False, 1, 1);
+      end;
+    SetLength(items, n);
+    SortItems(items);
+    maxc := 1;
+    for i := 0 to n - 1 do if items[i].C > maxc then maxc := items[i].C;
+    rows := lay.ColsSet;
+    if (Length(rows) > 0) and (rows[High(rows)] > maxc) then maxc := rows[High(rows)];
     PutString(m, '<table:table table:name="' + XmlEsc(name) + '">'#10);
-    PutString(m, '<table:table-column table:number-columns-repeated="' + IntToStr(maxc) + '"/>'#10);
+    { columns: runs of the same width }
+    c := 1;
+    while c <= maxc do
+    begin
+      if lay.ColWidthIsSet(c) then
+      begin
+        run := 1;
+        while (c + run <= maxc) and lay.ColWidthIsSet(c + run) and (Pt(lay.ColWidth(c + run)) = Pt(lay.ColWidth(c))) do Inc(run);
+        PutString(m, '<table:table-column table:style-name="co' + IntToStr(names.Cols.IndexOf(Pt(lay.ColWidth(c))) + 1) +
+          '" table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
+      end
+      else
+      begin
+        run := 1;
+        while (c + run <= maxc) and not lay.ColWidthIsSet(c + run) do Inc(run);
+        PutString(m, '<table:table-column table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
+      end;
+      Inc(c, run);
+    end;
     lastRow := 0;
     i := 0;
-    while i < cells.Count do
+    while i < n do
     begin
-      r := TCell(cells[i]).Row;
+      r := items[i].R;
       if r > lastRow + 1 then
         PutString(m, '<table:table-row table:number-rows-repeated="' + IntToStr(r - lastRow - 1) + '"><table:table-cell/></table:table-row>'#10);
       row := '';
       lastCol := 0;
-      while (i < cells.Count) and (TCell(cells[i]).Row = r) do
+      while (i < n) and (items[i].R = r) do
       begin
-        cell := TCell(cells[i]);
-        c := cell.Col;
-        EmptyCells(c - lastCol - 1);
-        row := row + CellXml(cell);
-        lastCol := c;
+        c := items[i].C;
+        if c > 0 then
+        begin
+          EmptyCells(c - lastCol - 1);
+          if items[i].Covered then st := '<table:covered-table-cell/>'
+          else
+          begin
+            if items[i].Cell <> nil then st := CellXml(items[i].Cell) else st := '<table:table-cell/>';
+            attrs := '';
+            if items[i].Style <> 0 then attrs := attrs + ' table:style-name="ce' + IntToStr(items[i].Style) + '"';
+            if items[i].SpanC > 1 then attrs := attrs + ' table:number-columns-spanned="' + IntToStr(items[i].SpanC) + '"';
+            if items[i].SpanR > 1 then attrs := attrs + ' table:number-rows-spanned="' + IntToStr(items[i].SpanR) + '"';
+            if attrs <> '' then
+            begin
+              if st = '<table:table-cell/>' then st := '<table:table-cell' + attrs + '/>'
+              else Insert(attrs, st, Length('<table:table-cell') + 1);
+            end;
+            if (items[i].Cell = nil) and (st = '<table:table-cell/>') then st := '<table:table-cell/>';
+          end;
+          row := row + st;
+          lastCol := c;
+        end;
         Inc(i);
       end;
-      PutString(m, '<table:table-row>' + row + '</table:table-row>'#10);
+      if lay.RowHeightIsSet(r) then
+        PutString(m, '<table:table-row table:style-name="ro' + IntToStr(names.Rows.IndexOf(Pt(lay.RowHeight(r))) + 1) + '">' + row + '</table:table-row>'#10)
+      else
+        PutString(m, '<table:table-row>' + row + '</table:table-row>'#10);
       lastRow := r;
     end;
     PutString(m, '</table:table>'#10);
   finally
+    seen.Free;
     cells.Free;
   end;
 end;
@@ -218,13 +517,16 @@ var
   mc, mm, mmime, ms: TMemoryStream;
   z: TZipper;
   i: Integer;
+  names: TStyleNames;
 begin
   mc := TMemoryStream.Create;
   mm := TMemoryStream.Create;
   mmime := TMemoryStream.Create;
   ms := TMemoryStream.Create;
   z := TZipper.Create;
+  names := TStyleNames.Create;
   try
+    CollectStyles(book, names);
     PutString(mmime, Mime);
     PutString(mc,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
@@ -232,12 +534,14 @@ begin
       ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"' +
       ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
       ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"' +
+      ' xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"' +
       ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
       ' xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"' +
       ' xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"' +
-      ' office:version="1.2">'#10 +
-      '<office:body><office:spreadsheet>'#10);
-    for i := 0 to book.Count - 1 do WriteSheet(mc, book[i], book.Names[i]);
+      ' office:version="1.2">'#10);
+    PutString(mc, AutomaticStylesXml(book, names));
+    PutString(mc, '<office:body><office:spreadsheet>'#10);
+    for i := 0 to book.Count - 1 do WriteSheet(mc, book[i], book.Names[i], names);
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
@@ -261,6 +565,7 @@ begin
     if FileExists(fileName) then DeleteFile(fileName);
     z.SaveToFile(fileName);
   finally
+    names.Free;
     z.Free;
     mc.Free;
     mm.Free;
@@ -316,6 +621,26 @@ begin
   begin
     Result := TMemoryStream(Names.Objects[i]);
     Result.Position := 0;
+  end;
+end;
+
+{ parse with whitespace kept: a lone space in a number format is text }
+function ParseXml(ms: TMemoryStream): TXMLDocument;
+var
+  parser: TDOMParser;
+  src: TXMLInputSource;
+begin
+  parser := TDOMParser.Create;
+  try
+    parser.Options.PreserveWhitespace := True;
+    src := TXMLInputSource.Create(ms);
+    try
+      parser.Parse(src, Result);
+    finally
+      src.Free;
+    end;
+  finally
+    parser.Free;
   end;
 end;
 
@@ -427,6 +752,301 @@ begin
   Result := total / 86400;
 end;
 
+function IfThenStr(c: Boolean; const a, b: string): string;
+begin
+  if c then Result := a else Result := b;
+end;
+
+{ ------------------------------------------------------------------ styles of the file }
+
+type
+  TReadCtx = class
+  public
+    Nodes: TStringList;           { family|name -> style element }
+    Cache: TStringList;           { cell style name -> number in the style table (as object) }
+    Book: TWorkbook;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+var
+  Ctx: TReadCtx = nil;
+
+constructor TReadCtx.Create;
+begin
+  Nodes := TStringList.Create;
+  Nodes.CaseSensitive := True;
+  Cache := TStringList.Create;
+  Cache.CaseSensitive := True;
+end;
+
+destructor TReadCtx.Destroy;
+begin
+  Nodes.Free;
+  Cache.Free;
+  inherited Destroy;
+end;
+
+procedure RegisterStyles(parent: TDOMNode);
+var
+  n: TDOMNode;
+  nm, fam: string;
+begin
+  if parent = nil then exit;
+  n := parent.FirstChild;
+  while n <> nil do
+  begin
+    if n.NodeType = ELEMENT_NODE then
+    begin
+      nm := UTF8Encode(n.NodeName);
+      if nm = 'style:style' then
+      begin
+        fam := Attr(n, 'style:family');
+        if Ctx.Nodes.IndexOf(fam + '|' + Attr(n, 'style:name')) < 0 then
+          Ctx.Nodes.AddObject(fam + '|' + Attr(n, 'style:name'), n);
+      end
+      else if Copy(nm, 1, 7) = 'number:' then
+        if Ctx.Nodes.IndexOf('number|' + Attr(n, 'style:name')) < 0 then
+          Ctx.Nodes.AddObject('number|' + Attr(n, 'style:name'), n);
+    end;
+    n := n.NextSibling;
+  end;
+end;
+
+function FindStyle(const fam, name: string): TDOMNode;
+var
+  i: Integer;
+begin
+  Result := nil;
+  i := Ctx.Nodes.IndexOf(fam + '|' + name);
+  if i >= 0 then Result := TDOMNode(Ctx.Nodes.Objects[i]);
+end;
+
+{ 2.5cm, 12pt, 0.1in, 3mm -> points }
+function LengthToPt(const s: string): Double;
+var
+  i: Integer;
+  num, u: string;
+begin
+  i := 1;
+  while (i <= Length(s)) and (s[i] in ['0'..'9', '.', '-']) do Inc(i);
+  num := Copy(s, 1, i - 1);
+  u := LowerCase(Trim(Copy(s, i, MaxInt)));
+  Result := StrToFloatDef(num, 0, DefaultFormatSettings);
+  if u = 'cm' then Result := Result * 28.3464567
+  else if u = 'mm' then Result := Result * 2.83464567
+  else if u = 'in' then Result := Result * 72
+  else if u = 'pc' then Result := Result * 12;
+end;
+
+{ the format code of a number style }
+function OdfNumberCode(n: TDOMNode): string;
+var
+  c: TDOMNode;
+  nm, t: string;
+  dp, mi, me, k: Integer;
+  isPct: Boolean;
+begin
+  Result := '';
+  isPct := UTF8Encode(n.NodeName) = 'number:percentage-style';
+  c := n.FirstChild;
+  while c <> nil do
+  begin
+    if c.NodeType = ELEMENT_NODE then
+    begin
+      nm := UTF8Encode(c.NodeName);
+      if nm = 'number:text' then
+      begin
+        t := '';
+        TextOf(c, t);
+        if (t = '%') and isPct then Result := Result + '%'
+        else if t <> '' then
+        begin
+          t := StringReplace(t, '"', '', [rfReplaceAll]);
+          k := 1;
+          while (k <= Length(t)) and not (UpCase(t[k]) in ['A'..'Z', '0'..'9', '#', '?', '@', '\', '_', '*', '[', ']', ';']) and (Ord(t[k]) < 128) do Inc(k);
+          if k > Length(t) then Result := Result + t else Result := Result + '"' + t + '"';
+        end;
+      end
+      else if nm = 'number:currency-symbol' then
+      begin
+        t := '';
+        TextOf(c, t);
+        Result := Result + '"' + t + '"';
+      end
+      else if (nm = 'number:number') or (nm = 'number:scientific-number') then
+      begin
+        dp := StrToIntDef(Attr(c, 'number:decimal-places'), 0);
+        k := StrToIntDef(Attr(c, 'number:min-decimal-places'), dp);
+        mi := StrToIntDef(Attr(c, 'number:min-integer-digits'), 1);
+        if (Attr(c, 'number:grouping') = 'true') then
+        begin
+          t := '#,##';
+          if mi < 1 then mi := 1;
+          t := t + StringOfChar('0', mi);
+        end
+        else if mi < 1 then t := '#'
+        else t := StringOfChar('0', mi);
+        if dp > 0 then t := t + '.' + StringOfChar('0', Min(k, dp)) + StringOfChar('#', Max(dp - k, 0));
+        if nm = 'number:scientific-number' then
+        begin
+          me := StrToIntDef(Attr(c, 'number:min-exponent-digits'), 2);
+          t := t + 'E+' + StringOfChar('0', Max(me, 1));
+        end;
+        Result := Result + t;
+      end
+      else if nm = 'number:year' then
+        Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'yyyy', 'yy')
+      else if nm = 'number:month' then
+      begin
+        if Attr(c, 'number:textual') = 'true' then
+          Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'mmmm', 'mmm')
+        else
+          Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'mm', 'm');
+      end
+      else if nm = 'number:day' then
+        Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'dd', 'd')
+      else if nm = 'number:day-of-week' then
+        Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'dddd', 'ddd')
+      else if nm = 'number:hours' then
+        Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'hh', 'h')
+      else if nm = 'number:minutes' then
+        Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'mm', 'm')
+      else if nm = 'number:seconds' then
+        Result := Result + IfThenStr(Attr(c, 'number:style') = 'long', 'ss', 's')
+      else if nm = 'number:am-pm' then
+        Result := Result + 'AM/PM';
+    end;
+    c := c.NextSibling;
+  end;
+end;
+
+function BorderFrom(const v: string): TBorder;
+var
+  parts: TStringList;
+  w: Double;
+  i: Integer;
+begin
+  Result.Kind := bkNone;
+  Result.Color := -1;
+  if (v = '') or (v = 'none') or (v = 'hidden') then exit;
+  parts := TStringList.Create;
+  try
+    parts.Delimiter := ' ';
+    parts.StrictDelimiter := True;
+    parts.DelimitedText := v;
+    w := 0.74;
+    Result.Kind := bkThin;
+    for i := 0 to parts.Count - 1 do
+      if parts[i] = '' then continue
+      else if parts[i][1] = '#' then Result.Color := TextToColor(parts[i])
+      else if parts[i][1] in ['0'..'9', '.'] then w := LengthToPt(parts[i])
+      else if parts[i] = 'double' then Result.Kind := bkDouble
+      else if parts[i] = 'dashed' then Result.Kind := bkDashed
+      else if parts[i] = 'dotted' then Result.Kind := bkDotted;
+    if Result.Kind = bkThin then
+    begin
+      if w < 0.5 then Result.Kind := bkHair
+      else if w > 1.9 then Result.Kind := bkThick
+      else if w > 1.1 then Result.Kind := bkMedium;
+    end;
+    if Result.Color = 0 then Result.Color := -1;
+  finally
+    parts.Free;
+  end;
+end;
+
+{ the properties of a style element and of the styles it is based on }
+procedure ApplyCellStyle(node: TDOMNode; var st: TCellStyle; depth: Integer);
+var
+  parent, p: TDOMNode;
+  nm, v, dn: string;
+  c: TDOMNode;
+begin
+  if (node = nil) or (depth > 12) then exit;
+  v := Attr(node, 'style:parent-style-name');
+  if v <> '' then ApplyCellStyle(FindStyle('table-cell', v), st, depth + 1);
+  dn := Attr(node, 'style:data-style-name');
+  if dn <> '' then
+  begin
+    p := FindStyle('number', dn);
+    if p <> nil then st.NumFmt := OdfNumberCode(p);
+  end;
+  parent := node;
+  c := parent.FirstChild;
+  while c <> nil do
+  begin
+    if c.NodeType = ELEMENT_NODE then
+    begin
+      nm := UTF8Encode(c.NodeName);
+      if nm = 'style:table-cell-properties' then
+      begin
+        v := Attr(c, 'fo:background-color');
+        if v = 'transparent' then st.BackColor := -1 else if v <> '' then st.BackColor := TextToColor(v);
+        v := Attr(c, 'style:vertical-align');
+        if v = 'top' then st.VAlign := vaTop else if v = 'middle' then st.VAlign := vaMiddle else if v = 'bottom' then st.VAlign := vaBottom;
+        v := Attr(c, 'fo:wrap-option');
+        if v <> '' then st.Wrap := v = 'wrap';
+        v := Attr(c, 'fo:border');
+        if v <> '' then
+        begin
+          st.Borders[0] := BorderFrom(v); st.Borders[1] := st.Borders[0];
+          st.Borders[2] := st.Borders[0]; st.Borders[3] := st.Borders[0];
+        end;
+        if HasAttr(c, 'fo:border-left') then st.Borders[0] := BorderFrom(Attr(c, 'fo:border-left'));
+        if HasAttr(c, 'fo:border-right') then st.Borders[1] := BorderFrom(Attr(c, 'fo:border-right'));
+        if HasAttr(c, 'fo:border-top') then st.Borders[2] := BorderFrom(Attr(c, 'fo:border-top'));
+        if HasAttr(c, 'fo:border-bottom') then st.Borders[3] := BorderFrom(Attr(c, 'fo:border-bottom'));
+      end
+      else if nm = 'style:paragraph-properties' then
+      begin
+        v := Attr(c, 'fo:text-align');
+        if (v = 'start') or (v = 'left') then st.HAlign := haLeft
+        else if v = 'center' then st.HAlign := haCenter
+        else if (v = 'end') or (v = 'right') then st.HAlign := haRight
+        else if v = 'justify' then st.HAlign := haJustify;
+        v := Attr(c, 'fo:margin-left');
+        if v <> '' then st.Indent := Round(LengthToPt(v) / 7.2);
+      end
+      else if nm = 'style:text-properties' then
+      begin
+        v := Attr(c, 'fo:font-family');
+        if v = '' then v := Attr(c, 'style:font-name');
+        if v <> '' then st.FontName := StringReplace(v, '''', '', [rfReplaceAll]);
+        v := Attr(c, 'fo:font-size');
+        if v <> '' then st.FontSize := LengthToPt(v);
+        v := Attr(c, 'fo:font-weight');
+        if v <> '' then st.Bold := (v = 'bold') or (StrToIntDef(v, 400) >= 600);
+        v := Attr(c, 'fo:font-style');
+        if v <> '' then st.Italic := (v = 'italic') or (v = 'oblique');
+        v := Attr(c, 'style:text-underline-style');
+        if v <> '' then st.Underline := v <> 'none';
+        v := Attr(c, 'style:text-line-through-style');
+        if v <> '' then st.Strike := v <> 'none';
+        v := Attr(c, 'fo:color');
+        if v <> '' then st.FontColor := TextToColor(v);
+      end;
+    end;
+    c := c.NextSibling;
+  end;
+end;
+
+{ the number of the cell style of that name in the workbook's style table (0: the default) }
+function StyleNumber(const name: string): Word;
+var
+  i: Integer;
+  st: TCellStyle;
+begin
+  Result := 0;
+  if name = '' then exit;
+  i := Ctx.Cache.IndexOf(name);
+  if i >= 0 then exit(Word(PtrInt(Ctx.Cache.Objects[i])));
+  st := DefaultCellStyle;
+  ApplyCellStyle(FindStyle('table-cell', name), st, 0);
+  Result := Ctx.Book.Styles.Intern(st);
+  Ctx.Cache.AddObject(name, TObject(PtrInt(Result)));
+end;
+
 { the raw text a cell is stored as ('' for an empty cell) }
 function CellRaw(cn: TDOMNode): string;
 var
@@ -456,11 +1076,12 @@ begin
   else if (f = '') and (CellText(cn) <> '') then Result := '''' + CellText(cn);
 end;
 
-procedure ReadCells(sh: TSheet; rowNode: TDOMNode; r: Integer);
+procedure ReadCells(sh: TSheet; rowNode: TDOMNode; r: Integer; first: Boolean);
 var
   cn: TDOMNode;
-  col, crep, j: Integer;
-  raw, nm: string;
+  col, crep, j, sc, sr: Integer;
+  raw, nm, sn: string;
+  idx: Word;
 begin
   col := 0;
   cn := rowNode.FirstChild;
@@ -479,8 +1100,36 @@ begin
         for j := 0 to crep - 1 do
           if (col + 1 + j <= MaxCol) and (r <= MaxRow) then sh.Put(r, col + 1 + j, raw);
       end;
+      sn := Attr(cn, 'table:style-name');
+      if sn <> '' then
+      begin
+        idx := StyleNumber(sn);
+        if idx <> 0 then
+          for j := 0 to Min(crep, 256) - 1 do
+            if (col + 1 + j <= MaxCol) and (r <= MaxRow) then sh.Layout.SetStyleIndex(r, col + 1 + j, idx);
+      end;
+      if first and (nm = 'table:table-cell') then
+      begin
+        sc := StrToIntDef(Attr(cn, 'table:number-columns-spanned'), 1);
+        sr := StrToIntDef(Attr(cn, 'table:number-rows-spanned'), 1);
+        if (sc > 1) or (sr > 1) then sh.Layout.AddMerge(r, col + 1, r + sr - 1, col + sc);
+      end;
       Inc(col, crep);
     end;
+    cn := cn.NextSibling;
+  end;
+end;
+
+function RowHasStyle(rowNode: TDOMNode): Boolean;
+var
+  cn: TDOMNode;
+begin
+  Result := False;
+  cn := rowNode.FirstChild;
+  while cn <> nil do
+  begin
+    if (cn.NodeType = ELEMENT_NODE) and (UTF8Encode(cn.NodeName) = 'table:table-cell') and
+       (HasAttr(cn, 'table:style-name') or HasAttr(cn, 'table:number-columns-spanned') or HasAttr(cn, 'table:number-rows-spanned')) then exit(True);
     cn := cn.NextSibling;
   end;
 end;
@@ -498,10 +1147,53 @@ begin
   end;
 end;
 
+procedure ReadColumns(sh: TSheet; parent: TDOMNode; var col: Integer);
+var
+  n, st, ch: TDOMNode;
+  nm, sn: string;
+  rep, i: Integer;
+  w: Double;
+begin
+  n := parent.FirstChild;
+  while n <> nil do
+  begin
+    nm := '';
+    if n.NodeType = ELEMENT_NODE then nm := UTF8Encode(n.NodeName);
+    if nm = 'table:table-column' then
+    begin
+      rep := StrToIntDef(Attr(n, 'table:number-columns-repeated'), 1);
+      sn := Attr(n, 'table:style-name');
+      if sn <> '' then
+      begin
+        st := FindStyle('table-column', sn);
+        if st <> nil then
+        begin
+          ch := st.FirstChild;
+          while ch <> nil do
+          begin
+            if (ch.NodeType = ELEMENT_NODE) and (UTF8Encode(ch.NodeName) = 'style:table-column-properties') then
+            begin
+              w := LengthToPt(Attr(ch, 'style:column-width'));
+              if (w > 0) and (rep <= 1024) then
+                for i := 0 to rep - 1 do
+                  if col + 1 + i <= MaxCol then sh.Layout.SetColWidth(col + 1 + i, w);
+            end;
+            ch := ch.NextSibling;
+          end;
+        end;
+      end;
+      Inc(col, rep);
+    end
+    else if (nm = 'table:table-column-group') or (nm = 'table:table-header-columns') or (nm = 'table:table-columns') then
+      ReadColumns(sh, n, col);
+    n := n.NextSibling;
+  end;
+end;
+
 procedure ReadRows(sh: TSheet; parent: TDOMNode; var row: Integer);
 var
-  n: TDOMNode;
-  nm: string;
+  n, st, ch: TDOMNode;
+  nm, sn: string;
   rrep, i: Integer;
 begin
   n := parent.FirstChild;
@@ -512,8 +1204,23 @@ begin
     if nm = 'table:table-row' then
     begin
       rrep := StrToIntDef(Attr(n, 'table:number-rows-repeated'), 1);
-      if RowHasContent(n) then
-        for i := 0 to Min(rrep, 1000) - 1 do ReadCells(sh, n, row + 1 + i);
+      if RowHasContent(n) or RowHasStyle(n) then
+        for i := 0 to Min(rrep, 1000) - 1 do ReadCells(sh, n, row + 1 + i, i = 0);
+      sn := Attr(n, 'table:style-name');
+      if sn <> '' then
+      begin
+        st := FindStyle('table-row', sn);
+        if st <> nil then
+        begin
+          ch := st.FirstChild;
+          while ch <> nil do
+          begin
+            if (ch.NodeType = ELEMENT_NODE) and (UTF8Encode(ch.NodeName) = 'style:table-row-properties') and (rrep <= 1000) then
+              for i := 0 to rrep - 1 do sh.Layout.SetRowHeight(row + 1 + i, LengthToPt(Attr(ch, 'style:row-height')));
+            ch := ch.NextSibling;
+          end;
+        end;
+      end;
       Inc(row, rrep);
     end
     else if (nm = 'table:table-header-rows') or (nm = 'table:table-row-group') or (nm = 'table:table-rows') then
@@ -530,9 +1237,10 @@ var
   ss, n: TDOMNode;
   tables: TList;
   names: TStringList;
-  i, row: Integer;
+  i, row, col: Integer;
   name: string;
   sh: TSheet;
+  sdoc: TXMLDocument;
 begin
   if FormulaDialect <> fdOpen then raise Exception.Create('OpenDocument needs the OpenFormula dialect');
   sink := TZipSink.Create;
@@ -540,13 +1248,23 @@ begin
   tables := TList.Create;
   names := TStringList.Create;
   doc := nil;
+  sdoc := nil;
+  Ctx := TReadCtx.Create;
+  Ctx.Book := book;
   try
     uz.FileName := fileName;
     uz.OnCreateStream := @sink.OnCreate;
     uz.OnDoneStream := @sink.OnDone;
     uz.UnZipAllFiles;
     if sink.Get('content.xml') = nil then raise Exception.Create('Not an OpenDocument file (no content.xml)');
-    ReadXMLFile(doc, sink.Get('content.xml'));
+    doc := ParseXml(sink.Get('content.xml'));
+    RegisterStyles(doc.DocumentElement.FindNode('office:automatic-styles'));
+    if sink.Get('styles.xml') <> nil then
+    begin
+      sdoc := ParseXml(sink.Get('styles.xml'));
+      RegisterStyles(sdoc.DocumentElement.FindNode('office:styles'));
+      RegisterStyles(sdoc.DocumentElement.FindNode('office:automatic-styles'));
+    end;
     ss := doc.DocumentElement.FindNode('office:body');
     if ss <> nil then ss := ss.FindNode('office:spreadsheet');
     if ss = nil then raise Exception.Create('Not an OpenDocument spreadsheet');
@@ -564,6 +1282,8 @@ begin
     { an empty workbook of the sheets of the file first (formulas may name any sheet), then the cells }
     while book.Count > 1 do book.Delete(book[book.Count - 1]);
     book[0].Clear;
+    book[0].Layout.Clear;
+    book.Styles.Clear;
     for i := 0 to tables.Count - 1 do
     begin
       name := names[i];
@@ -578,9 +1298,14 @@ begin
     for i := 0 to tables.Count - 1 do
     begin
       row := 0;
+      col := 0;
+      book[i].Layout.Clear;
+      ReadColumns(book[i], TDOMNode(tables[i]), col);
       ReadRows(book[i], TDOMNode(tables[i]), row);
     end;
   finally
+    FreeAndNil(Ctx);
+    sdoc.Free;
     doc.Free;
     names.Free;
     tables.Free;
