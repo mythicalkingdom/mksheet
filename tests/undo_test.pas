@@ -118,6 +118,17 @@ begin
   s2.Put(1, 1, 'x');
   u.Undo(back);
   Check((back = s2) and (s2.Find(1, 1) = nil), 'the sheet of the change is found');
+  { widths and heights }
+  u.Clear;
+  sh.Layout.SetColWidth(2, 80);
+  u.RememberSizes('Width', sh);
+  sh.Layout.SetColWidth(2, 120);
+  sh.Layout.SetColWidth(3, 60);
+  sh.Layout.SetRowHeight(4, 30);
+  Check(u.Undo(back), 'undo of sizes');
+  Check((sh.Layout.ColWidth(2) = 80) and not sh.Layout.ColWidthIsSet(3) and not sh.Layout.RowHeightIsSet(4), 'the sizes are back');
+  Check(u.Redo(back) and (sh.Layout.ColWidth(2) = 120) and (sh.Layout.ColWidth(3) = 60) and (sh.Layout.RowHeight(4) = 30), 'and again');
+
   { one action in two places is undone and redone together }
   u.Clear;
   sh.Put(1, 1, 'src');

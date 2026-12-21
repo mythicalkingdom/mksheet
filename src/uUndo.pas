@@ -36,7 +36,7 @@ type
 
   TSheetSnap = class
   private
-    FFull: Boolean;
+    FFull, FSizes: Boolean;
     FArea: TRange;
     FCells: array of TSnapCell;
     FColW: array of record C: Integer; W: Double; end;
@@ -49,9 +49,12 @@ type
     constructor Take(sh: TSheet; const g: TRange);
     { everything of the sheet: cells, styles, sizes, merged cells, names, frozen panes }
     constructor TakeAll(sh: TSheet);
+    { only the widths of columns and the heights of rows }
+    constructor TakeSizes(sh: TSheet);
     procedure Restore(sh: TSheet);
     function Size: Integer;                       { cells held, for the memory budget }
     property Full: Boolean read FFull;
+    property Sizes: Boolean read FSizes;
     property Area: TRange read FArea;
   end;
 
@@ -78,6 +81,8 @@ type
     destructor Destroy; override;
     procedure Remember(const what: string; sh: TSheet; const g: TRange);
     procedure RememberAll(const what: string; sh: TSheet);
+    { the column widths and row heights only (dragging a border): cheap, whatever the size of the sheet }
+    procedure RememberSizes(const what: string; sh: TSheet);
     { like Remember, for a second place that the same action changed (a cut to another sheet): Undo and Redo handle both }
     procedure RememberAlso(const what: string; sh: TSheet; const g: TRange);
     procedure Clear;
@@ -209,6 +214,24 @@ begin
   end;
 end;
 
+constructor TSheetSnap.TakeSizes(sh: TSheet);
+var
+  i: Integer;
+  cols, rows: TIntArray;
+  lay: TSheetLayout;
+begin
+  inherited Create;
+  FSizes := True;
+  FArea.R1 := 1; FArea.C1 := 1; FArea.R2 := 0; FArea.C2 := 0;
+  lay := sh.Layout;
+  cols := lay.ColsSet;
+  SetLength(FColW, Length(cols));
+  for i := 0 to High(cols) do begin FColW[i].C := cols[i]; FColW[i].W := lay.ColWidth(cols[i]); end;
+  rows := lay.RowsSet;
+  SetLength(FRowH, Length(rows));
+  for i := 0 to High(rows) do begin FRowH[i].R := rows[i]; FRowH[i].H := lay.RowHeight(rows[i]); end;
+end;
+
 function TSheetSnap.Size: Integer;
 begin
   Result := Length(FCells) + 1;
@@ -230,6 +253,14 @@ var
   rs, cs: array of Integer;
 begin
   lay := sh.Layout;
+  if FSizes then
+  begin
+    for r in lay.ColsSet do lay.SetColWidth(r, 0);
+    for r in lay.RowsSet do lay.SetRowHeight(r, 0);
+    for i := 0 to High(FColW) do lay.SetColWidth(FColW[i].C, FColW[i].W);
+    for i := 0 to High(FRowH) do lay.SetRowHeight(FRowH[i].R, FRowH[i].H);
+    Exit;
+  end;
   if FFull then
   begin
     { everything goes, then comes back as it was }
@@ -370,6 +401,19 @@ begin
   Trim;
 end;
 
+procedure TUndoStack.RememberSizes(const what: string; sh: TSheet);
+var
+  e: TUndoEntry;
+begin
+  FreeList(FRedo);
+  e := TUndoEntry.Create;
+  e.What := what;
+  e.SheetId := sh.SheetId;
+  e.Snap := TSheetSnap.TakeSizes(sh);
+  FUndo.Add(e);
+  Trim;
+end;
+
 procedure TUndoStack.RememberAlso(const what: string; sh: TSheet; const g: TRange);
 begin
   Remember(what, sh, g);
@@ -424,7 +468,8 @@ begin
   o := TUndoEntry.Create;
   o.What := e.What;
   o.SheetId := e.SheetId;
-  if e.Snap.Full then o.Snap := TSheetSnap.TakeAll(sh) else o.Snap := TSheetSnap.Take(sh, e.Snap.Area);
+  if e.Snap.Sizes then o.Snap := TSheetSnap.TakeSizes(sh)
+  else if e.Snap.Full then o.Snap := TSheetSnap.TakeAll(sh) else o.Snap := TSheetSnap.Take(sh, e.Snap.Area);
   e.Snap.Restore(sh);
   e.Free;
   to_.Add(o);
