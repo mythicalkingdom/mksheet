@@ -1582,6 +1582,7 @@ procedure TestRefEdit;
 var
   s: string;
   p: Integer;
+  bl: TRefBlocks;
 
   function Cycle(const text: string; at: Integer): string;
   begin
@@ -1591,6 +1592,12 @@ var
   end;
 
 begin
+  bl := FormulaBlocks('+A1*@SUM($B$2..C4)-"X9"+D10..B5');
+  CheckInt(Length(bl), 3, 'formula blocks: three');
+  Check((bl[0].R1 = 1) and (bl[0].C1 = 1) and (bl[0].R2 = 1) and (bl[0].C2 = 1), 'a cell');
+  Check((bl[1].R1 = 2) and (bl[1].C1 = 2) and (bl[1].R2 = 4) and (bl[1].C2 = 3), 'a range with dollars');
+  Check((bl[2].R1 = 5) and (bl[2].C1 = 2) and (bl[2].R2 = 10) and (bl[2].C2 = 4), 'a range given backwards');
+  CheckInt(Length(FormulaBlocks('1+2')), 0, 'no references');
   CheckStr(Cycle('+A1', 3), '+$A$1', 'F4: relative to absolute');
   CheckStr(Cycle('+$A$1', 5), '+A$1', 'F4: absolute to row absolute');
   CheckStr(Cycle('+A$1', 4), '+$A1', 'F4: row absolute to column absolute');

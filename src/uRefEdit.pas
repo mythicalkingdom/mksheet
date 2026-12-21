@@ -12,7 +12,19 @@ interface
   (pos moves to the end of the changed reference). }
 function CycleAbsolute(var s: string; var pos: Integer): Boolean;
 
+type
+  { the cells a formula under entry refers to: one cell (corners equal) or a range A1..B2; 1-based }
+  TRefBlock = record
+    R1, C1, R2, C2: Integer;
+  end;
+  TRefBlocks = array of TRefBlock;
+
+{ the references in the text, in order, for showing them on the sheet while the formula is typed (at most 100) }
+function FormulaBlocks(const s: string): TRefBlocks;
+
 implementation
+
+uses SysUtils;
 
 type
   TRef = record
@@ -100,6 +112,49 @@ begin
   Result := Result + r.Col;
   if rowAbs then Result := Result + '$';
   Result := Result + r.Row;
+end;
+
+function ColNumber(const letters: UnicodeString): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 1 to Length(letters) do Result := Result * 26 + Ord(letters[i]) - 64;
+end;
+
+function FormulaBlocks(const s: string): TRefBlocks;
+var
+  w: UnicodeString;
+  refs: array[0..199] of TRef;
+  n, i, k, sw: Integer;
+  b: TRefBlock;
+begin
+  SetLength(Result, 0);
+  w := UTF8Decode(s);
+  FindRefs(w, refs, n);
+  i := 0;
+  k := 0;
+  while (i < n) and (k < 100) do
+  begin
+    b.C1 := ColNumber(refs[i].Col);
+    b.R1 := StrToIntDef(refs[i].Row, 0);
+    b.C2 := b.C1;
+    b.R2 := b.R1;
+    if (i + 1 < n) and (refs[i].Stop + 1 <= refs[i + 1].Start) and
+       (Copy(w, refs[i].Stop, refs[i + 1].Start - refs[i].Stop) = '..') then
+    begin
+      b.C2 := ColNumber(refs[i + 1].Col);
+      b.R2 := StrToIntDef(refs[i + 1].Row, 0);
+      Inc(i);
+    end;
+    Inc(i);
+    if (b.R1 < 1) or (b.C1 < 1) then Continue;
+    if b.R2 < b.R1 then begin sw := b.R1; b.R1 := b.R2; b.R2 := sw; end;
+    if b.C2 < b.C1 then begin sw := b.C1; b.C1 := b.C2; b.C2 := sw; end;
+    SetLength(Result, k + 1);
+    Result[k] := b;
+    Inc(k);
+  end;
 end;
 
 function CycleAbsolute(var s: string; var pos: Integer): Boolean;
