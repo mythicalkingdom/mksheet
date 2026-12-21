@@ -1,7 +1,7 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 program filter_test;
 {$mode objfpc}{$H+}
-uses SysUtils, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uFilter;
+uses SysUtils, Classes, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uFilter;
 var
   Fails, Total: Integer;
 
@@ -24,6 +24,7 @@ var
   calc: TCalc;
   sh: TSheet;
   g: TRange;
+  vals: TStringList;
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -65,6 +66,25 @@ begin
   ShowAllRows(sh, g);
   Check(FilterRows(sh, g, False, 1, foEquals, 'Name') = 1, 'without titles the first row is tested too');
 
+  { AutoFilter }
+  ShowAllRows(sh, g);
+  sh.Layout.AutoR1 := 1; sh.Layout.AutoC1 := 1; sh.Layout.AutoR2 := 6; sh.Layout.AutoC2 := 2;
+  vals := TStringList.Create;
+  AutoValues(sh, 2, vals);
+  Check(vals.Count = 4, 'the values of a column, no empty one, each once: ' + vals.CommaText);
+  sh.Layout.SetAutoCrit(2, '12', True);
+  Check(ApplyAutoFilter(sh) = 1, 'one row shows 12');
+  Check(Shown(sh, 1, 6) = '1 3 ', 'the others are hidden: ' + Shown(sh, 1, 6));
+  sh.Layout.SetAutoCrit(1, 'apple', True);
+  Check(ApplyAutoFilter(sh) = 1, 'two columns together, case does not matter');
+  sh.Layout.SetAutoCrit(2, '', False);
+  sh.Layout.SetAutoCrit(1, '', False);
+  Check((ApplyAutoFilter(sh) = 5) and (Shown(sh, 1, 6) = '1 2 3 4 5 6 '), 'no criteria shows all');
+  sh.Layout.InsertLines(True, 2, 2);
+  Check((sh.Layout.AutoR1 = 1) and (sh.Layout.AutoR2 = 8), 'the range grows with inserted rows');
+  sh.Layout.DeleteLines(True, 1, 1);
+  Check(not sh.Layout.AutoOn, 'and goes when its header row is deleted');
+  vals.Free;
   calc.Free;
   book.Free;
   FormulaDialect := fdClassic;

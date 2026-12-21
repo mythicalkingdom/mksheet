@@ -410,6 +410,28 @@ begin
   end;
 end;
 
+{ AutoFilter ranges (the buttons; what is hidden is saved with the rows) }
+function DatabaseRangesXml(book: TWorkbook): string;
+var
+  i, n: Integer;
+  g: TRange;
+  sn: string;
+begin
+  Result := '';
+  n := 0;
+  for i := 0 to book.Count - 1 do
+    if book[i].Layout.AutoOn then
+    begin
+      g := NormRange(book[i].Layout.AutoR1, book[i].Layout.AutoC1, book[i].Layout.AutoR2, book[i].Layout.AutoC2);
+      sn := OdsPlainSheet(book.Names[i]);
+      Inc(n);
+      Result := Result + '<table:database-range table:name="__Anonymous_Sheet_DB__' + IntToStr(i) +
+        '" table:target-range-address="' + XmlEsc(sn) + '.' + ColName(g.C1) + IntToStr(g.R1) + ':' + XmlEsc(sn) + '.' + ColName(g.C2) + IntToStr(g.R2) +
+        '" table:display-filter-buttons="true" table:contains-header="true"/>';
+    end;
+  if n > 0 then Result := '<table:database-ranges>' + Result + '</table:database-ranges>'#10;
+end;
+
 function AutomaticStylesXml(book: TWorkbook; names: TStyleNames): string;
 var
   i, n: Integer;
@@ -744,6 +766,7 @@ begin
     PutString(mc, AutomaticStylesXml(book, names));
     PutString(mc, '<office:body><office:spreadsheet>'#10);
     for i := 0 to book.Count - 1 do WriteSheet(mc, book[i], book.Names[i], names);
+    PutString(mc, DatabaseRangesXml(book));
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
@@ -1571,6 +1594,35 @@ begin
   Result := True;
 end;
 
+{ the AutoFilter ranges of the workbook }
+procedure ReadDatabaseRanges(book: TWorkbook; ss: TDOMNode);
+var
+  list, d: TDOMNode;
+  addr, a, b, sa, sb: string;
+  p, r1, c1, r2, c2, i: Integer;
+begin
+  list := ss.FindNode('table:database-ranges');
+  if list = nil then exit;
+  d := list.FirstChild;
+  while d <> nil do
+  begin
+    if (d.NodeType = ELEMENT_NODE) and (Attr(d, 'table:display-filter-buttons') = 'true') then
+    begin
+      addr := Attr(d, 'table:target-range-address');
+      p := Pos(':', addr);
+      if p > 0 then
+      begin
+        a := Copy(addr, 1, p - 1); b := Copy(addr, p + 1, MaxInt);
+        if ParseOdsAddr(a, sa, r1, c1) and ParseOdsAddr(b, sb, r2, c2) then
+          for i := 0 to book.Count - 1 do
+            if SameText(book.Names[i], sa) then
+              with book[i].Layout do begin AutoR1 := Min(r1, r2); AutoC1 := Min(c1, c2); AutoR2 := Max(r1, r2); AutoC2 := Max(c1, c2); end;
+      end;
+    end;
+    d := d.NextSibling;
+  end;
+end;
+
 { the conditional formats of a sheet }
 procedure ReadConds(sh: TSheet; tableNode: TDOMNode);
 var
@@ -1751,6 +1803,7 @@ begin
     for i := 0 to tables.Count - 1 do
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));
     for i := 0 to tables.Count - 1 do ReadConds(book[i], TDOMNode(tables[i]));
+    ReadDatabaseRanges(book, ss);
     ReadNames(book, nil, ss.FindNode('table:named-expressions'));
     if sink.Get('settings.xml') <> nil then
     begin

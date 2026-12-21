@@ -5,7 +5,7 @@ unit uFilter;
 
 interface
 
-uses uSheet;
+uses Classes, uSheet;
 
 type
   TFilterOp = (foEquals, foNotEquals, foContains, foBeginsWith, foGreater, foLess, foGreaterEq, foLessEq, foEmpty, foNotEmpty, foEndsWith);
@@ -25,6 +25,15 @@ function FilterRows(sh: TSheet; const g: TRange; hasHeader: Boolean; col: Intege
 
 { shows every hidden row of g }
 procedure ShowAllRows(sh: TSheet; const g: TRange);
+
+{ AutoFilter: what a cell shows as a value to choose (numbers as they are, text as typed; '' for an empty cell) }
+function AutoText(sh: TSheet; r, c: Integer): string;
+
+{ the different values of the column below the header row of the AutoFilter range, sorted (numbers first, as numbers) }
+procedure AutoValues(sh: TSheet; col: Integer; list: TStrings);
+
+{ shows the rows of the AutoFilter range, then hides those that miss a chosen value; returns the number of rows shown }
+function ApplyAutoFilter(sh: TSheet): Integer;
 
 implementation
 
@@ -112,6 +121,72 @@ var
   r: Integer;
 begin
   for r := g.R1 to g.R2 do sh.Layout.SetRowHidden(r, False);
+end;
+
+function AutoText(sh: TSheet; r, c: Integer): string;
+var
+  cell: TCell;
+  num: Double;
+  fs: TFormatSettings;
+begin
+  Result := '';
+  cell := sh.Find(r, c);
+  if (cell = nil) or (cell.Raw = '') then exit;
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  if cell.Formula <> nil then
+  begin
+    case cell.Val.Kind of
+      vkNum: Result := FloatToStr(cell.Val.Num, fs);
+      vkStr: Result := cell.Val.Str;
+    else
+      Result := '#ERR';
+    end;
+  end
+  else if IsNumberLiteral(cell.Raw, num) then Result := FloatToStr(num, fs)
+  else if cell.Raw[1] in LabelPrefixes then Result := Copy(cell.Raw, 2, MaxInt)
+  else Result := cell.Raw;
+end;
+
+procedure AutoValues(sh: TSheet; col: Integer; list: TStrings);
+var
+  r: Integer;
+  s: string;
+  seen: TStringList;
+begin
+  list.Clear;
+  if not sh.Layout.AutoOn then exit;
+  seen := TStringList.Create;
+  try
+    seen.Sorted := True;
+    seen.CaseSensitive := False;
+    seen.Duplicates := dupIgnore;
+    for r := sh.Layout.AutoR1 + 1 to sh.Layout.AutoR2 do
+    begin
+      s := AutoText(sh, r, col);
+      if s <> '' then seen.Add(s);
+    end;
+    list.Assign(seen);
+  finally
+    seen.Free;
+  end;
+end;
+
+function ApplyAutoFilter(sh: TSheet): Integer;
+var
+  r, k: Integer;
+  ok: Boolean;
+begin
+  Result := 0;
+  if not sh.Layout.AutoOn then exit;
+  for r := sh.Layout.AutoR1 + 1 to sh.Layout.AutoR2 do
+  begin
+    ok := True;
+    for k := 0 to High(sh.Layout.AutoCols) do
+      if CompareText(AutoText(sh, r, sh.Layout.AutoCols[k]), sh.Layout.AutoVals[k]) <> 0 then ok := False;
+    sh.Layout.SetRowHidden(r, not ok);
+    if ok then Inc(Result);
+  end;
 end;
 
 end.

@@ -95,8 +95,16 @@ type
   public
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
+    { AutoFilter: the range whose first row holds the buttons (AutoR1 = 0 when there is none) and the
+      columns now filtered, each by the one value its cells must show }
+    AutoR1, AutoC1, AutoR2, AutoC2: Integer;
+    AutoCols: array of Integer;
+    AutoVals: array of string;
     DefaultColWidth: Double;        { points }
     DefaultRowHeight: Double;
+    function AutoOn: Boolean;
+    function AutoCrit(col: Integer): Integer;        { the index in AutoCols, or -1 }
+    procedure SetAutoCrit(col: Integer; const value: string; on: Boolean);
     constructor Create(table: TStyleTable);
     destructor Destroy; override;
     procedure Clear;
@@ -267,6 +275,9 @@ begin
   FRows.Clear;
   FHidRows.Clear;
   FHidCols.Clear;
+  AutoR1 := 0;
+  SetLength(AutoCols, 0);
+  SetLength(AutoVals, 0);
   SetLength(FMerges, 0);
   SetLength(FConds, 0);
   FreezeRows := 0;
@@ -620,6 +631,47 @@ begin
   end;
 end;
 
+function TSheetLayout.AutoOn: Boolean;
+begin
+  Result := AutoR1 > 0;
+end;
+
+function TSheetLayout.AutoCrit(col: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(AutoCols) do
+    if AutoCols[i] = col then exit(i);
+  Result := -1;
+end;
+
+procedure TSheetLayout.SetAutoCrit(col: Integer; const value: string; on: Boolean);
+var
+  i, n: Integer;
+begin
+  i := AutoCrit(col);
+  if on then
+  begin
+    if i < 0 then
+    begin
+      n := Length(AutoCols);
+      SetLength(AutoCols, n + 1);
+      SetLength(AutoVals, n + 1);
+      i := n;
+    end;
+    AutoCols[i] := col;
+    AutoVals[i] := value;
+  end
+  else if i >= 0 then
+  begin
+    n := High(AutoCols);
+    AutoCols[i] := AutoCols[n];
+    AutoVals[i] := AutoVals[n];
+    SetLength(AutoCols, n);
+    SetLength(AutoVals, n);
+  end;
+end;
+
 procedure TSheetLayout.InsertLines(isRow: Boolean; at, count: Integer);
 begin
   if count <= 0 then exit;
@@ -628,6 +680,19 @@ begin
   RemapMerges(isRow, at, count, False, 0);
   RemapConds(isRow, at, count, False, 0);
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
+  if AutoOn then
+    if isRow then
+    begin
+      if at <= AutoR1 then Inc(AutoR1, count);
+      if at <= AutoR2 then Inc(AutoR2, count);
+    end
+    else
+    begin
+      if at <= AutoC1 then Inc(AutoC1, count);
+      if at <= AutoC2 then Inc(AutoC2, count);
+      SetLength(AutoCols, 0);
+      SetLength(AutoVals, 0);
+    end;
   if isRow and (at <= FreezeRows) then Inc(FreezeRows, count);
   if (not isRow) and (at <= FreezeCols) then Inc(FreezeCols, count);
 end;
@@ -643,6 +708,30 @@ begin
   RemapMerges(isRow, first, n, True, last);
   RemapConds(isRow, first, n, True, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
+  if AutoOn then
+  begin
+    if isRow then
+    begin
+      if (first <= AutoR1) and (last >= AutoR1) then AutoR1 := 0
+      else
+      begin
+        if first < AutoR1 then Dec(AutoR1, Min(n, AutoR1 - first));
+        if first <= AutoR2 then Dec(AutoR2, Min(n, AutoR2 - first + 1));
+        if AutoR2 <= AutoR1 then AutoR1 := 0;
+      end;
+    end
+    else
+    begin
+      SetLength(AutoCols, 0);
+      SetLength(AutoVals, 0);
+      if (first <= AutoC1) and (last >= AutoC2) then AutoR1 := 0
+      else
+      begin
+        if first < AutoC1 then Dec(AutoC1, Min(n, AutoC1 - first));
+        if first <= AutoC2 then Dec(AutoC2, Min(n, AutoC2 - first + 1));
+      end;
+    end;
+  end;
   if isRow and (FreezeRows >= first) then FreezeRows := Max(first - 1, FreezeRows - n);
   if (not isRow) and (FreezeCols >= first) then FreezeCols := Max(first - 1, FreezeCols - n);
 end;

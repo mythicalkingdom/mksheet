@@ -192,6 +192,7 @@ begin
   q := NewCondRule(NormRange(5, 2, 8, 2), 2, 'foo', ''); q.Italic := True; q.FontColor := $0000FF; sh.Layout.AddCond(q);
   q := NewCondRule(NormRange(1, 3, 4, 3), 8, '', ''); q.BackColor := $FFFF00; sh.Layout.AddCond(q);
   q := NewCondRule(NormRange(1, 4, 4, 4), 0, 'abc', ''); q.Underline := True; sh.Layout.AddCond(q);
+  sh.Layout.AutoR1 := 3; sh.Layout.AutoC1 := 1; sh.Layout.AutoR2 := 20; sh.Layout.AutoC2 := 4;
   sh.Layout.SetRowHidden(40, True);
   sh.Layout.SetRowHidden(41, True);
   sh.Layout.SetColHidden(3, True);
@@ -219,6 +220,7 @@ begin
   Check(sh2.Layout.StyleIndex(22, 4) = sh2.Layout.StyleIndex(20, 2), 'a style on an empty cell');
   Check((Abs(sh2.Layout.ColWidth(2) - 100) < 0.01) and (Abs(sh2.Layout.ColWidth(5) - 30.5) < 0.01) and not sh2.Layout.ColWidthIsSet(4), 'column widths');
   Check((Abs(sh2.Layout.RowHeight(20) - 40) < 0.01) and (Abs(sh2.Layout.RowHeight(30) - 25) < 0.01), 'row heights');
+  Check(sh2.Layout.AutoOn and (sh2.Layout.AutoR1 = 3) and (sh2.Layout.AutoR2 = 20) and (sh2.Layout.AutoC2 = 4), 'the AutoFilter range comes back');
   Check(sh2.Layout.CondCount = 5, 'conditional formats come back: ' + IntToStr(sh2.Layout.CondCount));
   if sh2.Layout.CondCount = 5 then
   begin
