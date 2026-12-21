@@ -118,6 +118,20 @@ begin
   s2.Put(1, 1, 'x');
   u.Undo(back);
   Check((back = s2) and (s2.Find(1, 1) = nil), 'the sheet of the change is found');
+  { one action in two places is undone and redone together }
+  u.Clear;
+  sh.Put(1, 1, 'src');
+  s2.Put(1, 1, '');
+  u.Remember('Move', s2, NormRange(1, 1, 1, 1));
+  u.RememberAlso('Move', sh, NormRange(1, 1, 1, 1));
+  s2.Put(1, 1, 'src');
+  sh.Put(1, 1, '');
+  Check(u.Undo(back), 'a two-part undo');
+  Check((Raw(sh, 1, 1) = 'src') and (s2.Find(1, 1) = nil), 'both places are back');
+  Check(not u.CanUndo, 'and it was one step');
+  Check(u.Redo(back), 'redo');
+  Check((Raw(s2, 1, 1) = 'src') and (sh.Find(1, 1) = nil), 'both places again');
+  Check(u.Undo(back) and (Raw(sh, 1, 1) = 'src'), 'undo after redo works');
   u.Free;
   u := TUndoStack.Create(book, 3, 1000);
   for i := 1 to 10 do begin u.Remember('n' + IntToStr(i), sh, NormRange(1, 1, 1, 1)); end;

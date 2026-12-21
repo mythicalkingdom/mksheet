@@ -59,6 +59,7 @@ type
     What: string;
     SheetId: Integer;
     Snap: TSheetSnap;
+    More: Boolean;        { part of one action with the entry below it: undone together }
     destructor Destroy; override;
   end;
 
@@ -70,12 +71,15 @@ type
     procedure Trim;
     procedure FreeList(l: TList);
     function CellsHeld: Integer;
+    function SwapOne(from, to_: TList; out sh: TSheet): Boolean;
     function Swap(from, to_: TList; out sh: TSheet): Boolean;
   public
     constructor Create(ABook: TWorkbook; AMaxEntries: Integer = 200; AMaxCells: Integer = 2000000);
     destructor Destroy; override;
     procedure Remember(const what: string; sh: TSheet; const g: TRange);
     procedure RememberAll(const what: string; sh: TSheet);
+    { like Remember, for a second place that the same action changed (a cut to another sheet): Undo and Redo handle both }
+    procedure RememberAlso(const what: string; sh: TSheet; const g: TRange);
     procedure Clear;
     function CanUndo: Boolean;
     function CanRedo: Boolean;
@@ -366,6 +370,12 @@ begin
   Trim;
 end;
 
+procedure TUndoStack.RememberAlso(const what: string; sh: TSheet; const g: TRange);
+begin
+  Remember(what, sh, g);
+  if FUndo.Count > 1 then TUndoEntry(FUndo[FUndo.Count - 1]).More := True;
+end;
+
 procedure TUndoStack.RememberAll(const what: string; sh: TSheet);
 var
   e: TUndoEntry;
@@ -399,7 +409,7 @@ begin
   if FRedo.Count > 0 then Result := TUndoEntry(FRedo[FRedo.Count - 1]).What else Result := '';
 end;
 
-function TUndoStack.Swap(from, to_: TList; out sh: TSheet): Boolean;
+function TUndoStack.SwapOne(from, to_: TList; out sh: TSheet): Boolean;
 var
   e, o: TUndoEntry;
 begin
@@ -419,6 +429,25 @@ begin
   e.Free;
   to_.Add(o);
   Result := True;
+end;
+
+function TUndoStack.Swap(from, to_: TList; out sh: TSheet): Boolean;
+var
+  n, k, i: Integer;
+begin
+  Result := False;
+  sh := nil;
+  if from.Count = 0 then Exit;
+  n := 1;
+  k := from.Count - 1;
+  while (k > 0) and TUndoEntry(from[k]).More do begin Dec(k); Inc(n); end;
+  for i := 1 to n do
+  begin
+    if not SwapOne(from, to_, sh) then Exit;
+    Result := True;
+    { in the other list the oldest of the group has no More, the others have it }
+    TUndoEntry(to_[to_.Count - 1]).More := i > 1;
+  end;
 end;
 
 function TUndoStack.Undo(out sh: TSheet): Boolean;
