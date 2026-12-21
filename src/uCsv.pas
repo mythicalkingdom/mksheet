@@ -45,6 +45,11 @@ procedure ParseCsv(const text: string; delim, quote: Char; rows: TList);
 
 { what typing text into a cell means: the raw text to Put, and a number format for the cell
   (percent, date, time) or '' }
+{ what is typed into a cell (not imported text): + or - at the start of something that is not a plain number makes a formula
+  (+A1+B1 is =+A1+B1, -A1*2 is =-A1*2), +5 is 5; when it would not be a formula, or the sign is followed by a space
+  (+44 20 7946, - item), it stays as typed }
+function TypedEntry(const text: string): string;
+
 function EntryToRaw(const text: string; detect, formulas: Boolean; out numFmt: string): string;
 
 { put the text into the sheet from cell (r0, c0); returns the number of cells written }
@@ -249,6 +254,26 @@ begin
   v := v + (hh * 3600 + mi * 60 + ss) / 86400;
   hasTime := True;
   Result := True;
+end;
+
+function TypedEntry(const text: string): string;
+var
+  d: Double;
+  f: TFormula;
+  pos: Integer;
+begin
+  Result := text;
+  if (FormulaDialect <> fdOpen) or (Length(text) < 2) or not (text[1] in ['+', '-']) or (text[2] = ' ') then Exit;
+  if IsNumberLiteral(text, d) then
+  begin
+    if text[1] = '+' then Result := Copy(text, 2, MaxInt);
+    Exit;
+  end;
+  if CompileFormula('=' + text, f, pos) then
+  begin
+    f.Free;
+    Result := '=' + text;
+  end;
 end;
 
 function EntryToRaw(const text: string; detect, formulas: Boolean; out numFmt: string): string;

@@ -37,7 +37,7 @@ type
 { the references of a formula, not those inside text in quotes }
 function FindReferences(const text: string): TRefSpans;
 
-{ may a cell address be put at the caret? (the text is a formula, and the caret is after = ( , ; or an operator, or at a reference) }
+{ may a cell address be put at the caret? (the text is a formula: it starts with =, + or -, and the caret is after = ( , ; or an operator, or at a reference) }
 function CanPoint(const text: string; caret: Integer): Boolean;
 
 { the part of the text that a new address replaces: the reference at the caret, or nothing at the caret }
@@ -226,7 +226,7 @@ var
   s, e, i: Integer;
 begin
   Result := False;
-  if (text = '') or (text[1] <> '=') or (caret < 2) then Exit;
+  if (text = '') or not (text[1] in ['=', '+', '-']) or (caret < 2) then Exit;       { + and - start a formula too }
   if InString(text, caret) then Exit;
   PointSpan(text, caret, s, e);
   if e > s then Exit(True);

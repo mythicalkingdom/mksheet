@@ -18,6 +18,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uHelper | the helper interface: a session that answers JSON requests (open, save, get, set, range, set_range, csv ...); `make helper` builds `mksheet-helper`, which speaks it over standard input and output |
 | uUndo | undo and redo of what cells hold and how they look: a block before a change, or the whole sheet when rows or columns come in or go out |
 | uPointing | entering a formula by pointing, the text side: where an address may go, the reference at the caret, the text of a block, F4 (A1 / $A$1 / A$1 / $A1), the references of a formula |
+| uAutoSum | the SUM formulas that AutoSum puts for a selection |
 | uFind | find and replace: options, next match, all matches, replacing in the stored text |
 | uOds | OpenDocument spreadsheets (.ods): cells, formulas and values of all sheets; read and written, checked against LibreOffice |
 | uWorkbook | several sheets: names, stable sheet numbers, rename / delete / move; formulas refer to `Sheet2.A1`, `'My sheet'.A1..B9` |
