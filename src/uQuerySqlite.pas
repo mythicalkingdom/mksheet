@@ -24,7 +24,9 @@ interface
 uses uQuery;
 
 { sql holds :name parameters already turned into ?1, ?2 (PrepareSql) and values follow their numbers }
-function RunSqlite(const fileName, sql: string; const values: TQueryValues; limit: Integer; cancel: TCancelCheck): TQueryResult;
+{ ownSql: the program's own statement (the list of tables), which may use what a user's query may not }
+function RunSqlite(const fileName, sql: string; const values: TQueryValues; limit: Integer; cancel: TCancelCheck;
+  ownSql: Boolean = False): TQueryResult;
 
 implementation
 
@@ -120,7 +122,8 @@ begin
   end;
 end;
 
-function RunSqlite(const fileName, sql: string; const values: TQueryValues; limit: Integer; cancel: TCancelCheck): TQueryResult;
+function RunSqlite(const fileName, sql: string; const values: TQueryValues; limit: Integer; cancel: TCancelCheck;
+  ownSql: Boolean): TQueryResult;
 var
   db: psqlite3;
   st: psqlite3_stmt;
@@ -155,7 +158,7 @@ begin
       exit;
     end;
     sqlite3_busy_timeout(db, 5000);
-    sqlite3_set_authorizer(db, @Allow, nil);
+    if not ownSql then sqlite3_set_authorizer(db, @Allow, nil);
     sqlite3_progress_handler(db, 1000, @Progress, @box);
     tail := nil;
     if sqlite3_prepare_v2(db, PAnsiChar(AnsiString(sql)), -1, @st, @tail) <> SQLITE_OK then
