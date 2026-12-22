@@ -1,0 +1,411 @@
+{ mksheet - the spreadsheet layer of the MK programs (no GUI, no terminal).
+  Copyright (C) 2026 The mksheet authors
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>. }
+
+{ A query put together from choices - tables joined by their keys, columns, totals, filters, order - and the
+  SQL for it.  One way only: SQL is never read back into choices. }
+unit uQueryBuild;
+{$mode objfpc}{$H+}
+
+interface
+
+uses uQuery, uCatalog, uStyles;
+
+type
+  TBuildTotal = (btNone, btSum, btCount, btAverage, btMin, btMax);
+  TBuildSort = (bsNone, bsUp, bsDown);
+  TBuildOp = (boEqual, boNotEqual, boLess, boAtMost, boMore, boAtLeast, boContains, boStarts, boEmpty, boNotEmpty);
+
+  TBuildTable = record
+    Table: Integer;                { index into TDbTables }
+    Parent: Integer;               { the table of this query it is joined to; -1 the first }
+    ParentColumns, Columns: array of string;   { equal in the two }
+    Keep: Boolean;                 { rows of the parent stay when nothing matches }
+  end;
+
+  TBuildColumn = record
+    T: Integer;                    { index into Tables of the query }
+    Name: string;
+    Total: TBuildTotal;
+    Sort: TBuildSort;
+  end;
+
+  TBuildFilter = record
+    T: Integer;
+    Name: string;
+    Op: TBuildOp;
+    FromCell: Boolean;
+    Value: string;                 { the value, or the cell that holds it }
+    SkipEmpty: Boolean;            { an empty cell switches the filter off }
+  end;
+
+  TQueryBuild = record
+    Tables: array of TBuildTable;
+    Columns: array of TBuildColumn;
+    Filters: array of TBuildFilter;
+    CountRows: Boolean;
+  end;
+
+  TQueryParams = array of TQueryParam;
+
+const
+  TotalNames: array[TBuildTotal] of string = ('Show', 'Sum', 'Count', 'Average', 'Smallest', 'Largest');
+  OpNames: array[TBuildOp] of string = ('is', 'is not', 'less than', 'at most', 'more than', 'at least', 'contains',
+    'starts with', 'is empty', 'is not empty');
+
+{ '' and the SQL with its parameters, or what is still missing }
+function BuildSql(dialect: TSqlDialect; const tables: TDbTables; const b: TQueryBuild; out sql: string;
+  out params: TQueryParams): string;
+
+{ takes table i out of the query, with the tables joined through it and everything chosen from them }
+procedure RemoveBuildTable(var b: TQueryBuild; i: Integer);
+
+implementation
+
+uses SysUtils;
+
+procedure RemoveBuildTable(var b: TQueryBuild; i: Integer);
+var
+  map: array of Integer;
+  k, n: Integer;
+  nb: TQueryBuild;
+begin
+  SetLength(map, Length(b.Tables));
+  nb := Default(TQueryBuild);
+  nb.CountRows := b.CountRows;
+  n := 0;
+  { a parent always comes before the tables joined to it }
+  for k := 0 to High(b.Tables) do
+    if (k = i) or ((b.Tables[k].Parent >= 0) and (map[b.Tables[k].Parent] < 0)) then map[k] := -1
+    else
+    begin
+      map[k] := n;
+      SetLength(nb.Tables, n + 1);
+      nb.Tables[n] := b.Tables[k];
+      if nb.Tables[n].Parent >= 0 then nb.Tables[n].Parent := map[nb.Tables[n].Parent];
+      Inc(n);
+    end;
+  for k := 0 to High(b.Columns) do
+    if map[b.Columns[k].T] >= 0 then
+    begin
+      SetLength(nb.Columns, Length(nb.Columns) + 1);
+      nb.Columns[High(nb.Columns)] := b.Columns[k];
+      nb.Columns[High(nb.Columns)].T := map[b.Columns[k].T];
+    end;
+  for k := 0 to High(b.Filters) do
+    if map[b.Filters[k].T] >= 0 then
+    begin
+      SetLength(nb.Filters, Length(nb.Filters) + 1);
+      nb.Filters[High(nb.Filters)] := b.Filters[k];
+      nb.Filters[High(nb.Filters)].T := map[b.Filters[k].T];
+    end;
+  b := nb;
+end;
+
+function Quoted(dialect: TSqlDialect; const s: string): string;
+var
+  t: string;
+begin
+  t := s;
+  if dialect = sdMysql then t := StringReplace(t, '\', '\\', [rfReplaceAll]);
+  Result := '''' + StringReplace(t, '''', '''''', [rfReplaceAll]) + '''';
+end;
+
+function TypeHas(const typeName: string; const words: array of string): Boolean;
+var
+  w: string;
+begin
+  for w in words do
+    if Pos(w, LowerCase(typeName)) = 1 then exit(True);
+  Result := False;
+end;
+
+{ a fixed value as SQL, for a column of this type }
+function Literal(dialect: TSqlDialect; const typeName, value: string): string;
+var
+  d: Double;
+  code: Integer;
+  v: string;
+begin
+  v := Trim(value);
+  Val(v, d, code);
+  if (code = 0) and (v <> '') and (v[1] in ['0'..'9', '-', '.']) and
+     TypeHas(typeName, ['int', 'smallint', 'bigint', 'numeric', 'decimal', 'real', 'double', 'float', 'tinyint', 'mediumint']) then
+    exit(v);
+  if TypeHas(typeName, ['bool', 'tinyint(1)']) and (SameText(v, 'true') or SameText(v, 'false')) then exit(LowerCase(v));
+  Result := Quoted(dialect, value);
+end;
+
+{ a parameter's name from a column's: small letters, not taken yet }
+function ParamName(const column: string; const taken: TQueryParams): string;
+var
+  i, k: Integer;
+  base: string;
+
+  function Used(const s: string): Boolean;
+  var
+    j: Integer;
+  begin
+    for j := 0 to High(taken) do
+      if taken[j].Name = s then exit(True);
+    Result := False;
+  end;
+
+begin
+  base := '';
+  for i := 1 to Length(column) do
+    if column[i] in ['a'..'z', 'A'..'Z', '0'..'9', '_'] then base := base + LowerCase(column[i])
+    else if (base <> '') and (base[Length(base)] <> '_') then base := base + '_';
+  if (base = '') or (base[1] in ['0'..'9']) then base := 'p_' + base;
+  Result := base;
+  k := 1;
+  while Used(Result) do
+  begin
+    Inc(k);
+    Result := base + '_' + IntToStr(k);
+  end;
+end;
+
+function BuildSql(dialect: TSqlDialect; const tables: TDbTables; const b: TQueryBuild; out sql: string;
+  out params: TQueryParams): string;
+var
+  alias, output: array of string;
+  keep: array of Boolean;
+
+  { short names for the tables: the first letters of their words, numbered when that is taken }
+  procedure MakeAliases;
+  var
+    i, j, k: Integer;
+    name, base, a: string;
+    start, clash: Boolean;
+  begin
+    SetLength(alias, Length(b.Tables));
+    for i := 0 to High(b.Tables) do
+    begin
+      name := tables[b.Tables[i].Table].Name;
+      base := '';
+      start := True;
+      for j := 1 to Length(name) do
+        if name[j] in ['a'..'z', 'A'..'Z'] then
+        begin
+          if start then base := base + LowerCase(name[j]);
+          start := False;
+        end
+        else start := True;
+      if base = '' then base := 't';
+      a := base;
+      k := 1;
+      repeat
+        clash := SqlName(dialect, a) <> a;           { a word of SQL, such as "as" or "on" }
+        for j := 0 to i - 1 do
+          if alias[j] = a then clash := True;
+        if clash then
+        begin
+          Inc(k);
+          a := base + IntToStr(k);
+        end;
+      until not clash;
+      alias[i] := a;
+    end;
+  end;
+
+  function Col(t: Integer; const name: string): string;
+  begin
+    Result := SqlName(dialect, name);
+    if Length(b.Tables) > 1 then Result := alias[t] + '.' + Result;
+  end;
+
+  function TypeOf(t: Integer; const name: string): string;
+  var
+    j: Integer;
+  begin
+    Result := '';
+    with tables[b.Tables[t].Table] do
+      for j := 0 to High(Columns) do
+        if Columns[j].Name = name then exit(Columns[j].TypeName);
+  end;
+
+  { the headings of the result: the column's name, with its table's when two are alike }
+  procedure MakeOutputNames;
+  const
+    Prefix: array[TBuildTotal] of string = ('', 'sum_', 'count_', 'average_', 'smallest_', 'largest_');
+  var
+    i, j, k: Integer;
+    base: string;
+    twice, clash: Boolean;
+  begin
+    SetLength(output, Length(b.Columns));
+    for i := 0 to High(b.Columns) do
+    begin
+      twice := False;
+      for j := 0 to High(b.Columns) do
+        if (j <> i) and SameText(b.Columns[j].Name, b.Columns[i].Name) and (b.Columns[j].Total = b.Columns[i].Total) then twice := True;
+      base := b.Columns[i].Name;
+      if twice then base := tables[b.Tables[b.Columns[i].T].Table].Name + '_' + base;
+      base := Prefix[b.Columns[i].Total] + base;
+      output[i] := base;
+      k := 1;
+      repeat
+        clash := b.CountRows and SameText(output[i], 'row_count');
+        for j := 0 to i - 1 do
+          if SameText(output[j], output[i]) then clash := True;
+        if clash then
+        begin
+          Inc(k);
+          output[i] := base + '_' + IntToStr(k);
+        end;
+      until not clash;
+    end;
+  end;
+
+  function Aggregate(const c: TBuildColumn): string;
+  const
+    Fn: array[TBuildTotal] of string = ('', 'sum', 'count', 'avg', 'min', 'max');
+  begin
+    Result := Col(c.T, c.Name);
+    if c.Total <> btNone then Result := Fn[c.Total] + '(' + Result + ')';
+  end;
+
+  function Condition(const f: TBuildFilter): string;
+  const
+    Sign: array[boEqual..boAtLeast] of string = ('=', '<>', '<', '<=', '>', '>=');
+  var
+    column, value, asText: string;
+    k: Integer;
+  begin
+    column := Col(f.T, f.Name);
+    if f.Op = boEmpty then exit(column + ' is null');
+    if f.Op = boNotEmpty then exit(column + ' is not null');
+    if f.FromCell then
+    begin
+      k := Length(params);
+      SetLength(params, k + 1);
+      params[k] := Default(TQueryParam);
+      params[k].Source := Trim(f.Value);
+      params[k].EmptyNull := f.SkipEmpty;
+      params[k].Name := '';
+      params[k].Name := ParamName(f.Name, params);
+      value := ':' + params[k].Name;
+    end
+    else
+      value := Literal(dialect, TypeOf(f.T, f.Name), f.Value);
+    if f.Op in [boContains, boStarts] then
+    begin
+      { looked for as it is: no character has a special meaning }
+      if not f.FromCell then value := Quoted(dialect, f.Value);
+      case dialect of
+        sdPostgres:
+          begin
+            if f.FromCell then value := 'cast(' + value + ' as text)';
+            asText := value;
+            Result := 'strpos(lower(cast(' + column + ' as text)), lower(' + value + '))';
+          end;
+        sdSqlite:
+          begin
+            asText := value;
+            Result := 'instr(lower(' + column + '), lower(' + value + '))';
+          end;
+      else
+        asText := value;
+        Result := 'instr(lower(' + column + '), lower(' + value + '))';
+      end;
+      if f.Op = boStarts then Result := Result + ' = 1' else Result := Result + ' > 0';
+    end
+    else
+    begin
+      asText := value;
+      Result := column + ' ' + Sign[f.Op] + ' ' + value;
+    end;
+    { the comparison first: PostgreSQL learns the parameter's type from where it is first used }
+    if f.FromCell and f.SkipEmpty then Result := '(' + Result + ' or ' + asText + ' is null)';
+  end;
+
+var
+  i, j: Integer;
+  list, from, where, group, order, one, join: string;
+  totals: Boolean;
+
+  procedure Add(var s: string; const item, between: string);
+  begin
+    if s <> '' then s := s + between;
+    s := s + item;
+  end;
+
+begin
+  Result := '';
+  sql := '';
+  params := nil;
+  if Length(b.Tables) = 0 then exit('Choose a table.');
+  if (Length(b.Columns) = 0) and not b.CountRows then exit('Tick the columns to show.');
+  for i := 0 to High(b.Filters) do
+    if not (b.Filters[i].Op in [boEmpty, boNotEmpty]) and (Trim(b.Filters[i].Value) = '') then
+      if b.Filters[i].FromCell then exit('A filter on ' + b.Filters[i].Name + ' needs a cell.')
+      else if b.Filters[i].Op in [boContains, boStarts] then exit('A filter on ' + b.Filters[i].Name + ' needs a value.');
+  MakeAliases;
+  MakeOutputNames;
+  totals := b.CountRows;
+  for i := 0 to High(b.Columns) do
+    if b.Columns[i].Total <> btNone then totals := True;
+  list := '';
+  group := '';
+  order := '';
+  for i := 0 to High(b.Columns) do
+  begin
+    one := Aggregate(b.Columns[i]);
+    if (b.Columns[i].Total <> btNone) or not SameText(output[i], b.Columns[i].Name) then
+      one := one + ' as ' + SqlName(dialect, output[i]);
+    Add(list, one, ', ');
+    if totals and (b.Columns[i].Total = btNone) then Add(group, Col(b.Columns[i].T, b.Columns[i].Name), ', ');
+    if b.Columns[i].Sort <> bsNone then
+    begin
+      one := Aggregate(b.Columns[i]);
+      if b.Columns[i].Sort = bsDown then one := one + ' desc';
+      Add(order, one, ', ');
+    end;
+  end;
+  if b.CountRows then Add(list, 'count(*) as row_count', ', ');
+
+  { a table joined to one that keeps unmatched rows has to keep them too }
+  SetLength(keep, Length(b.Tables));
+  from := '';
+  for i := 0 to High(b.Tables) do
+  begin
+    one := TableRef(dialect, tables[b.Tables[i].Table]);
+    if Length(b.Tables) > 1 then one := one + ' ' + alias[i];
+    keep[i] := b.Tables[i].Keep;
+    if i = 0 then from := 'from ' + one
+    else
+    begin
+      j := b.Tables[i].Parent;
+      if keep[j] then keep[i] := True;
+      join := '';
+      for j := 0 to High(b.Tables[i].Columns) do
+        Add(join, Col(i, b.Tables[i].Columns[j]) + ' = ' + Col(b.Tables[i].Parent, b.Tables[i].ParentColumns[j]), ' and ');
+      if join = '' then exit('A joined table has no columns to join on.');
+      if keep[i] then from := from + #10 + 'left join ' + one + ' on ' + join
+      else from := from + #10 + 'join ' + one + ' on ' + join;
+    end;
+  end;
+
+  where := '';
+  for i := 0 to High(b.Filters) do
+    Add(where, Condition(b.Filters[i]), #10 + '  and ');
+  sql := 'select ' + list + #10 + from;
+  if where <> '' then sql := sql + #10 + 'where ' + where;
+  if group <> '' then sql := sql + #10 + 'group by ' + group;
+  if order <> '' then sql := sql + #10 + 'order by ' + order;
+end;
+
+end.

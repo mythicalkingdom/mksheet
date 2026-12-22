@@ -1,0 +1,291 @@
+program querybuild_test;
+{$mode objfpc}{$H+}
+{ The builder's SQL is run, not only compared: on SQLite always (sqlite3 makes the file), on PostgreSQL and
+  MariaDB when MKSHEET_PGTEST / MKSHEET_MYTEST are set (with mkcalc's sample data). }
+uses Classes, SysUtils, Process, uCellHelper, uStyles, uQuery, uCatalog, uQueryBuild, uQuerySqlite, uQueryPg, uQueryMy;
+
+var
+  passed, total: Integer;
+  dialect: TSqlDialect;
+  dbf, prefix, what: string;
+  pg: TPgServer;
+  my: TMyServer;
+  tables: TDbTables;
+  keys: TDbKeys;
+
+procedure Check(ok: Boolean; const msg: string);
+begin
+  Inc(total);
+  if ok then Inc(passed) else WriteLn('FAIL ', what, msg);
+end;
+
+function Run(const sql: string; const values: TQueryValues; own: Boolean = False): TQueryResult;
+var
+  need: Boolean;
+begin
+  case dialect of
+    sdSqlite: Result := RunSqlite(dbf, sql, values, CatalogLimit, nil, own);
+    sdPostgres: Result := RunPostgres(pg, sql, values, CatalogLimit, nil, need);
+    sdMysql: Result := RunMysql(my, sql, values, CatalogLimit, nil, need);
+  end;
+end;
+
+{ builds, and runs with these values for the parameters; '<null>' for an empty cell }
+function Go(const b: TQueryBuild; const args: array of string; out sql: string): TQueryResult;
+var
+  params: TQueryParams;
+  native, err: string;
+  names: TStringList;
+  values: TQueryValues;
+  i, j: Integer;
+begin
+  Result := Default(TQueryResult);
+  Result.Error := BuildSql(dialect, tables, b, sql, params);
+  if Result.Error <> '' then exit;
+  names := TStringList.Create;
+  try
+    if not PrepareSql(sql, dialect, native, names, err) then begin Result.Error := err; exit; end;
+    SetLength(values, names.Count);
+    for i := 0 to names.Count - 1 do
+      for j := 0 to High(params) do
+        if params[j].Name = names[i] then
+        begin
+          values[i] := Default(THelperValue);
+          if args[j] <> '<null>' then begin values[i].Kind := hvText; values[i].Text := args[j]; end;
+        end;
+  finally
+    names.Free;
+  end;
+  Result := Run(native, values);
+  if not Result.Ok then Result.Error := Result.Error + LineEnding + sql;
+end;
+
+function T(const name: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(tables) do
+    if tables[i].Name = prefix + name then exit(i);
+  Result := -1;
+end;
+
+{ joins the table the key from 'from' to 'to' leads to, at the query's table parent }
+procedure Join(var b: TQueryBuild; parent: Integer; const target: string);
+var
+  i, n, j: Integer;
+begin
+  for i := 0 to High(keys) do
+  begin
+    n := Length(b.Tables);
+    if (keys[i].Table = b.Tables[parent].Table) and (keys[i].Target = T(target)) then
+    begin
+      SetLength(b.Tables, n + 1);
+      b.Tables[n].Table := keys[i].Target;
+      b.Tables[n].Parent := parent;
+      for j := 0 to High(keys[i].Columns) do
+      begin
+        Insert(keys[i].Columns[j], b.Tables[n].ParentColumns, j);
+        Insert(keys[i].TargetColumns[j], b.Tables[n].Columns, j);
+      end;
+      exit;
+    end;
+    if (keys[i].Target = b.Tables[parent].Table) and (keys[i].Table = T(target)) then
+    begin
+      SetLength(b.Tables, n + 1);
+      b.Tables[n].Table := keys[i].Table;
+      b.Tables[n].Parent := parent;
+      for j := 0 to High(keys[i].Columns) do
+      begin
+        Insert(keys[i].TargetColumns[j], b.Tables[n].ParentColumns, j);
+        Insert(keys[i].Columns[j], b.Tables[n].Columns, j);
+      end;
+      exit;
+    end;
+  end;
+  Check(False, 'no key to ' + target);
+end;
+
+procedure Column(var b: TQueryBuild; t_: Integer; const name: string; total_: TBuildTotal = btNone; sort: TBuildSort = bsNone);
+var
+  n: Integer;
+begin
+  n := Length(b.Columns);
+  SetLength(b.Columns, n + 1);
+  b.Columns[n].T := t_;
+  b.Columns[n].Name := name;
+  b.Columns[n].Total := total_;
+  b.Columns[n].Sort := sort;
+end;
+
+procedure Filter(var b: TQueryBuild; t_: Integer; const name: string; op: TBuildOp; const value: string;
+  cell: Boolean = False; skip: Boolean = False);
+var
+  n: Integer;
+begin
+  n := Length(b.Filters);
+  SetLength(b.Filters, n + 1);
+  b.Filters[n].T := t_;
+  b.Filters[n].Name := name;
+  b.Filters[n].Op := op;
+  b.Filters[n].Value := value;
+  b.Filters[n].FromCell := cell;
+  b.Filters[n].SkipEmpty := skip;
+end;
+
+function Str(const v: THelperValue): string;
+begin
+  if v.Kind in [hvNumber, hvBool] then Result := FloatToStr(v.Num) else Result := v.Text;
+end;
+
+{ the same questions of the sample data, whichever database holds it }
+procedure Questions;
+var
+  b, c: TQueryBuild;
+  res: TQueryResult;
+  sql: string;
+begin
+  res := Run(CatalogSql(dialect), nil, True);
+  tables := CatalogTables(res);
+  Check(res.Ok, 'tables: ' + res.Error);
+  res := Run(KeysSql(dialect), nil, True);
+  keys := CatalogKeys(res, tables);
+  Check(res.Ok and (Length(keys) = 3), 'three foreign keys: ' + res.Error + IntToStr(Length(keys)));
+  if (T('orders') < 0) or (Length(keys) <> 3) then exit;
+
+  b := Default(TQueryBuild);
+  SetLength(b.Tables, 1);
+  b.Tables[0].Table := T('orders');
+  b.Tables[0].Parent := -1;
+  Column(b, 0, 'id', btNone, bsDown);
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 400) and (Str(res.Rows[0][0]) = '400') and (Pos('.id', sql) = 0), 'one table: ' + res.Error);
+
+  Join(b, 0, 'customers');
+  Join(b, 0, 'order_items');
+  Join(b, 2, 'products');
+  b.Columns := nil;
+  Column(b, 1, 'name', btNone, bsUp);
+  Column(b, 3, 'name');
+  Column(b, 2, 'quantity', btSum);
+  Filter(b, 1, 'region', boEqual, 'north');
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) > 0) and (res.Columns[0] = prefix + 'customers_name') and
+    (res.Columns[1] = prefix + 'products_name') and (res.Columns[2] = 'sum_quantity'), 'joins and totals: ' + res.Error);
+
+  b.Columns := nil;
+  b.Filters := nil;
+  b.CountRows := True;
+  Column(b, 1, 'region', btNone, bsUp);
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 4) and (res.Columns[1] = 'row_count'), 'rows counted by group: ' + res.Error);
+
+  c := b;
+  SetLength(c.Tables, Length(b.Tables));
+  RemoveBuildTable(c, 2);
+  Check((Length(c.Tables) = 2) and (Length(c.Columns) = 1), 'removing a table takes what hangs on it');
+
+  b := Default(TQueryBuild);
+  SetLength(b.Tables, 1);
+  b.Tables[0].Table := T('customers');
+  b.Tables[0].Parent := -1;
+  Column(b, 0, 'id');
+  Filter(b, 0, 'region', boEqual, 'B1', True);
+  res := Go(b, ['north'], sql);
+  Check(res.Ok and (Length(res.Rows) = 10), 'a filter from a cell: ' + res.Error);
+  b.Filters[0].SkipEmpty := True;
+  res := Go(b, ['north'], sql);
+  Check(res.Ok and (Length(res.Rows) = 10), 'optional, filled: ' + res.Error);
+  res := Go(b, ['<null>'], sql);
+  Check(res.Ok and (Length(res.Rows) = 40), 'optional, empty: ' + res.Error);
+  b.Filters := nil;
+  Filter(b, 0, 'id', boAtMost, 'B1', True, True);
+  res := Go(b, ['5'], sql);
+  Check(res.Ok and (Length(res.Rows) = 5), 'optional number: ' + res.Error);
+  res := Go(b, ['<null>'], sql);
+  Check(res.Ok and (Length(res.Rows) = 40), 'optional number, empty: ' + res.Error);
+  b.Filters := nil;
+  Filter(b, 0, 'since', boAtLeast, '2024-01-01');
+  Filter(b, 0, 'id', boMore, '3');
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) > 0) and (Length(res.Rows) < 40), 'fixed date and number: ' + res.Error);
+  b.Filters := nil;
+  Filter(b, 0, 'name', boContains, 'BIRCH');
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 4), 'contains, any case: ' + res.Error);
+  b.Filters := nil;
+  Filter(b, 0, 'name', boStarts, 'B1', True, True);
+  res := Go(b, ['fir'], sql);
+  Check(res.Ok and (Length(res.Rows) = 4), 'starts with a cell: ' + res.Error);
+  res := Go(b, ['<null>'], sql);
+  Check(res.Ok and (Length(res.Rows) = 40), 'starts with, empty: ' + res.Error);
+  b.Filters := nil;
+  Filter(b, 0, 'name', boContains, '%');
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 0), 'a percent sign is only itself: ' + res.Error);
+  b.Filters := nil;
+  Filter(b, 0, 'name', boEqual, 'x'' or ''1''=''1 \');
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 0), 'a value stays a value: ' + res.Error);
+  b.Filters := nil;
+  Filter(b, 0, 'name', boNotEmpty, '');
+  Filter(b, 0, 'id', boNotEqual, '1');
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 39), 'not empty, is not: ' + res.Error);
+
+  { customers without any order stay with a left join: none here, but it has to run }
+  b.Filters := nil;
+  Join(b, 0, 'orders');
+  b.Tables[1].Keep := True;
+  Join(b, 1, 'order_items');
+  Column(b, 1, 'id', btCount);
+  Column(b, 2, 'quantity', btMax);
+  res := Go(b, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 40) and (Pos('left join', sql) > 0) and
+    (Pos('left join', Copy(sql, Pos('left join', sql) + 5, MaxInt)) > 0), 'left join, and what hangs on it: ' + res.Error);
+end;
+
+var
+  parts: TStringArray;
+  script, ignored: string;
+  lines: TStringList;
+
+begin
+  dbf := GetTempDir(False) + 'mkbuild_test.db';
+  DeleteFile(dbf);
+  script := 'create table customers(id integer primary key, name text, region text, since date);' +
+    'create table products(id integer primary key, name text, price real);' +
+    'create table orders(id integer primary key, customer_id integer references customers, ordered date);' +
+    'create table order_items(order_id integer references orders(id), line integer, product_id integer references products(id), quantity integer);' +
+    'with recursive n(i) as (select 1 union all select i + 1 from n where i < 40) insert into customers select i, ' +
+    'case (i - 1) % 10 when 1 then ''Birch'' when 5 then ''Fir'' else ''Elm'' end || '' '' || i, ' +
+    'case (i * 7) % 4 when 0 then ''north'' when 1 then ''south'' when 2 then ''east'' else ''west'' end, date(''2019-01-15'', ''+'' || (i * 53) || '' days'') from n;' +
+    'insert into products values (1, ''Pen'', 1.5), (2, ''Pad'', 3);' +
+    'with recursive n(i) as (select 1 union all select i + 1 from n where i < 400) insert into orders select i, 1 + (i * 13) % 40, ''2026-01-01'' from n;' +
+    'insert into order_items select id, 1, 1 + id % 2, 1 + id % 12 from orders;';
+  what := 'sqlite: ';
+  dialect := sdSqlite;
+  prefix := '';
+  if RunCommand('sqlite3', [dbf, script], ignored) then Questions else Check(False, 'sqlite3 could not make the database');
+  DeleteFile(dbf);
+  if GetEnvironmentVariable('MKSHEET_PGTEST') <> '' then
+  begin
+    parts := GetEnvironmentVariable('MKSHEET_PGTEST').Split('|');
+    pg := Default(TPgServer);
+    pg.Host := parts[0]; pg.Database := parts[1]; pg.User := parts[2]; pg.Password := parts[3];
+    what := 'postgres: ';
+    dialect := sdPostgres;
+    Questions;
+  end;
+  if GetEnvironmentVariable('MKSHEET_MYTEST') <> '' then
+  begin
+    parts := GetEnvironmentVariable('MKSHEET_MYTEST').Split('|');
+    my := Default(TMyServer);
+    my.Host := parts[0]; my.Database := parts[1]; my.User := parts[2]; my.Password := parts[3];
+    what := 'mariadb: ';
+    dialect := sdMysql;
+    prefix := 'sample_';
+    Questions;
+  end;
+  WriteLn(passed, '/', total, ' checks passed');
+  if passed <> total then Halt(1);
+end.

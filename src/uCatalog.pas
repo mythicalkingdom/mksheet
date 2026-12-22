@@ -38,9 +38,22 @@ type
   end;
   TDbTables = array of TDbTable;
 
+  { a foreign key: the columns of one table that point at columns of another }
+  TDbKey = record
+    Table, Target: Integer;        { indexes into TDbTables }
+    Columns, TargetColumns: array of string;
+  end;
+  TDbKeys = array of TDbKey;
+
 { one row for each column: schema, table, column, type, 1 when the schema need not be written }
 function CatalogSql(dialect: TSqlDialect): string;
 function CatalogTables(const res: TQueryResult): TDbTables;
+
+{ one row for each column of each foreign key: schema, table, column, target schema, target table, target
+  column, the key's name or number }
+function KeysSql(dialect: TSqlDialect): string;
+{ keys whose tables are both in the list }
+function CatalogKeys(const res: TQueryResult; const tables: TDbTables): TDbKeys;
 
 { a name as it goes into SQL: quoted when it has to be }
 function SqlName(dialect: TSqlDialect; const name: string): string;
@@ -126,6 +139,83 @@ begin
     Result[n - 1].Columns[k].TypeName := Str(res.Rows[i][3]);
   end;
   SetLength(Result, n);
+end;
+
+function KeysSql(dialect: TSqlDialect): string;
+begin
+  case dialect of
+    sdSqlite:
+      { a key that names no columns points at the primary key }
+      Result := 'select '''', m.name, f."from", '''', f."table", coalesce(f."to", (select p.name from ' +
+        'pragma_table_info(f."table") p where p.pk = f.seq + 1)), f.id from sqlite_master m, ' +
+        'pragma_foreign_key_list(m.name) f where m.type = ''table'' order by m.name, f.id, f.seq';
+    sdPostgres:
+      Result := 'select n.nspname, c.relname, a.attname, tn.nspname, t.relname, ta.attname, k.conname ' +
+        'from pg_catalog.pg_constraint k ' +
+        'join pg_catalog.pg_class c on c.oid = k.conrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace ' +
+        'join pg_catalog.pg_class t on t.oid = k.confrelid join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace ' +
+        'cross join lateral unnest(k.conkey, k.confkey) with ordinality as u(own, other, place) ' +
+        'join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum = u.own ' +
+        'join pg_catalog.pg_attribute ta on ta.attrelid = t.oid and ta.attnum = u.other ' +
+        'where k.contype = ''f'' and not c.relispartition order by 1, 2, k.conname, u.place';
+    sdMysql:
+      Result := 'select table_schema, table_name, column_name, referenced_table_schema, referenced_table_name, ' +
+        'referenced_column_name, constraint_name from information_schema.key_column_usage ' +
+        'where referenced_table_name is not null and (database() is null or table_schema = database()) ' +
+        'order by table_schema, table_name, constraint_name, ordinal_position';
+  end;
+end;
+
+function CatalogKeys(const res: TQueryResult; const tables: TDbTables): TDbKeys;
+
+  function Str(i, j: Integer): string;
+  begin
+    case res.Rows[i][j].Kind of
+      hvEmpty: Result := '';
+      hvNumber, hvBool: Result := FloatToStr(res.Rows[i][j].Num);
+    else
+      Result := res.Rows[i][j].Text;
+    end;
+  end;
+
+  function TableAt(const schema, name: string): Integer;
+  var
+    k: Integer;
+  begin
+    for k := 0 to High(tables) do
+      if SameText(tables[k].Name, name) and SameText(tables[k].Schema, schema) then exit(k);
+    Result := -1;
+  end;
+
+var
+  i, t, target, n, k: Integer;
+  key, last: string;
+begin
+  Result := nil;
+  n := 0;
+  last := '';
+  for i := 0 to High(res.Rows) do
+  begin
+    if Length(res.Rows[i]) < 7 then continue;
+    t := TableAt(Str(i, 0), Str(i, 1));
+    target := TableAt(Str(i, 3), Str(i, 4));
+    if (t < 0) or (target < 0) or (Str(i, 5) = '') then continue;
+    key := IntToStr(t) + '/' + Str(i, 6);
+    if key <> last then
+    begin
+      SetLength(Result, n + 1);
+      Result[n] := Default(TDbKey);
+      Result[n].Table := t;
+      Result[n].Target := target;
+      Inc(n);
+      last := key;
+    end;
+    k := Length(Result[n - 1].Columns);
+    SetLength(Result[n - 1].Columns, k + 1);
+    SetLength(Result[n - 1].TargetColumns, k + 1);
+    Result[n - 1].Columns[k] := Str(i, 2);
+    Result[n - 1].TargetColumns[k] := Str(i, 5);
+  end;
 end;
 
 function SqlName(dialect: TSqlDialect; const name: string): string;
