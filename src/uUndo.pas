@@ -45,6 +45,9 @@ type
     FNames: array of record Name: string; Rng: TRange; end;
     FFreezeRows, FFreezeCols: Integer;
     FQueries: TQueryDefArray;      { the sizes of the blocks go with the cells }
+    FColNames: array of record Name: string; Rng: TRange; end;   { and the range names of their columns }
+    procedure SaveColumnNames(sh: TSheet);
+    procedure DropColumnNames(sh: TSheet);
   public
     { the cells and styles inside g }
     constructor Take(sh: TSheet; const g: TRange);
@@ -141,6 +144,7 @@ begin
   FArea := g;
   lay := sh.Layout;
   FQueries := lay.QueryList;
+  SaveColumnNames(sh);
   n := 0;
   if (Int64(g.R2 - g.R1 + 1) * (g.C2 - g.C1 + 1)) <= 4000 then
   begin
@@ -245,6 +249,40 @@ type
     List: TList;
   end;
 
+{ the range names that the sheet's queries made }
+function QueryNames(sh: TSheet): TStringArray;
+var
+  i: Integer;
+  s: string;
+begin
+  s := '';
+  for i := 0 to sh.Layout.QueryCount - 1 do
+    if sh.Layout.Query(i).ColNames <> '' then s := s + sh.Layout.Query(i).ColNames + ';';
+  Result := s.Split([';'], TStringSplitOptions.ExcludeEmpty);
+end;
+
+procedure TSheetSnap.SaveColumnNames(sh: TSheet);
+var
+  s: string;
+  g: TRange;
+begin
+  FColNames := nil;
+  for s in QueryNames(sh) do
+    if sh.FindName(s, g) then
+    begin
+      SetLength(FColNames, Length(FColNames) + 1);
+      FColNames[High(FColNames)].Name := s;
+      FColNames[High(FColNames)].Rng := g;
+    end;
+end;
+
+procedure TSheetSnap.DropColumnNames(sh: TSheet);
+var
+  s: string;
+begin
+  for s in QueryNames(sh) do sh.DeleteName(s);
+end;
+
 procedure TSheetSnap.Restore(sh: TSheet);
 var
   i, r, c: Integer;
@@ -255,7 +293,12 @@ var
   rs, cs: array of Integer;
 begin
   lay := sh.Layout;
-  if not FSizes then lay.SetQueryList(FQueries);
+  if not FSizes then
+  begin
+    DropColumnNames(sh);           { those of the queries as they are now }
+    lay.SetQueryList(FQueries);
+    for i := 0 to High(FColNames) do sh.SetName(FColNames[i].Name, FColNames[i].Rng);
+  end;
   if FSizes then
   begin
     for r in lay.ColsSet do lay.SetColWidth(r, 0);

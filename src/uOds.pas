@@ -426,6 +426,7 @@ begin
     o.Add('columns', q.Cols);
     o.Add('incomplete', q.Incomplete);
     o.Add('used', q.Used);
+    o.Add('names', q.ColNames);
     a := TJSONArray.Create;
     for i := 0 to High(q.Params) do
     begin
@@ -464,6 +465,7 @@ begin
     q.Cols := Max(0, Min(o.Get('columns', 0), MaxCol - q.C + 1));
     q.Incomplete := o.Get('incomplete', False);
     q.Used := o.Get('used', '');
+    q.ColNames := o.Get('names', '');
     a := o.Find('parameters');
     if a is TJSONArray then
       for i := 0 to TJSONArray(a).Count - 1 do

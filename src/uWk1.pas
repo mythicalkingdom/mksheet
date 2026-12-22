@@ -1077,6 +1077,7 @@ begin
     sh.NameList(names);
     for i := 0 to names.Count - 1 do
     begin
+      if Length(names[i]) > 15 then continue;        { a name of another format, too long for this one }
       sh.FindName(names[i], g);
       SetLength(b, 0);
       for c := 1 to 16 do

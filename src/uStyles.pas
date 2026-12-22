@@ -107,6 +107,7 @@ type
     Name, Conn, Kind, Database: string;
     Sql: string;
     R, C: Integer;
+    ColNames: string;            { the range names made for the columns, separated by ';' }
     Params: array of TQueryParam;
     Rows, Cols: Integer;
     Incomplete: Boolean;          { rows were left out because of the row limit }

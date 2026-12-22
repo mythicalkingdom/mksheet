@@ -459,6 +459,85 @@ begin
   end;
 end;
 
+{ letters, digits and '_' of a text, one '_' for anything between them }
+function NamePart(const s: string): string;
+var
+  i: Integer;
+  gap: Boolean;
+begin
+  Result := '';
+  gap := False;
+  for i := 1 to Length(s) do
+    if IsNameChar(s[i]) then
+    begin
+      if gap and (Result <> '') then Result := Result + '_';
+      Result := Result + s[i];
+      gap := False;
+    end
+    else gap := True;
+end;
+
+{ Every column gets the range name query_column over its data rows, so that formulas follow the result as it
+  grows and shrinks.  A name that stands for something else is left alone and the column gets a number. }
+procedure NameColumns(sh: TSheet; var q: TQueryDef; const res: TQueryResult);
+var
+  old, mine: TStringList;
+  j, k, c, last: Integer;
+  base, nm, head, tail: string;
+  g: TRange;
+
+  function Free_(const n: string): Boolean;
+  var
+    r: TRange;
+  begin
+    if mine.IndexOf(UpperCase(n)) >= 0 then exit(False);       { two columns of one heading }
+    if not sh.FindName(n, r) then exit(True);
+    { left by a query that was removed from here: it is this column's }
+    Result := (r.C1 = c) and (r.C2 = c) and (r.R1 = q.R + 1);
+  end;
+
+begin
+  old := TStringList.Create;
+  mine := TStringList.Create;
+  try
+    old.Delimiter := ';';
+    old.StrictDelimiter := True;
+    old.DelimitedText := q.ColNames;
+    for j := 0 to old.Count - 1 do
+      if old[j] <> '' then sh.DeleteName(old[j]);
+    q.ColNames := '';
+    last := q.R + Max(1, Length(res.Rows));        { with no rows the name is the empty cell below the header }
+    if last > MaxRow then exit;
+    for j := 0 to High(res.Columns) do
+    begin
+      c := q.C + j;
+      head := NamePart(q.Name);
+      tail := NamePart(res.Columns[j]);
+      if tail = '' then tail := 'column' + IntToStr(j + 1);
+      if head = '' then base := tail else base := head + '_' + tail;
+      if not (base[1] in ['A'..'Z', 'a'..'z', '_']) or IsCellAddress(base) then base := '_' + base;
+      nm := Copy(base, 1, MaxNameLength);
+      k := 1;
+      while IsValidName(nm) and not Free_(nm) do
+      begin
+        Inc(k);
+        nm := Copy(base, 1, MaxNameLength - 1 - Length(IntToStr(k))) + '_' + IntToStr(k);
+      end;
+      if IsValidName(nm) then
+      begin
+        g := NormRange(q.R + 1, c, last, c);
+        sh.SetName(nm, g);
+        mine.Add(UpperCase(nm));
+      end;
+    end;
+    for j := 0 to mine.Count - 1 do
+      if j = 0 then q.ColNames := mine[j] else q.ColNames := q.ColNames + ';' + mine[j];
+  finally
+    old.Free;
+    mine.Free;
+  end;
+end;
+
 function PutQueryResult(sh: TSheet; var q: TQueryDef; const res: TQueryResult): string;
 var
   i, j, h, w: Integer;
@@ -504,6 +583,7 @@ begin
   q.Cols := w;
   q.Incomplete := res.Truncated;
   WidenColumns(sh, q, res);
+  NameColumns(sh, q, res);
 end;
 
 end.

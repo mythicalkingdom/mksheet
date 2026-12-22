@@ -235,6 +235,8 @@ type
 
 { Range names: up to 15 letters, digits and underscores, not starting with a
   digit, and not something that reads as a cell address. }
+{ the worksheet file format holds 15 characters; OpenFormula files have no such limit }
+function MaxNameLength: Integer;
 function IsValidName(const s: string): Boolean;
 function IsCellAddress(const s: string): Boolean;
 
@@ -880,6 +882,11 @@ begin
   Result := (i > Length(s)) and (c >= 1) and (c <= MaxCol) and (r >= 1) and (r <= MaxRow);
 end;
 
+function MaxNameLength: Integer;
+begin
+  if FormulaDialect = fdOpen then Result := 64 else Result := 15;
+end;
+
 function IsValidName(const s: string): Boolean;
 var
   i: Integer;
@@ -887,7 +894,7 @@ begin
   Result := False;
   { a macro name: a backslash and one letter or digit, as in \A or \0 }
   if (Length(s) = 2) and (s[1] = '\') and (UpCase(s[2]) in ['A'..'Z', '0'..'9']) then exit(True);
-  if (s = '') or (Length(s) > 15) then exit;
+  if (s = '') or (Length(s) > MaxNameLength) then exit;
   if not (UpCase(s[1]) in ['A'..'Z', '_']) then exit;
   for i := 2 to Length(s) do
     if not (UpCase(s[i]) in ['A'..'Z', '0'..'9', '_']) then exit;

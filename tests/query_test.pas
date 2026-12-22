@@ -42,6 +42,61 @@ begin
   if sh.Find(r, c) = nil then Result := '' else Result := sh.Find(r, c).Raw;
 end;
 
+{ the range names that follow a result: query_column }
+procedure CheckNames;
+var
+  g: TRange;
+  u: TUndoStack;
+  e: TQueryDef;
+  us: TSheet;
+
+  function Named(const n: string; r1, c, r2: Integer): Boolean;
+  begin
+    Result := sh.FindName(n, g) and (g.R1 = r1) and (g.R2 = r2) and (g.C1 = c) and (g.C2 = c);
+  end;
+
+  procedure Put(const sql: string);
+  begin
+    Check(PutQueryResult(sh, e, Run(sql)) = '', 'put for names');
+  end;
+
+begin
+  e := Default(TQueryDef);
+  e.Name := 'my orders';
+  e.R := 20;
+  e.C := 2;
+  sh.SetName('my_orders_taken', NormRange(1, 1, 1, 1));
+  Put('select id, id as "Amount (EUR)", id as id, 1 as taken from o order by id');
+  Check(Named('my_orders_id', 21, 2, 23) and Named('my_orders_Amount_EUR', 21, 3, 23), 'a name for each column: ' + e.ColNames);
+  Check(Named('my_orders_id_2', 21, 4, 23), 'two columns of one heading');
+  Check(Named('my_orders_taken', 1, 1, 1) and Named('my_orders_taken_2', 21, 5, 23), 'a name of the user''s is left alone');
+  sh.Layout.AddQuery(e);
+  u := TUndoStack.Create(book);
+  try
+    u.Remember('Refresh', sh, NormRange(20, 2, 30, 6));
+    Put('select id from o where id = 2');
+    sh.Layout.SetQuery(sh.Layout.QueryCount - 1, e);
+    Check(Named('my_orders_id', 21, 2, 21) and not sh.FindName('my_orders_taken_2', g), 'names follow the result and go with a column');
+    u.Undo(us);
+    Check(Named('my_orders_id', 21, 2, 23) and Named('my_orders_taken_2', 21, 5, 23), 'undo brings the names back');
+    u.Redo(us);
+    Check(Named('my_orders_id', 21, 2, 21) and not sh.FindName('my_orders_taken_2', g), 'and redo');
+  finally
+    u.Free;
+  end;
+  e := sh.Layout.Query(sh.Layout.QueryCount - 1);
+  sh.Layout.DeleteQuery(sh.Layout.QueryCount - 1);
+  e.ColNames := '';                     { the same query entered again after it was removed }
+  Put('select id from o where id > 99');
+  Check(Named('my_orders_id', 21, 2, 21), 'its old names are taken up again, and no rows name the cell below the header');
+  e.Name := 'A';
+  e.R := 40;
+  Put('select id as "1" from o');
+  Check(Named('A_1', 41, 2, 43), 'a name that would be a cell or start with a digit: ' + e.ColNames);
+  sh.SetName('a_very_long_range_name_beyond_fifteen', NormRange(1, 1, 1, 1));
+  Check(IsValidName('a_very_long_range_name_beyond_fifteen'), 'long names in OpenFormula');
+end;
+
 procedure SavedAndMoved;
 var
   b, b2: TWorkbook;
@@ -66,6 +121,7 @@ begin
   d.Rows := 4;
   d.Cols := 3;
   d.Used := 't1:a;';
+  d.ColNames := 'ORDERS_ID;ORDERS_AMOUNT';
   SetLength(d.Params, 1);
   d.Params[0].Name := 'x';
   d.Params[0].Source := '$B$1';
@@ -83,7 +139,7 @@ begin
   begin
     e := b2[0].Layout.Query(0);
     Check((e.Name = d.Name) and (e.Conn = d.Conn) and (e.Kind = d.Kind) and (e.Database = d.Database) and (e.Sql = d.Sql), 'text back: ' + e.Sql);
-    Check((e.R = 5) and (e.C = 2) and (e.Rows = 4) and (e.Cols = 3) and (e.Used = d.Used), 'block back');
+    Check((e.R = 5) and (e.C = 2) and (e.Rows = 4) and (e.Cols = 3) and (e.Used = d.Used) and (e.ColNames = d.ColNames), 'block back');
     Check((Length(e.Params) = 1) and (e.Params[0].Source = '$B$1') and e.Params[0].EmptyNull, 'parameter back');
     Check(not b2[0].Layout.AutoOn, 'not taken for an AutoFilter');
   end;
@@ -183,6 +239,7 @@ begin
     res := Run('select 123456789012 as n');
     PutQueryResult(sh, q, res);
     Check(sh.Layout.ColWidth(2) > 70, 'but a number is not cut off');
+    CheckNames;
     res := Run('select id from o where id = 2');
     Check(PutQueryResult(sh, q, res) = '', 'put smaller');
     Check((q.Rows = 2) and (Raw(5, 2) = '') and (Raw(4, 3) = '') and (Raw(4, 6) = '1'), 'old cells cleared');
