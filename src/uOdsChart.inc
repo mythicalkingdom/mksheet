@@ -109,6 +109,8 @@ begin
   if d.Labels then labels := ' chart:data-label-number="value"';
   Style('chPlot', plot + ' chart:treat-empty-cells="leave-gap"', '');
   Style('chAxis', 'chart:display-label="true"', AxisLine, Small);
+  if d.Kind = ckBar then Style('chCats', 'chart:display-label="true" chart:reverse-direction="true"', AxisLine, Small)
+  else Style('chCats', 'chart:display-label="true"', AxisLine, Small);
   Style('chGrid', '', AxisLine);
   Style('chText', '', '', Small);
   Style('chLegend', '', 'draw:stroke="none" draw:fill="none"', Small);
@@ -157,7 +159,7 @@ begin
   if d.Legend <> lgNone then
     Result := Result + '<chart:legend chart:legend-position="' + OdsLegendPos[d.Legend] + '" chart:style-name="chLegend"/>';
   Result := Result + '<chart:plot-area chart:style-name="chPlot">' +
-    '<chart:axis chart:dimension="x" chart:name="primary-x" chart:style-name="chAxis">' + Title('chart:title', 'chText', d.XTitle);
+    '<chart:axis chart:dimension="x" chart:name="primary-x" chart:style-name="chCats">' + Title('chart:title', 'chText', d.XTitle);
   if d.Categories.R1 > 0 then Result := Result + '<chart:categories' + RangeAttr('table:cell-range-address', d.Categories) + '/>';
   Result := Result + '</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y" chart:style-name="chAxis">' +
     Title('chart:title', 'chText', d.YTitle) + '<chart:grid chart:style-name="chGrid" chart:class="major"/></chart:axis>' +
