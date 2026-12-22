@@ -4,7 +4,7 @@
 # The corpus test reads real .WK1 / .WKS files from private-samples/ or from the folder SAMPLES= (it is skipped when there is none).
 FPC   = fpc
 FLAGS = -Mobjfpc -Sh -O2 -Fusrc -FEbuild -FUbuild
-SRCS  = $(wildcard src/*.pas)
+SRCS  = $(wildcard src/*.pas) $(wildcard src/*.inc)
 TESTS = $(filter-out build/corpus_test,$(patsubst tests/%.pas,build/%,$(wildcard tests/*_test.pas)))
 
 all: test

@@ -1,0 +1,651 @@
+{ Conditional formats and data validation in .xlsx (included by uXlsx). }
+
+function RefText(r, c: Integer): string;
+begin
+  Result := ColLetters(c) + IntToStr(r);
+end;
+
+function RangeRef(r1, c1, r2, c2: Integer): string;
+begin
+  Result := RefText(r1, c1);
+  if (r2 <> r1) or (c2 <> c1) then Result := Result + ':' + RefText(r2, c2);
+end;
+
+function IsNum(const s: string; out d: Double): Boolean;
+var
+  fs: TFormatSettings;
+begin
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  Result := TryStrToFloat(Trim(s), d, fs);
+end;
+
+function Quoted(const s: string): string;
+begin
+  Result := '"' + StringReplace(s, '"', '""', [rfReplaceAll]) + '"';
+end;
+
+{ a value of a rule as Excel writes it in a formula: a number, else a text }
+function Operand(const v: string): string;
+var
+  d: Double;
+begin
+  if IsNum(v, d) then Result := Trim(v) else Result := Quoted(v);
+end;
+
+{ ---- writing ---- }
+
+function DxfXml(const q: TCondRule): string;
+var
+  font: string;
+begin
+  font := '';
+  if q.Bold then font := font + '<b/>';
+  if q.Italic then font := font + '<i/>';
+  if q.Strike then font := font + '<strike/>';
+  if q.Underline then font := font + '<u/>';
+  if q.FontColor >= 0 then font := font + '<color rgb="' + ArgbColor(q.FontColor) + '"/>';
+  Result := '<dxf>';
+  if font <> '' then Result := Result + '<font>' + font + '</font>';
+  if q.BackColor >= 0 then Result := Result + '<fill><patternFill patternType="solid"><bgColor rgb="' + ArgbColor(q.BackColor) + '"/></patternFill></fill>';
+  Result := Result + '</dxf>';
+end;
+
+{ one rule; '' when it cannot be written }
+function CfRuleXml(const q: TCondRule; priority: Integer; dxfs: TStringList): string;
+const
+  Cmp: array[0..11] of string = ('equal', 'notEqual', '', '', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual',
+    '', '', 'between', 'notBetween');
+var
+  head, first, f, t: string;
+
+  function Formula(const x: string): string;
+  begin
+    Result := '<formula>' + XmlEsc(x) + '</formula>';
+  end;
+
+  function Color(c: Integer): string;
+  begin
+    Result := '<color rgb="' + ArgbColor(c) + '"/>';
+  end;
+
+begin
+  Result := '';
+  first := RefText(q.R1, q.C1);
+  if q.Op >= coScale then
+  begin
+    head := '<cfRule priority="' + IntToStr(priority) + '" type="';
+    case q.Op of
+      coScale:
+        begin
+          Result := head + 'colorScale"><colorScale><cfvo type="min"/>';
+          if q.Mid >= 0 then Result := Result + '<cfvo type="percent" val="50"/>';
+          Result := Result + '<cfvo type="max"/>' + Color(q.Low);
+          if q.Mid >= 0 then Result := Result + Color(q.Mid);
+          Result := Result + Color(q.High) + '</colorScale></cfRule>';
+        end;
+      coBar:
+        Result := head + 'dataBar"><dataBar><cfvo type="min"/><cfvo type="max"/>' + Color(q.Low) + '</dataBar></cfRule>';
+    else
+      Result := head + 'iconSet"><iconSet iconSet="' + CondIconSets[q.IconSet] + '"><cfvo type="percent" val="0"/>' +
+        '<cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule>';
+    end;
+    exit;
+  end;
+  head := '<cfRule dxfId="' + IntToStr(Intern(dxfs, DxfXml(q))) + '" priority="' + IntToStr(priority) + '" stopIfTrue="1" type="';
+  t := XmlEsc(q.V1);
+  case q.Op of
+    0, 1, 4..7: Result := head + 'cellIs" operator="' + Cmp[q.Op] + '">' + Formula(Operand(q.V1)) + '</cfRule>';
+    10, 11: Result := head + 'cellIs" operator="' + Cmp[q.Op] + '">' + Formula(Operand(q.V1)) + Formula(Operand(q.V2)) + '</cfRule>';
+    2: Result := head + 'containsText" operator="containsText" text="' + t + '">' +
+         Formula('NOT(ISERROR(SEARCH(' + Quoted(q.V1) + ',' + first + ')))') + '</cfRule>';
+    3: Result := head + 'beginsWith" operator="beginsWith" text="' + t + '">' +
+         Formula('LEFT(' + first + ',LEN(' + Quoted(q.V1) + '))=' + Quoted(q.V1)) + '</cfRule>';
+    12: Result := head + 'endsWith" operator="endsWith" text="' + t + '">' +
+         Formula('RIGHT(' + first + ',LEN(' + Quoted(q.V1) + '))=' + Quoted(q.V1)) + '</cfRule>';
+    8: Result := head + 'containsBlanks">' + Formula('LEN(TRIM(' + first + '))=0') + '</cfRule>';
+    9: Result := head + 'notContainsBlanks">' + Formula('LEN(TRIM(' + first + '))>0') + '</cfRule>';
+    coFormula:
+      begin
+        f := Trim(q.V1);
+        if Copy(f, 1, 1) = '=' then Delete(f, 1, 1);
+        if f <> '' then Result := head + 'expression">' + Formula(OpenToExcelFormula(f)) + '</cfRule>';
+      end;
+  end;
+end;
+
+{ Excel takes the priority as the precedence: bars and icons first (they go with any look), then the looks in their
+  order, then the colour scales, which give way to a fill }
+function CondXml(sh: TSheet; dxfs: TStringList): string;
+var
+  pass, i, priority: Integer;
+  q: TCondRule;
+  x: string;
+begin
+  Result := '';
+  priority := 0;
+  for pass := 0 to 2 do
+    for i := 0 to sh.Layout.CondCount - 1 do
+    begin
+      q := sh.Layout.Cond(i);
+      case q.Op of
+        coBar, coIcons: if pass <> 0 then Continue;
+        coScale: if pass <> 2 then Continue;
+      else
+        if pass <> 1 then Continue;
+      end;
+      x := CfRuleXml(q, priority + 1, dxfs);
+      if x = '' then Continue;
+      Inc(priority);
+      Result := Result + '<conditionalFormatting sqref="' + RangeRef(q.R1, q.C1, q.R2, q.C2) + '">' + x + '</conditionalFormatting>';
+    end;
+end;
+
+const
+  ValTypes: array[0..5] of string = ('whole', 'decimal', 'list', 'textLength', 'date', '');
+  ValOps: array[0..7] of string = ('between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan',
+    'greaterThanOrEqual', 'lessThanOrEqual');
+  ValStyles: array[0..2] of string = ('stop', 'warning', 'information');
+
+{ the longest text Excel accepts, by characters; it refuses the file otherwise }
+function Cut(const s: string; n: Integer): string;
+var
+  u: UnicodeString;
+begin
+  u := UTF8Decode(s);
+  if Length(u) > n then SetLength(u, n);
+  Result := UTF8Encode(u);
+end;
+
+function ValFormula(const q: TValRule; const v: string): string;
+var
+  day: Double;
+  y, m, d: Word;
+begin
+  if (q.Kind = 4) and ValDate(v, day) then
+  begin
+    DecodeDate(day, y, m, d);
+    Result := Format('DATE(%d,%d,%d)', [y, m, d]);
+  end
+  else Result := Trim(v);
+end;
+
+{ a list: the items in quotes, or the cells they stand in, which must not move from cell to cell }
+function ListFormula(const v: string): string;
+var
+  p, r1, c1, r2, c2: Integer;
+  s, items: string;
+begin
+  s := StringReplace(Trim(v), '$', '', [rfReplaceAll]);
+  p := Pos(':', s);
+  if (p > 0) and ParseRef(Copy(s, 1, p - 1), r1, c1) and ParseRef(Copy(s, p + 1, MaxInt), r2, c2) then
+    exit('$' + ColLetters(c1) + '$' + IntToStr(r1) + ':$' + ColLetters(c2) + '$' + IntToStr(r2));
+  items := v;
+  { Excel holds 255 characters; whole items are left off the end }
+  while (Length(UTF8Decode(items)) > 255) and (Pos(',', items) > 0) do SetLength(items, LastDelimiter(',', items) - 1);
+  Result := Quoted(Cut(items, 255));
+end;
+
+function ValidationsXml(sh: TSheet): string;
+var
+  i, n: Integer;
+  q: TValRule;
+  a, f: string;
+begin
+  Result := '';
+  n := 0;
+  for i := 0 to sh.Layout.ValCount - 1 do
+  begin
+    q := sh.Layout.Val(i);
+    if (q.Kind < 0) or (q.Kind > 5) then Continue;
+    a := '';
+    if ValTypes[q.Kind] <> '' then a := ' type="' + ValTypes[q.Kind] + '"';
+    if (q.Kind <> 2) and (q.Kind <> 5) and (q.Op >= 0) and (q.Op <= 7) then a := a + ' operator="' + ValOps[q.Op] + '"';
+    if q.AllowBlank then a := a + ' allowBlank="1"';
+    if (q.InTitle <> '') or (q.InMsg <> '') then
+      a := a + ' showInputMessage="1" promptTitle="' + XmlEsc(Cut(q.InTitle, 32)) + '" prompt="' + XmlEsc(Cut(q.InMsg, 255)) + '"';
+    if q.Kind <> 5 then
+    begin
+      a := a + ' showErrorMessage="1"';
+      if (q.Style >= 1) and (q.Style <= 2) then a := a + ' errorStyle="' + ValStyles[q.Style] + '"';
+      if q.Title <> '' then a := a + ' errorTitle="' + XmlEsc(Cut(q.Title, 32)) + '"';
+      if q.Msg <> '' then a := a + ' error="' + XmlEsc(Cut(q.Msg, 225)) + '"';
+    end;
+    f := '';
+    if q.Kind = 2 then f := '<formula1>' + XmlEsc(ListFormula(q.V1)) + '</formula1>'
+    else if q.Kind <> 5 then
+    begin
+      f := '<formula1>' + XmlEsc(ValFormula(q, q.V1)) + '</formula1>';
+      if q.Op in [0, 1] then f := f + '<formula2>' + XmlEsc(ValFormula(q, q.V2)) + '</formula2>';
+    end;
+    Result := Result + '<dataValidation' + a + ' sqref="' + RangeRef(q.R1, q.C1, q.R2, q.C2) + '">' + f + '</dataValidation>';
+    Inc(n);
+  end;
+  if n > 0 then Result := '<dataValidations count="' + IntToStr(n) + '">' + Result + '</dataValidations>';
+end;
+
+{ ---- reading ---- }
+
+type
+  TRects = array of TRange;
+
+{ "A1:B5 D1" }
+function ReadSqref(const s: string): TRects;
+var
+  part, a, b: string;
+  p, r1, c1, r2, c2: Integer;
+begin
+  Result := nil;
+  for part in StringReplace(s, '$', '', [rfReplaceAll]).Split([' ']) do
+  begin
+    p := Pos(':', part);
+    if p = 0 then begin a := part; b := part; end else begin a := Copy(part, 1, p - 1); b := Copy(part, p + 1, MaxInt); end;
+    if ParseRef(a, r1, c1) and ParseRef(b, r2, c2) and (r1 <= MaxRow) and (c1 <= MaxCol) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := NormRange(r1, c1, Min(r2, MaxRow), Min(c2, MaxCol));
+    end;
+  end;
+end;
+
+{ the text of a formula that is one quoted text or one number; False when it is anything else }
+function Literal(const f: string; out v: string): Boolean;
+var
+  d: Double;
+  i: Integer;
+  s: string;
+begin
+  s := Trim(f);
+  if IsNum(s, d) then begin v := s; exit(True); end;
+  if (Length(s) < 2) or (s[1] <> '"') or (s[Length(s)] <> '"') then exit(False);
+  s := Copy(s, 2, Length(s) - 2);
+  i := 1;
+  while i <= Length(s) do
+  begin
+    if s[i] = '"' then
+    begin
+      if (i = Length(s)) or (s[i + 1] <> '"') then exit(False);    { "a"&"b" }
+      Inc(i);
+    end;
+    Inc(i);
+  end;
+  v := StringReplace(s, '""', '"', [rfReplaceAll]);
+  Result := True;
+end;
+
+function NodeChildren(n: TDOMNode; const name: string): TList;
+var
+  c: TDOMNode;
+begin
+  Result := TList.Create;
+  if n = nil then exit;
+  c := n.FirstChild;
+  while c <> nil do
+  begin
+    if (c.NodeType = ELEMENT_NODE) and (UTF8Encode(c.NodeName) = name) then Result.Add(c);
+    c := c.NextSibling;
+  end;
+end;
+
+{ the looks the rules refer to (styles.xml) }
+function ReadDxfs(doc: TXMLDocument): TCondList;
+var
+  list: TList;
+  i: Integer;
+  font, fill: TDOMNode;
+  q: TCondRule;
+
+  function Flag(const tag: string): Boolean;
+  var
+    e: TDOMNode;
+  begin
+    e := Child(font, tag);
+    Result := (e <> nil) and (Attr(e, 'val') <> '0') and (Attr(e, 'val') <> 'none');
+  end;
+
+begin
+  Result := nil;
+  if doc = nil then exit;
+  list := NodeChildren(Child(doc.DocumentElement, 'dxfs'), 'dxf');
+  try
+    SetLength(Result, list.Count);
+    for i := 0 to list.Count - 1 do
+    begin
+      q := NewCondRule(NormRange(1, 1, 1, 1), 0, '', '');
+      font := Child(TDOMNode(list[i]), 'font');
+      if font <> nil then
+      begin
+        q.Bold := Flag('b'); q.Italic := Flag('i'); q.Strike := Flag('strike'); q.Underline := Flag('u');
+        q.FontColor := RgbOf(Child(font, 'color'));
+      end;
+      fill := Child(Child(TDOMNode(list[i]), 'fill'), 'patternFill');
+      if fill <> nil then
+      begin
+        q.BackColor := RgbOf(Child(fill, 'bgColor'));
+        if q.BackColor < 0 then q.BackColor := RgbOf(Child(fill, 'fgColor'));
+      end;
+      Result[i] := q;
+    end;
+  finally
+    list.Free;
+  end;
+end;
+
+{ one cfRule into q (its range is set, the first cell of the first range is the base); False: a kind we do not have }
+function ReadCfRule(n: TDOMNode; const dxfs: TCondList; var q: TCondRule): Boolean;
+const
+  Ops: array[0..7] of record name: string; op: Integer end = ((name: 'equal'; op: 0), (name: 'notEqual'; op: 1),
+    (name: 'greaterThan'; op: 4), (name: 'lessThan'; op: 5), (name: 'greaterThanOrEqual'; op: 6),
+    (name: 'lessThanOrEqual'; op: 7), (name: 'between'; op: 10), (name: 'notBetween'; op: 11));
+  Signs: array[4..7] of string = ('>', '<', '>=', '<=');
+var
+  typ, f1, f2, v1, v2, first, sign: string;
+  forms, colors, stops: TList;
+  i, op, dx: Integer;
+  e: TDOMNode;
+
+  function Expression(const f: string): Boolean;
+  var
+    fo: TFormula;
+    pos: Integer;
+  begin
+    Result := CompileFormula('=' + ExcelToOpenFormula(f), fo, pos);
+    if not Result then exit;
+    q.Op := coFormula;
+    q.V1 := fo.Text;
+    if Copy(q.V1, 1, 1) <> '=' then q.V1 := '=' + q.V1;
+    fo.Free;
+  end;
+
+  function Color(k, otherwise_: Integer): Integer;
+  begin
+    Result := -1;
+    if k < colors.Count then Result := RgbOf(TDOMNode(colors[k]));
+    if Result < 0 then Result := otherwise_;
+  end;
+
+begin
+  Result := False;
+  typ := Attr(n, 'type');
+  dx := StrToIntDef(Attr(n, 'dxfId'), -1);
+  if (dx >= 0) and (dx <= High(dxfs)) then
+  begin
+    q.FontColor := dxfs[dx].FontColor; q.BackColor := dxfs[dx].BackColor;
+    q.Bold := dxfs[dx].Bold; q.Italic := dxfs[dx].Italic; q.Underline := dxfs[dx].Underline; q.Strike := dxfs[dx].Strike;
+  end;
+  forms := NodeChildren(n, 'formula');
+  try
+    f1 := ''; f2 := '';
+    if forms.Count > 0 then f1 := AllText(TDOMNode(forms[0]));
+    if forms.Count > 1 then f2 := AllText(TDOMNode(forms[1]));
+  finally
+    forms.Free;
+  end;
+  first := RefText(q.R1, q.C1);
+  if typ = 'cellIs' then
+  begin
+    op := -1;
+    for i := 0 to High(Ops) do
+      if Attr(n, 'operator') = Ops[i].name then op := Ops[i].op;
+    if (op < 0) or (f1 = '') then exit;
+    if Literal(f1, v1) and ((op < 10) or Literal(f2, v2)) then
+    begin
+      q.Op := op;
+      q.V1 := v1;
+      if op >= 10 then q.V2 := v2;
+      exit(True);
+    end;
+    { LibreOffice writes a text with quotes in it without doubling them, which is no formula }
+    if (op < 10) and (Length(f1) >= 2) and (f1[1] = '"') and (f1[Length(f1)] = '"') and not Expression(f1) then
+    begin
+      q.Op := op;
+      q.V1 := Copy(f1, 2, Length(f1) - 2);
+      exit(True);
+    end;
+    q.V1 := '';
+    { against cells or a calculation: the same thing as a formula }
+    case op of
+      0: sign := '=';
+      1: sign := '<>';
+      4..7: sign := Signs[op];
+    else
+      sign := '';
+    end;
+    if sign <> '' then exit(Expression(first + sign + '(' + f1 + ')'));
+    sign := 'AND(' + first + '>=(' + f1 + '),' + first + '<=(' + f2 + '))';
+    if op = 11 then sign := 'NOT(' + sign + ')';
+    exit(Expression(sign));
+  end;
+  if (typ = 'containsText') or (typ = 'beginsWith') or (typ = 'endsWith') then
+  begin
+    if typ = 'containsText' then q.Op := 2 else if typ = 'beginsWith' then q.Op := 3 else q.Op := 12;
+    q.V1 := Attr(n, 'text');
+    exit(q.V1 <> '');
+  end;
+  if typ = 'containsBlanks' then begin q.Op := 8; exit(True); end;
+  if typ = 'notContainsBlanks' then begin q.Op := 9; exit(True); end;
+  if typ = 'expression' then
+  begin
+    { "is empty" and "is not empty" as LibreOffice writes them }
+    if SameText(f1, 'LEN(TRIM(' + first + '))=0') then begin q.Op := 8; exit(True); end;
+    if SameText(f1, 'LEN(TRIM(' + first + '))>0') then begin q.Op := 9; exit(True); end;
+    exit((f1 <> '') and Expression(f1));
+  end;
+  if typ = 'colorScale' then
+  begin
+    colors := NodeChildren(Child(n, 'colorScale'), 'color');
+    try
+      if colors.Count < 2 then exit;
+      q.Op := coScale;
+      q.Low := Color(0, $F8696B);
+      q.High := Color(colors.Count - 1, $63BE7B);
+      if colors.Count > 2 then q.Mid := Color(1, $FFEB84) else q.Mid := -1;
+      exit(True);
+    finally
+      colors.Free;
+    end;
+  end;
+  if typ = 'dataBar' then
+  begin
+    colors := NodeChildren(Child(n, 'dataBar'), 'color');
+    try
+      q.Op := coBar;
+      q.Low := Color(0, $638EC6);
+      exit(True);
+    finally
+      colors.Free;
+    end;
+  end;
+  if typ = 'iconSet' then
+  begin
+    e := Child(n, 'iconSet');
+    if e = nil then exit;
+    stops := NodeChildren(e, 'cfvo');
+    try
+      if stops.Count <> 3 then exit;          { four and five signs: not here }
+    finally
+      stops.Free;
+    end;
+    q.Op := coIcons;
+    q.IconSet := 0;
+    for i := 0 to High(CondIconSets) do
+      if Attr(e, 'iconSet') = CondIconSets[i] then q.IconSet := i;
+    exit(True);
+  end;
+end;
+
+type
+  TFound = record
+    Priority: Integer;
+    Rule: TCondRule;
+  end;
+
+procedure ReadSheetConds(sh: TSheet; doc: TXMLDocument; const dxfs: TCondList);
+var
+  blocks, rules: TList;
+  found: array of TFound;
+  rects: TRects;
+  i, j, k, n, pri: Integer;
+  q, one: TCondRule;
+  t: TFound;
+begin
+  found := nil;
+  n := 0;
+  blocks := NodeChildren(doc.DocumentElement, 'conditionalFormatting');
+  try
+    for i := 0 to blocks.Count - 1 do
+    begin
+      rects := ReadSqref(Attr(TDOMNode(blocks[i]), 'sqref'));
+      if rects = nil then Continue;
+      rules := NodeChildren(TDOMNode(blocks[i]), 'cfRule');
+      try
+        for j := 0 to rules.Count - 1 do
+        begin
+          q := NewCondRule(rects[0], 0, '', '');
+          if not ReadCfRule(TDOMNode(rules[j]), dxfs, q) then Continue;
+          pri := StrToIntDef(Attr(TDOMNode(rules[j]), 'priority'), MaxInt);
+          for k := 0 to High(rects) do
+          begin
+            one := q;
+            one.R1 := rects[k].R1; one.C1 := rects[k].C1; one.R2 := rects[k].R2; one.C2 := rects[k].C2;
+            { a formula is written for the first cell of the first range }
+            if (one.Op = coFormula) and (k > 0) then one.V1 := OffsetFormula(q.V1, one.R1 - q.R1, one.C1 - q.C1);
+            SetLength(found, n + 1);
+            found[n].Priority := pri;
+            found[n].Rule := one;
+            Inc(n);
+          end;
+        end;
+      finally
+        rules.Free;
+      end;
+    end;
+  finally
+    blocks.Free;
+  end;
+  { by priority, keeping the order of equals }
+  for i := 1 to n - 1 do
+  begin
+    t := found[i];
+    j := i - 1;
+    while (j >= 0) and (found[j].Priority > t.Priority) do
+    begin
+      found[j + 1] := found[j];
+      Dec(j);
+    end;
+    found[j + 1] := t;
+  end;
+  for i := 0 to n - 1 do sh.Layout.AddCond(found[i].Rule);
+end;
+
+{ a bound of a validation: a number, or a date as DATE(y,m,d) or a day number; False: cells or a calculation }
+function ReadBound(kind: Integer; const f: string; out v: string): Boolean;
+var
+  s: string;
+  d: Double;
+  parts: TStringArray;
+  day: TDateTime;
+begin
+  Result := False;
+  s := Trim(f);
+  if kind = 4 then
+  begin
+    if (UpperCase(Copy(s, 1, 5)) = 'DATE(') and (Copy(s, Length(s), 1) = ')') then
+    begin
+      parts := Copy(s, 6, Length(s) - 6).Split([',']);
+      if (Length(parts) <> 3) or not TryEncodeDate(StrToIntDef(Trim(parts[0]), 0), StrToIntDef(Trim(parts[1]), 0),
+        StrToIntDef(Trim(parts[2]), 0), day) then exit;
+    end
+    else
+    begin
+      if not IsNum(s, d) or (d < 1) or (d > 2958465) then exit;
+      day := Int(d);
+    end;
+    v := FormatDateTime('yyyy-mm-dd', day);
+    exit(True);
+  end;
+  if not IsNum(s, d) then exit;
+  v := s;
+  Result := True;
+end;
+
+procedure ReadSheetValidations(sh: TSheet; doc: TXMLDocument);
+var
+  list: TList;
+  node, e: TDOMNode;
+  rects: TRects;
+  i, k, p, r1, c1, r2, c2: Integer;
+  q: TValRule;
+  s, f1, f2: string;
+  ok: Boolean;
+begin
+  list := NodeChildren(Child(doc.DocumentElement, 'dataValidations'), 'dataValidation');
+  try
+    for i := 0 to list.Count - 1 do
+    begin
+      node := TDOMNode(list[i]);
+      q := NewValRule(NormRange(1, 1, 1, 1), 5, 0, '', '');
+      s := Attr(node, 'type');
+      if (s <> '') and (s <> 'none') then
+      begin
+        q.Kind := -1;
+        for k := 0 to 4 do
+          if s = ValTypes[k] then q.Kind := k;
+        if q.Kind < 0 then Continue;          { "custom" and "time": not here }
+      end;
+      s := Attr(node, 'operator');
+      for k := 0 to 7 do
+        if s = ValOps[k] then q.Op := k;
+      q.AllowBlank := (Attr(node, 'allowBlank') = '1') or (Attr(node, 'allowBlank') = 'true');
+      for k := 1 to 2 do
+        if Attr(node, 'errorStyle') = ValStyles[k] then q.Style := k;
+      q.Title := Attr(node, 'errorTitle');
+      q.Msg := Attr(node, 'error');
+      if (Attr(node, 'showInputMessage') = '1') or (Attr(node, 'showInputMessage') = 'true') then
+      begin
+        q.InTitle := Attr(node, 'promptTitle');
+        q.InMsg := Attr(node, 'prompt');
+      end;
+      { without this Excel takes any entry: only the message is of use }
+      if (q.Kind <> 5) and (Attr(node, 'showErrorMessage') <> '1') and (Attr(node, 'showErrorMessage') <> 'true') then
+        q.Kind := 5;
+      f1 := ''; f2 := '';
+      e := Child(node, 'formula1');
+      if e <> nil then f1 := Trim(AllText(e));
+      e := Child(node, 'formula2');
+      if e <> nil then f2 := Trim(AllText(e));
+      ok := True;
+      if q.Kind = 2 then
+      begin
+        q.Op := 0;
+        if (Length(f1) >= 2) and (f1[1] = '"') then q.V1 := StringReplace(Copy(f1, 2, Length(f1) - 2), '""', '"', [rfReplaceAll])
+        else
+        begin
+          s := StringReplace(f1, '$', '', [rfReplaceAll]);
+          p := Pos(':', s);
+          ok := (p > 0) and ParseRef(Copy(s, 1, p - 1), r1, c1) and ParseRef(Copy(s, p + 1, MaxInt), r2, c2);
+          q.V1 := s;
+        end;
+      end
+      else if q.Kind <> 5 then
+      begin
+        ok := ReadBound(q.Kind, f1, q.V1);
+        if ok and (q.Op in [0, 1]) then ok := ReadBound(q.Kind, f2, q.V2);
+      end
+      else
+      begin
+        q.Op := 0;
+        ok := (q.InTitle <> '') or (q.InMsg <> '');
+      end;
+      if not ok then Continue;
+      rects := ReadSqref(Attr(node, 'sqref'));
+      for k := 0 to High(rects) do
+      begin
+        q.R1 := rects[k].R1; q.C1 := rects[k].C1; q.R2 := rects[k].R2; q.C2 := rects[k].C2;
+        sh.Layout.AddVal(q);
+      end;
+    end;
+  finally
+    list.Free;
+  end;
+end;

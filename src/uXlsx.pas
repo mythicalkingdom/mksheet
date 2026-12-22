@@ -33,7 +33,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps;
 
 const
   NsMain = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -256,7 +256,7 @@ begin
   else if code = '@' then Result := 49;
 end;
 
-function StylesXml(styles: TStyleTable): string;
+function StylesXml(styles: TStyleTable; dxfs: TStringList): string;
 var
   fonts, fills, borders, codes: TStringList;
   i, id, fi, fl, bi: Integer;
@@ -322,7 +322,14 @@ begin
     for i := 0 to borders.Count - 1 do Result := Result + borders[i];
     Result := Result + '</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
       '<cellXfs count="' + IntToStr(styles.Count) + '">' + xfs + '</cellXfs>' +
-      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'#10;
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>';
+    if dxfs.Count > 0 then
+    begin
+      Result := Result + '<dxfs count="' + IntToStr(dxfs.Count) + '">';
+      for i := 0 to dxfs.Count - 1 do Result := Result + dxfs[i];
+      Result := Result + '</dxfs>';
+    end;
+    Result := Result + '</styleSheet>'#10;
     fillx := '';
   finally
     codes.Free;
@@ -343,7 +350,13 @@ begin
   if Result = 0 then Result := TCell(a).Col - TCell(b).Col;
 end;
 
-function SheetXml(sh: TSheet; strings: TStringList; const sel: string): string;
+type
+  TCondList = array of TCondRule;
+
+function CondXml(sh: TSheet; dxfs: TStringList): string; forward;
+function ValidationsXml(sh: TSheet): string; forward;
+
+function SheetXml(sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
   cells, extra: TList;
   lay: TSheetLayout;
@@ -472,6 +485,7 @@ begin
       end;
       Result := Result + '</mergeCells>';
     end;
+    Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh);
     if lay.ChartCount > 0 then Result := Result + '<drawing r:id="rId1"/>';
     Result := Result + '</worksheet>'#10;
     k := 0;
@@ -490,7 +504,7 @@ procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
   z: TZipper;
   streams: TList;
-  strings: TStringList;
+  strings, dxfs: TStringList;
   i, k, drawings, charts: Integer;
   ct, wb, rels, ss, drels: string;
 
@@ -510,6 +524,7 @@ begin
   streams := TList.Create;
   strings := TStringList.Create;
   strings.CaseSensitive := True;
+  dxfs := TStringList.Create;
   try
     ct := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
@@ -554,9 +569,10 @@ begin
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
     AddText('xl/workbook.xml', wb);
     AddText('xl/_rels/workbook.xml.rels', rels);
-    AddText('xl/styles.xml', StylesXml(book.Styles));
+    { the sheets first: they collect the strings and the looks of the conditional formats }
     for i := 0 to book.Count - 1 do
-      AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', SheetXml(book[i], strings, ''));
+      AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', SheetXml(book[i], strings, dxfs, ''));
+    AddText('xl/styles.xml', StylesXml(book.Styles, dxfs));
     ss := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<sst xmlns="' + NsMain + '" count="' + IntToStr(strings.Count) + '" uniqueCount="' + IntToStr(strings.Count) + '">';
     for i := 0 to strings.Count - 1 do
       ss := ss + '<si><t xml:space="preserve">' + XmlEsc(strings[i]) + '</t></si>';
@@ -568,6 +584,7 @@ begin
     for i := 0 to streams.Count - 1 do TObject(streams[i]).Free;
     streams.Free;
     strings.Free;
+    dxfs.Free;
     z.Free;
   end;
 end;
@@ -1053,6 +1070,8 @@ begin
   if dval = 1 then;
 end;
 
+{$I uXlsxRules.inc}
+
 {$I uXlsxChartRead.inc}
 
 procedure LoadXlsx(book: TWorkbook; const fileName: string);
@@ -1065,6 +1084,7 @@ var
   names, targets: TStringList;
   strings: TStringList;
   xf: TIntArray;
+  dxfs: TCondList;
   i: Integer;
   target, rid, base: string;
   sh: TSheet;
@@ -1141,10 +1161,12 @@ begin
       end;
     end;
     SetLength(xf, 0);
+  dxfs := nil;
     if sink.Get('xl/styles.xml') <> nil then
     begin
       sdoc := ParseXml(sink.Get('xl/styles.xml'));
       xf := ReadStyles(sdoc, book.Styles);
+      dxfs := ReadDxfs(sdoc);
     end;
     for i := 0 to names.Count - 1 do
     begin
@@ -1153,6 +1175,8 @@ begin
       try
         book[i].Layout.Clear;
         ReadSheet(book[i], shdoc, strings, xf);
+        ReadSheetConds(book[i], shdoc, dxfs);
+        ReadSheetValidations(book[i], shdoc);
       finally
         shdoc.Free;
       end;
