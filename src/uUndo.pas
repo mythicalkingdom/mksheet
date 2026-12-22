@@ -44,6 +44,7 @@ type
     FMerges: array of TMerge;
     FNames: array of record Name: string; Rng: TRange; end;
     FFreezeRows, FFreezeCols: Integer;
+    FQueries: TQueryDefArray;      { the sizes of the blocks go with the cells }
   public
     { the cells and styles inside g }
     constructor Take(sh: TSheet; const g: TRange);
@@ -139,6 +140,7 @@ begin
   FFull := False;
   FArea := g;
   lay := sh.Layout;
+  FQueries := lay.QueryList;
   n := 0;
   if (Int64(g.R2 - g.R1 + 1) * (g.C2 - g.C1 + 1)) <= 4000 then
   begin
@@ -253,6 +255,7 @@ var
   rs, cs: array of Integer;
 begin
   lay := sh.Layout;
+  if not FSizes then lay.SetQueryList(FQueries);
   if FSizes then
   begin
     for r in lay.ColsSet do lay.SetColWidth(r, 0);

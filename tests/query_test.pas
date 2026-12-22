@@ -1,6 +1,6 @@
 program query_test;
 {$mode objfpc}{$H+}
-uses Classes, SysUtils, Process, uSheet, uWorkbook, uStyles, uCellHelper, uQuery, uQuerySqlite, uCalc;
+uses Classes, SysUtils, Process, uSheet, uWorkbook, uStyles, uCellHelper, uQuery, uQuerySqlite, uOds, uUndo, uFormula;
 
 var
   passed, total: Integer;
@@ -42,7 +42,86 @@ begin
   if sh.Find(r, c) = nil then Result := '' else Result := sh.Find(r, c).Raw;
 end;
 
+procedure SavedAndMoved;
+var
+  b, b2: TWorkbook;
+  s: TSheet;
+  d, e: TQueryDef;
+  u: TUndoStack;
+  f: string;
+  g: TRange;
+  back: TSheet;
 begin
+  b := TWorkbook.Create;
+  if b.Count = 0 then b.Add('Sheet1');
+  s := b[0];
+  d := Default(TQueryDef);
+  d.Name := 'sales';
+  d.Conn := 'shop';
+  d.Kind := 'sqlite';
+  d.Database := '';
+  d.Sql := 'select a, "b" -- note <here> & there'#10'from t where a = :x';
+  d.R := 5;
+  d.C := 2;
+  d.Rows := 4;
+  d.Cols := 3;
+  d.Used := 't1:a;';
+  SetLength(d.Params, 1);
+  d.Params[0].Name := 'x';
+  d.Params[0].Source := '$B$1';
+  d.Params[0].EmptyNull := True;
+  s.Layout.AddQuery(d);
+  s.Put(5, 2, '''a');
+
+  f := GetTempDir + 'mksheet_query_test.ods';
+  SaveOds(b, f);
+  b2 := TWorkbook.Create;
+  b2.Add('x');
+  LoadOds(b2, f);
+  Check(b2[0].Layout.QueryCount = 1, 'query saved');
+  if b2[0].Layout.QueryCount = 1 then
+  begin
+    e := b2[0].Layout.Query(0);
+    Check((e.Name = d.Name) and (e.Conn = d.Conn) and (e.Kind = d.Kind) and (e.Sql = d.Sql), 'text back: ' + e.Sql);
+    Check((e.R = 5) and (e.C = 2) and (e.Rows = 4) and (e.Cols = 3) and (e.Used = d.Used), 'block back');
+    Check((Length(e.Params) = 1) and (e.Params[0].Source = '$B$1') and e.Params[0].EmptyNull, 'parameter back');
+    Check(not b2[0].Layout.AutoOn, 'not taken for an AutoFilter');
+  end;
+  b2.Free;
+  DeleteFile(f);
+
+  s.Layout.InsertLines(True, 1, 2);
+  e := s.Layout.Query(0);
+  Check((e.R = 7) and (e.Rows = 4) and (e.Params[0].Source = '$B$3'), 'rows above: ' + e.Params[0].Source);
+  s.Layout.InsertLines(True, 8, 1);
+  Check(s.Layout.Query(0).Rows = 5, 'a row inside makes the block larger');
+  s.Layout.DeleteLines(True, 8, 9);
+  Check(s.Layout.Query(0).Rows = 3, 'rows deleted inside');
+  s.Layout.InsertLines(False, 1, 1);
+  Check((s.Layout.Query(0).C = 3) and (s.Layout.Query(0).Params[0].Source = '$C$3'), 'column before');
+  s.Layout.DeleteLines(True, 3, 3);
+  Check(s.Layout.Query(0).Params[0].Source = '#REF!', 'its cell deleted');
+  Check(s.Layout.QueryAt(6, 3) = 0, 'cell in the block');
+  Check(s.Layout.QueryAt(5, 3) = -1, 'cell above it');
+
+  u := TUndoStack.Create(b);
+  g.R1 := 1; g.C1 := 1; g.R2 := 20; g.C2 := 10;
+  u.Remember('refresh', s, g);
+  e := s.Layout.Query(0);
+  e.Rows := 9;
+  s.Layout.SetQuery(0, e);
+  u.Undo(back);
+  Check(s.Layout.Query(0).Rows = 3, 'undo brings the block size back');
+  u.Redo(back);
+  Check(s.Layout.Query(0).Rows = 9, 'redo');
+  u.Free;
+  s.Layout.DeleteLines(True, s.Layout.Query(0).R, s.Layout.Query(0).R);
+  Check(s.Layout.QueryCount = 0, 'first row deleted removes the query');
+  b.Free;
+end;
+
+begin
+  FormulaDialect := fdOpen;
   names := TStringList.Create;
 
   Check(PrepareSql('select * from t where a = :x and b = :y or c = :x;', sdPostgres, native, names, err), 'prepare');
@@ -118,6 +197,7 @@ begin
     book.Free;
     DeleteFile(dbf);
   end;
+  SavedAndMoved;
   names.Free;
   WriteLn(passed, '/', total, ' checks passed');
   if passed <> total then Halt(1);

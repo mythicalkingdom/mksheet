@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, fpjson, jsonparser;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -410,15 +410,99 @@ begin
   end;
 end;
 
-{ AutoFilter ranges (the buttons; what is hidden is saved with the rows) }
+{ what of a query the standard's database range has no place for, as JSON in an attribute of our own }
+function QueryJson(const q: TQueryDef): string;
+var
+  o, p: TJSONObject;
+  a: TJSONArray;
+  i: Integer;
+begin
+  o := TJSONObject.Create;
+  try
+    o.Add('name', q.Name);
+    o.Add('kind', q.Kind);
+    o.Add('rows', q.Rows);
+    o.Add('columns', q.Cols);
+    o.Add('incomplete', q.Incomplete);
+    o.Add('used', q.Used);
+    a := TJSONArray.Create;
+    for i := 0 to High(q.Params) do
+    begin
+      p := TJSONObject.Create;
+      p.Add('name', q.Params[i].Name);
+      p.Add('source', q.Params[i].Source);
+      p.Add('emptyNull', q.Params[i].EmptyNull);
+      a.Add(p);
+    end;
+    o.Add('parameters', a);
+    Result := o.AsJSON;
+  finally
+    o.Free;
+  end;
+end;
+
+procedure ReadQueryJson(const s: string; var q: TQueryDef);
+var
+  d, a, p: TJSONData;
+  o: TJSONObject;
+  i: Integer;
+begin
+  d := nil;
+  try
+    try
+      d := GetJSON(s);
+    except
+      exit;
+    end;
+    if not (d is TJSONObject) then exit;
+    o := TJSONObject(d);
+    q.Name := o.Get('name', q.Name);
+    q.Kind := o.Get('kind', '');
+    q.Rows := Max(0, Min(o.Get('rows', 0), MaxRow - q.R + 1));
+    q.Cols := Max(0, Min(o.Get('columns', 0), MaxCol - q.C + 1));
+    q.Incomplete := o.Get('incomplete', False);
+    q.Used := o.Get('used', '');
+    a := o.Find('parameters');
+    if a is TJSONArray then
+      for i := 0 to TJSONArray(a).Count - 1 do
+      begin
+        p := TJSONArray(a)[i];
+        if not (p is TJSONObject) then continue;
+        SetLength(q.Params, Length(q.Params) + 1);
+        with q.Params[High(q.Params)] do
+        begin
+          Name := TJSONObject(p).Get('name', '');
+          Source := TJSONObject(p).Get('source', '');
+          EmptyNull := TJSONObject(p).Get('emptyNull', False);
+        end;
+      end;
+  finally
+    d.Free;
+  end;
+end;
+
+{ AutoFilter ranges (the buttons; what is hidden is saved with the rows) and database queries }
 function DatabaseRangesXml(book: TWorkbook): string;
 var
-  i, n: Integer;
+  i, k, n: Integer;
   g: TRange;
+  q: TQueryDef;
   sn: string;
 begin
   Result := '';
   n := 0;
+  for i := 0 to book.Count - 1 do
+    for k := 0 to book[i].Layout.QueryCount - 1 do
+    begin
+      q := book[i].Layout.Query(k);
+      g := NormRange(q.R, q.C, q.R + Max(1, q.Rows) - 1, q.C + Max(1, q.Cols) - 1);
+      sn := OdsPlainSheet(book.Names[i]);
+      Inc(n);
+      Result := Result + '<table:database-range table:name="mkquery_' + IntToStr(n) +
+        '" table:target-range-address="' + XmlEsc(sn) + '.' + ColName(g.C1) + IntToStr(g.R1) + ':' + XmlEsc(sn) + '.' + ColName(g.C2) + IntToStr(g.R2) +
+        '" mk:query="' + XmlEsc(QueryJson(q)) + '"><table:database-source-sql table:database-name="' + XmlEsc(q.Conn) +
+        '" table:sql-statement="' + XmlEsc(StringReplace(q.Sql, #13, '', [rfReplaceAll])) + '"/></table:database-range>';
+    end;
   for i := 0 to book.Count - 1 do
     if book[i].Layout.AutoOn then
     begin
@@ -910,6 +994,7 @@ begin
       '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"' +
       ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"' +
       ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
+      ' xmlns:mk="urn:mythicalkingdom:mksheet:1.0"' +
       ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"' +
       ' xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"' +
       ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
@@ -1989,6 +2074,8 @@ var
   list, d: TDOMNode;
   addr, a, b, sa, sb: string;
   p, r1, c1, r2, c2, i: Integer;
+  src: TDOMNode;
+  q: TQueryDef;
 begin
   list := ss.FindNode('table:database-ranges');
   if list = nil then exit;
@@ -2007,6 +2094,33 @@ begin
             if SameText(book.Names[i], sa) then
               with book[i].Layout do begin AutoR1 := Min(r1, r2); AutoC1 := Min(c1, c2); AutoR2 := Max(r1, r2); AutoC2 := Max(c1, c2); end;
       end;
+    end;
+    if (d.NodeType = ELEMENT_NODE) and (d.FindNode('table:database-source-sql') <> nil) then
+    begin
+      src := d.FindNode('table:database-source-sql');
+      addr := Attr(d, 'table:target-range-address');
+      p := Pos(':', addr);
+      if p = 0 then a := addr else a := Copy(addr, 1, p - 1);
+      if ParseOdsAddr(a, sa, r1, c1) then
+        for i := 0 to book.Count - 1 do
+          if SameText(book.Names[i], sa) then
+          begin
+            q := Default(TQueryDef);
+            q.Name := Attr(d, 'table:name');
+            q.R := r1;
+            q.C := c1;
+            q.Conn := Attr(src, 'table:database-name');
+            q.Sql := Attr(src, 'table:sql-statement');
+            { another program may have saved the file and dropped our own attribute: the range still says
+              which cells are the query's }
+            if (p > 0) and ParseOdsAddr(Copy(addr, p + 1, MaxInt), sb, r2, c2) and ((r2 > r1) or (c2 > c1)) then
+            begin
+              q.Rows := Max(0, r2 - r1 + 1);
+              q.Cols := Max(0, c2 - c1 + 1);
+            end;
+            ReadQueryJson(Attr(d, 'mk:query'), q);
+            book[i].Layout.AddQuery(q);
+          end;
     end;
     d := d.NextSibling;
   end;

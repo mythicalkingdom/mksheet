@@ -113,6 +113,8 @@ type
     Used: string;                 { the parameter values of the last run (to know when it is out of date) }
   end;
 
+  TQueryDefArray = array of TQueryDef;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;
@@ -129,7 +131,9 @@ type
     FConds: array of TCondRule;
     FVals: array of TValRule;
     FNotes: array of TNote;
+    FQueries: array of TQueryDef;
     FOwnTable: Boolean;
+    procedure RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapConds(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -187,6 +191,15 @@ type
     function NoteItem(i: Integer): TNote;
     function NoteAt(r, c: Integer): string;          { '' when there is none }
     procedure SetNote(r, c: Integer; const text: string);   { '' removes it }
+    { database queries of this sheet; their first cells and same-sheet parameter cells move with rows and columns }
+    function QueryCount: Integer;
+    function Query(i: Integer): TQueryDef;
+    function QueryList: TQueryDefArray;                     { a copy, for Undo }
+    procedure SetQueryList(const list: TQueryDefArray);
+    procedure AddQuery(const q: TQueryDef);
+    procedure SetQuery(i: Integer; const q: TQueryDef);
+    procedure DeleteQuery(i: Integer);
+    function QueryAt(r, c: Integer): Integer;               { the query whose block holds the cell, or -1 }
     function MergeCount: Integer;
     function Merge(i: Integer): TMerge;
     function AddMerge(r1, c1, r2, c2: Integer): Boolean;   { False when it overlaps another or is a single cell }
@@ -334,6 +347,7 @@ begin
   SetLength(FConds, 0);
   SetLength(FVals, 0);
   SetLength(FNotes, 0);
+  SetLength(FQueries, 0);
   FreezeRows := 0;
   FreezeCols := 0;
 end;
@@ -597,6 +611,144 @@ begin
     SetLength(FNotes, Length(FNotes) + 1);
     FNotes[High(FNotes)] := nt;
   end;
+end;
+
+{ one line number after rows or columns came in or went out; 0 when its own line was deleted }
+function MovedLine(x, at, count: Integer; del: Boolean; last: Integer): Integer;
+begin
+  Result := x;
+  if not del then
+  begin
+    if x >= at then Result := x + count;
+  end
+  else if x > last then Result := x - (last - at + 1)
+  else if x >= at then Result := 0;
+end;
+
+{ a same-sheet cell such as B1 or $B$1 moved the same way; anything else is left as it is }
+function ShiftSource(const s: string; isRow: Boolean; at, count: Integer; del: Boolean; last: Integer): string;
+var
+  i, c, r: Integer;
+  colAbs, rowAbs, letters: string;
+  t: string;
+begin
+  Result := s;
+  t := UpperCase(Trim(s));
+  i := 1; c := 0; r := 0; colAbs := ''; rowAbs := ''; letters := '';
+  if (i <= Length(t)) and (t[i] = '$') then begin colAbs := '$'; Inc(i); end;
+  while (i <= Length(t)) and (t[i] in ['A'..'Z']) and (Length(letters) < 4) do
+  begin
+    letters := letters + t[i];
+    c := c * 26 + Ord(t[i]) - 64;
+    Inc(i);
+  end;
+  if (i <= Length(t)) and (t[i] = '$') then begin rowAbs := '$'; Inc(i); end;
+  while (i <= Length(t)) and (t[i] in ['0'..'9']) and (r < 10000000) do
+  begin
+    r := r * 10 + Ord(t[i]) - 48;
+    Inc(i);
+  end;
+  if (i <= Length(t)) or (c < 1) or (c > MaxCol) or (r < 1) or (r > MaxRow) then exit;
+  if isRow then r := MovedLine(r, at, count, del, last) else c := MovedLine(c, at, count, del, last);
+  if (r = 0) or (c = 0) then exit('#REF!');
+  letters := '';
+  while c > 0 do
+  begin
+    letters := Chr(65 + (c - 1) mod 26) + letters;
+    c := (c - 1) div 26;
+  end;
+  Result := colAbs + letters + rowAbs + IntToStr(r);
+end;
+
+{ a query goes with its first cell; rows or columns put inside its block make the block larger }
+procedure TSheetLayout.RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, j, n, start, size, gone: Integer;
+  q: TQueryDef;
+begin
+  n := 0;
+  for i := 0 to High(FQueries) do
+  begin
+    q := FQueries[i];
+    if isRow then begin start := q.R; size := q.Rows; end else begin start := q.C; size := q.Cols; end;
+    if not del then
+    begin
+      if (at > start) and (at < start + size) then Inc(size, count);
+      if start >= at then Inc(start, count);
+    end
+    else
+    begin
+      if (start >= at) and (start <= last) then continue;           { its first cell is gone }
+      gone := Min(last, start + size - 1) - Max(at, start) + 1;
+      if gone > 0 then Dec(size, gone);
+      start := MovedLine(start, at, count, del, last);
+    end;
+    if isRow then begin q.R := start; q.Rows := size; end else begin q.C := start; q.Cols := size; end;
+    SetLength(q.Params, Length(q.Params));                          { a copy of its own before changing it }
+    for j := 0 to High(q.Params) do
+      q.Params[j].Source := ShiftSource(q.Params[j].Source, isRow, at, count, del, last);
+    FQueries[n] := q;
+    Inc(n);
+  end;
+  SetLength(FQueries, n);
+end;
+
+function TSheetLayout.QueryCount: Integer;
+begin
+  Result := Length(FQueries);
+end;
+
+function TSheetLayout.Query(i: Integer): TQueryDef;
+begin
+  Result := FQueries[i];
+  SetLength(Result.Params, Length(Result.Params));
+end;
+
+function TSheetLayout.QueryList: TQueryDefArray;
+var
+  i: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(FQueries));
+  for i := 0 to High(FQueries) do Result[i] := Query(i);
+end;
+
+procedure TSheetLayout.SetQueryList(const list: TQueryDefArray);
+var
+  i: Integer;
+begin
+  SetLength(FQueries, Length(list));
+  for i := 0 to High(list) do SetQuery(i, list[i]);
+end;
+
+procedure TSheetLayout.AddQuery(const q: TQueryDef);
+begin
+  SetLength(FQueries, Length(FQueries) + 1);
+  SetQuery(High(FQueries), q);
+end;
+
+procedure TSheetLayout.SetQuery(i: Integer; const q: TQueryDef);
+begin
+  FQueries[i] := q;
+  SetLength(FQueries[i].Params, Length(FQueries[i].Params));
+end;
+
+procedure TSheetLayout.DeleteQuery(i: Integer);
+var
+  k: Integer;
+begin
+  for k := i to High(FQueries) - 1 do FQueries[k] := FQueries[k + 1];
+  SetLength(FQueries, Length(FQueries) - 1);
+end;
+
+function TSheetLayout.QueryAt(r, c: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FQueries) do
+    if (r >= FQueries[i].R) and (c >= FQueries[i].C) and (r < FQueries[i].R + Max(1, FQueries[i].Rows)) and
+       (c < FQueries[i].C + Max(1, FQueries[i].Cols)) then exit(i);
+  Result := -1;
 end;
 
 function TSheetLayout.ValCount: Integer;
@@ -863,6 +1015,7 @@ begin
   RemapMerges(isRow, at, count, False, 0);
   RemapConds(isRow, at, count, False, 0);
   RemapValsNotes(isRow, at, count, False, 0);
+  RemapQueries(isRow, at, count, False, 0);
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
   if AutoOn then
     if isRow then
@@ -892,6 +1045,7 @@ begin
   RemapMerges(isRow, first, n, True, last);
   RemapConds(isRow, first, n, True, last);
   RemapValsNotes(isRow, first, n, True, last);
+  RemapQueries(isRow, first, n, True, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
   if AutoOn then
   begin
