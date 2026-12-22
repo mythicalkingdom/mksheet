@@ -69,9 +69,9 @@ end;
 
 function ChartXml(book: TWorkbook; const d: TChartDef): string;
 var
-  i, k, n, color: Integer;
-  s: TChartSeries;
+  i, bars: Integer;
   plot, ser, f, labels, axes, grid: string;
+  kind: TChartKind;
 
   function Val1(const tag, v: string): string;
   begin
@@ -83,6 +83,66 @@ var
     Result := '';
     if ref.R1 = 0 then exit;
     Result := '<c:' + tag + '><c:' + kind + '><c:f>' + XmlEsc(ChartRefText(book, ref)) + '</c:f></c:' + kind + '></c:' + tag + '>';
+  end;
+
+  { series i as it is written for a chart of the kind "as" }
+  function SerXml(i: Integer; as_: TChartKind): string;
+  var
+    s: TChartSeries;
+    k, n, color: Integer;
+  begin
+    s := d.Series[i];
+    if s.Color < 0 then color := ChartColor(i) else color := s.Color;
+    Result := '<c:ser>' + Val1('idx', IntToStr(i)) + Val1('order', IntToStr(i));
+    if s.NameRef.R1 > 0 then Result := Result + RefXml('tx', 'strRef', s.NameRef)
+    else if s.NameText <> '' then Result := Result + '<c:tx><c:v>' + XmlEsc(s.NameText) + '</c:v></c:tx>';
+    case as_ of
+      ckLine, ckRadar:
+        Result := Result + '<c:spPr><a:ln w="22225">' + FillXml(color) + '</a:ln></c:spPr><c:marker><c:symbol val="circle"/>' +
+          '<c:size val="5"/><c:spPr>' + FillXml(color) + '</c:spPr></c:marker>';
+      ckScatter:
+        Result := Result + '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="6"/><c:spPr>' +
+          FillXml(color) + '</c:spPr></c:marker>';
+      ckStock:
+        begin
+          { only the close, the last series, has a mark of its own: the tick }
+          Result := Result + '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker>';
+          if i = Min(Length(d.Series), 4) - 1 then
+            Result := Result + '<c:symbol val="dash"/><c:size val="7"/><c:spPr>' + FillXml($333333) + '</c:spPr></c:marker>'
+          else
+            Result := Result + '<c:symbol val="none"/></c:marker>';
+        end;
+      ckPie, ckDoughnut: ;
+    else
+      Result := Result + '<c:spPr>' + FillXml(color) + '</c:spPr>';
+    end;
+    if as_ in [ckColumn, ckBar, ckBubble] then Result := Result + Val1('invertIfNegative', '0');
+    if as_ in [ckPie, ckDoughnut] then
+    begin
+      { each slice its own colour, the same ones as on screen }
+      n := Min(MaxChartSeries, Max(s.Values.R2 - s.Values.R1, s.Values.C2 - s.Values.C1) + 1);
+      for k := 0 to n - 1 do
+        Result := Result + '<c:dPt>' + Val1('idx', IntToStr(k)) + Val1('bubble3D', '0') + '<c:spPr>' + FillXml(ChartColor(k)) +
+          '</c:spPr></c:dPt>';
+    end;
+    Result := Result + labels;
+    if as_ in [ckScatter, ckBubble] then
+    begin
+      Result := Result + RefXml('xVal', 'numRef', s.XValues) + RefXml('yVal', 'numRef', s.Values);
+      if as_ = ckBubble then Result := Result + RefXml('bubbleSize', 'numRef', s.Sizes) + Val1('bubble3D', '0')
+      else Result := Result + Val1('smooth', '0');
+    end
+    else
+    begin
+      Result := Result + RefXml('cat', 'strRef', d.Categories) + RefXml('val', 'numRef', s.Values);
+      if as_ in [ckLine, ckStock] then Result := Result + Val1('smooth', '0');
+    end;
+    Result := Result + '</c:ser>';
+  end;
+
+  function AxisIds: string;
+  begin
+    Result := Val1('axId', '1') + Val1('axId', '2');
   end;
 
   function Axis(const tag, id, other, pos, title, extra: string; reversed: Boolean; const crosses: string): string;
@@ -105,69 +165,61 @@ begin
   if d.Labels then
     labels := '<c:dLbls>' + Val1('showLegendKey', '0') + Val1('showVal', '1') + Val1('showCatName', '0') +
       Val1('showSerName', '0') + Val1('showPercent', '0') + Val1('showBubbleSize', '0') + '</c:dLbls>';
+  kind := d.Kind;
+  { Excel wants three or four series for a stock chart }
+  if (kind = ckStock) and (Length(d.Series) < 3) then kind := ckLine;
+  if (kind = ckColumnLine) and (Length(d.Series) < 2) then kind := ckColumn;
+  bars := Length(d.Series);
+  if kind = ckColumnLine then Dec(bars);
+  if kind = ckStock then bars := Min(bars, 4);
+  if kind = ckColumnLine then f := 'clustered' else f := 'standard';
+  if kind in [ckColumn, ckBar] then f := 'clustered';
+  if d.Stacked then f := 'stacked';
   ser := '';
-  for i := 0 to High(d.Series) do
-  begin
-    s := d.Series[i];
-    if s.Color < 0 then color := ChartColor(i) else color := s.Color;
-    ser := ser + '<c:ser>' + Val1('idx', IntToStr(i)) + Val1('order', IntToStr(i));
-    if s.NameRef.R1 > 0 then ser := ser + RefXml('tx', 'strRef', s.NameRef)
-    else if s.NameText <> '' then ser := ser + '<c:tx><c:v>' + XmlEsc(s.NameText) + '</c:v></c:tx>';
-    case d.Kind of
-      ckLine:
-        ser := ser + '<c:spPr><a:ln w="22225">' + FillXml(color) + '</a:ln></c:spPr><c:marker><c:symbol val="circle"/>' +
-          '<c:size val="5"/><c:spPr>' + FillXml(color) + '</c:spPr></c:marker>';
-      ckScatter:
-        ser := ser + '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="6"/><c:spPr>' +
-          FillXml(color) + '</c:spPr></c:marker>';
-      ckPie: ;
-    else
-      ser := ser + '<c:spPr>' + FillXml(color) + '</c:spPr>';
-    end;
-    if d.Kind in [ckColumn, ckBar] then ser := ser + Val1('invertIfNegative', '0');
-    if d.Kind = ckPie then
-    begin
-      { each slice its own colour, the same ones as on screen }
-      n := Min(MaxChartSeries, Max(s.Values.R2 - s.Values.R1, s.Values.C2 - s.Values.C1) + 1);
-      for k := 0 to n - 1 do
-        ser := ser + '<c:dPt>' + Val1('idx', IntToStr(k)) + Val1('bubble3D', '0') + '<c:spPr>' + FillXml(ChartColor(k)) + '</c:spPr></c:dPt>';
-    end;
-    ser := ser + labels;
-    if d.Kind = ckScatter then
-      ser := ser + RefXml('xVal', 'numRef', s.XValues) + RefXml('yVal', 'numRef', s.Values) + Val1('smooth', '0')
-    else
-    begin
-      ser := ser + RefXml('cat', 'strRef', d.Categories) + RefXml('val', 'numRef', s.Values);
-      if d.Kind = ckLine then ser := ser + Val1('smooth', '0');
-    end;
-    ser := ser + '</c:ser>';
-  end;
+  for i := 0 to bars - 1 do
+    if kind = ckColumnLine then ser := ser + SerXml(i, ckColumn) else ser := ser + SerXml(i, kind);
 
-  if d.Stacked then f := 'stacked' else if d.Kind in [ckColumn, ckBar] then f := 'clustered' else f := 'standard';
-  case d.Kind of
-    ckColumn, ckBar:
+  case kind of
+    ckColumn, ckBar, ckColumnLine:
       begin
-        if d.Kind = ckBar then plot := Val1('barDir', 'bar') else plot := Val1('barDir', 'col');
+        if kind = ckBar then plot := Val1('barDir', 'bar') else plot := Val1('barDir', 'col');
         plot := '<c:barChart>' + plot + Val1('grouping', f) + Val1('varyColors', '0') + ser;
         if d.Stacked then plot := plot + Val1('overlap', '100');
-        plot := plot + Val1('axId', '1') + Val1('axId', '2') + '</c:barChart>';
+        plot := plot + AxisIds + '</c:barChart>';
+        if kind = ckColumnLine then
+          plot := plot + '<c:lineChart>' + Val1('grouping', 'standard') + Val1('varyColors', '0') + SerXml(bars, ckLine) +
+            Val1('marker', '1') + AxisIds + '</c:lineChart>';
       end;
     ckLine:
-      plot := '<c:lineChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + Val1('marker', '1') +
-        Val1('axId', '1') + Val1('axId', '2') + '</c:lineChart>';
+      plot := '<c:lineChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + Val1('marker', '1') + AxisIds + '</c:lineChart>';
     ckArea:
-      plot := '<c:areaChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + Val1('axId', '1') + Val1('axId', '2') + '</c:areaChart>';
+      plot := '<c:areaChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + AxisIds + '</c:areaChart>';
     ckPie:
       plot := '<c:pieChart>' + Val1('varyColors', '1') + ser + Val1('firstSliceAng', '0') + '</c:pieChart>';
+    ckDoughnut:
+      plot := '<c:doughnutChart>' + Val1('varyColors', '1') + ser + Val1('firstSliceAng', '0') + Val1('holeSize', '50') +
+        '</c:doughnutChart>';
+    ckRadar:
+      plot := '<c:radarChart>' + Val1('radarStyle', 'marker') + Val1('varyColors', '0') + ser + AxisIds + '</c:radarChart>';
     ckScatter:
-      plot := '<c:scatterChart>' + Val1('scatterStyle', 'lineMarker') + Val1('varyColors', '0') + ser +
-        Val1('axId', '1') + Val1('axId', '2') + '</c:scatterChart>';
+      plot := '<c:scatterChart>' + Val1('scatterStyle', 'lineMarker') + Val1('varyColors', '0') + ser + AxisIds + '</c:scatterChart>';
+    ckBubble:
+      plot := '<c:bubbleChart>' + Val1('varyColors', '0') + ser + Val1('bubbleScale', '50') + Val1('showNegBubbles', '0') +
+        AxisIds + '</c:bubbleChart>';
+    ckStock:
+      begin
+        plot := '<c:stockChart>' + ser + '<c:hiLowLines><c:spPr><a:ln w="9525">' + FillXml($555555) + '</a:ln></c:spPr></c:hiLowLines>';
+        if bars = 4 then
+          plot := plot + '<c:upDownBars>' + Val1('gapWidth', '150') + '<c:upBars><c:spPr>' + FillXml($5A9E46) + '</c:spPr></c:upBars>' +
+            '<c:downBars><c:spPr>' + FillXml($C4433F) + '</c:spPr></c:downBars></c:upDownBars>';
+        plot := plot + AxisIds + '</c:stockChart>';
+      end;
   end;
 
   grid := '<c:majorGridlines><c:spPr><a:ln w="9525">' + FillXml($D0D0D0) + '</a:ln></c:spPr></c:majorGridlines>';
-  case d.Kind of
-    ckPie: axes := '';
-    ckScatter:
+  case kind of
+    ckPie, ckDoughnut: axes := '';
+    ckScatter, ckBubble:
       axes := Axis('valAx', '1', '2', 'b', d.XTitle, '', False, 'autoZero') + Axis('valAx', '2', '1', 'l', d.YTitle, '', False, 'autoZero');
     ckBar:
       { the first category at the top, and the numbers still along the bottom }
@@ -180,7 +232,7 @@ begin
   if d.Title <> '' then Result := Result + RichXml(d.Title, 1400) + Val1('autoTitleDeleted', '0')
   else Result := Result + Val1('autoTitleDeleted', '1');
   Result := Result + '<c:plotArea><c:layout/>' + plot + axes + '</c:plotArea>';
-  if d.Legend <> lgNone then
+  if (d.Legend <> lgNone) and (kind <> ckStock) then
   begin
     case d.Legend of
       lgBottom: f := 'b';

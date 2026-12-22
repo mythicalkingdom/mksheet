@@ -24,7 +24,8 @@ interface
 uses Classes, SysUtils, Math, uSheet, uWorkbook, uStyles;
 
 const
-  ChartKindNames: array[TChartKind] of string = ('Column', 'Bar', 'Line', 'Area', 'Pie', 'Scatter (XY)');
+  ChartKindNames: array[TChartKind] of string = ('Column', 'Bar', 'Line', 'Area', 'Pie', 'Scatter (XY)', 'Column and line',
+    'Doughnut', 'Radar (net)', 'Bubble', 'Stock');
   MaxChartPoints = 2000;           { in one series }
   MaxChartSeries = 60;
 
@@ -39,7 +40,7 @@ type
     Cats: array of string;
     Series: array of record
       Name: string;
-      V, X: array of Double;
+      V, X, Size: array of Double;
       Has: array of Boolean;       { False: the cell holds no number }
       Color: Integer;
     end;
@@ -73,7 +74,9 @@ type
 { what a block of cells looks like: series in rows or columns, the first row and column as names }
 procedure GuessChartBlock(sh: TSheet; const block: TRange; out inRows, firstRow, firstCol: Boolean);
 { the series and categories of d from a block of sh.  firstRow and firstCol say whether they hold text (names and
-  categories) rather than numbers.  A scatter chart takes the first series line as the x values when there are two or more }
+  categories) rather than numbers.  A scatter chart takes the first series line as the x values when there are two or more;
+  a bubble chart does the same and then reads the lines in pairs, y and size.  A stock chart wants high, low, close, or
+  open, high, low, close }
 procedure ChartFromBlock(sh: TSheet; const block: TRange; inRows, firstRow, firstCol: Boolean; var d: TChartDef);
 { the block and the choices that make d's series again; False when its series are not one regular block of one sheet }
 function ChartToBlock(const d: TChartDef; out sheetId: Integer; out block: TRange; out inRows, firstRow, firstCol: Boolean): Boolean;
@@ -170,7 +173,7 @@ end;
 
 procedure ChartFromBlock(sh: TSheet; const block: TRange; inRows, firstRow, firstCol: Boolean; var d: TChartDef);
 var
-  id, r0, c0, i, n, first: Integer;
+  id, r0, c0, i, k, n, first, step: Integer;
   xs: TChartRef;
 
   function Line(k: Integer): TChartRef;       { the values of row or column k }
@@ -196,7 +199,7 @@ begin
     n := block.C2 - c0 + 1;
     if c0 > block.C1 then d.Categories := ChartRef(id, r0, block.C1, block.R2, block.C1);
   end;
-  if d.Kind = ckScatter then
+  if d.Kind in [ckScatter, ckBubble] then
   begin
     if d.Categories.R1 > 0 then xs := d.Categories
     else if n > 1 then
@@ -207,23 +210,31 @@ begin
     end;
     d.Categories := NoChartRef;
   end;
+  step := 1;
+  if (d.Kind = ckBubble) and (n > 1) then
+  begin
+    step := 2;
+    n := n div 2;
+  end;
   n := Min(n, MaxChartSeries);
   SetLength(d.Series, n);
   for i := 0 to n - 1 do
   begin
     d.Series[i] := Default(TChartSeries);
     d.Series[i].Color := -1;
-    d.Series[i].Values := Line(first + i);
+    k := first + i * step;
+    d.Series[i].Values := Line(k);
     d.Series[i].XValues := xs;
+    if step = 2 then d.Series[i].Sizes := Line(k + 1) else d.Series[i].Sizes := NoChartRef;
     d.Series[i].NameRef := NoChartRef;
-    if inRows and (c0 > block.C1) then d.Series[i].NameRef := ChartRef(id, first + i, block.C1, first + i, block.C1)
-    else if (not inRows) and (r0 > block.R1) then d.Series[i].NameRef := ChartRef(id, block.R1, first + i, block.R1, first + i);
+    if inRows and (c0 > block.C1) then d.Series[i].NameRef := ChartRef(id, k, block.C1, k, block.C1)
+    else if (not inRows) and (r0 > block.R1) then d.Series[i].NameRef := ChartRef(id, block.R1, k, block.R1, k);
   end;
 end;
 
 function ChartToBlock(const d: TChartDef; out sheetId: Integer; out block: TRange; out inRows, firstRow, firstCol: Boolean): Boolean;
 var
-  i: Integer;
+  i, step: Integer;
   v, names, lead: TChartRef;
 
   procedure Take(const ref: TChartRef);
@@ -249,10 +260,12 @@ begin
   inRows := (v.R1 = v.R2) and ((v.C1 < v.C2) or ((Length(d.Series) > 1) and (d.Series[1].Values.C1 = v.C1)));
   block.R1 := v.R1; block.C1 := v.C1; block.R2 := v.R2; block.C2 := v.C2;
   names := d.Series[0].NameRef;
-  if d.Kind = ckScatter then lead := d.Series[0].XValues else lead := d.Categories;
+  if d.Kind in [ckScatter, ckBubble] then lead := d.Series[0].XValues else lead := d.Categories;
+  if (d.Kind = ckBubble) and (d.Series[0].Sizes.R1 > 0) then step := 2 else step := 1;
   for i := 0 to High(d.Series) do
   begin
     Take(d.Series[i].Values);
+    Take(d.Series[i].Sizes);
     Take(d.Series[i].NameRef);
   end;
   Take(lead);
@@ -266,14 +279,16 @@ begin
   if inRows then
   begin
     for i := 0 to High(d.Series) do
-      if not Same(d.Series[i].Values, ChartRef(sheetId, v.R1 + i, v.C1, v.R1 + i, v.C2)) then exit(False);
+      if not Same(d.Series[i].Values, ChartRef(sheetId, v.R1 + i * step, v.C1, v.R1 + i * step, v.C2)) or
+        ((step = 2) and not Same(d.Series[i].Sizes, ChartRef(sheetId, v.R1 + i * 2 + 1, v.C1, v.R1 + i * 2 + 1, v.C2))) then exit(False);
     if (names.R1 > 0) and (names.C1 <> block.C1) then exit(False);
     if (names.R1 > 0) and (block.C1 = v.C1) then exit(False);
   end
   else
   begin
     for i := 0 to High(d.Series) do
-      if not Same(d.Series[i].Values, ChartRef(sheetId, v.R1, v.C1 + i, v.R2, v.C1 + i)) then exit(False);
+      if not Same(d.Series[i].Values, ChartRef(sheetId, v.R1, v.C1 + i * step, v.R2, v.C1 + i * step)) or
+        ((step = 2) and not Same(d.Series[i].Sizes, ChartRef(sheetId, v.R1, v.C1 + i * 2 + 1, v.R2, v.C1 + i * 2 + 1))) then exit(False);
     if (names.R1 > 0) and (names.R1 <> block.R1) then exit(False);
     if (names.R1 > 0) and (block.R1 = v.R1) then exit(False);
   end;
@@ -304,7 +319,7 @@ function ReadChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChar
 
 var
   s, i, n, r, c: Integer;
-  sh, xsh, nsh: TSheet;
+  sh, xsh, nsh, zsh: TSheet;
   num: Double;
   anyX: Boolean;
 begin
@@ -316,6 +331,7 @@ begin
       sh := SheetOf(d.Series[s].Values);
       xsh := SheetOf(d.Series[s].XValues);
       nsh := SheetOf(d.Series[s].NameRef);
+      zsh := SheetOf(d.Series[s].Sizes);
       Color := d.Series[s].Color;
       if Color < 0 then Color := ChartColor(s);
       Name := '';
@@ -327,6 +343,7 @@ begin
       SetLength(V, n);
       SetLength(Has, n);
       SetLength(X, n);
+      SetLength(Size, n);
       anyX := False;
       for i := 0 to n - 1 do
       begin
@@ -335,7 +352,18 @@ begin
         V[i] := num;
         if Has[i] and (Result.ValueFormat = '') then Result.ValueFormat := sh.Layout.StyleOf(r, c).NumFmt;
         X[i] := i + 1;
-        if (d.Kind = ckScatter) and (xsh <> nil) then
+        Size[i] := 1;
+        if (d.Kind = ckBubble) and (zsh <> nil) then
+        begin
+          Size[i] := 0;
+          if i < Count(d.Series[s].Sizes) then
+          begin
+            At(d.Series[s].Sizes, i, r, c);
+            if CellNum(zsh, r, c, num) then Size[i] := num;
+          end;
+          At(d.Series[s].Values, i, r, c);
+        end;
+        if (d.Kind in [ckScatter, ckBubble]) and (xsh <> nil) then
         begin
           if i < Count(d.Series[s].XValues) then
           begin
@@ -352,7 +380,7 @@ begin
         end;
       end;
       { x values that are all text (or missing) count 1, 2, 3 ... }
-      if (d.Kind = ckScatter) and (xsh <> nil) and not anyX then
+      if (d.Kind in [ckScatter, ckBubble]) and (xsh <> nil) and not anyX then
         for i := 0 to n - 1 do
         begin
           At(d.Series[s].Values, i, r, c);
@@ -485,6 +513,8 @@ begin
 end;
 
 const
+  Rising = $5A9E46;                { candles of a stock chart }
+  Falling = $C4433F;
   TitleSize = 15;
   AxisTitleSize = 12;
   LabelSize = 11;
@@ -567,64 +597,190 @@ var
 
   procedure Pie;
   var
-    i, k, steps: Integer;
-    total, a0, a1, a, cx, cy, rad, v: Double;
+    i, k, s, rings, steps: Integer;
+    total, a0, a1, a, cx, cy, rad, inner, outer, v: Double;
     pts: array of TDrawPoint;
+
+    function Sum(s: Integer): Double;
+    var
+      i: Integer;
+    begin
+      Result := 0;
+      for i := 0 to High(data.Series[s].V) do
+        if data.Series[s].Has[i] and (data.Series[s].V[i] > 0) then Result := Result + data.Series[s].V[i];
+    end;
+
+    function At(radius, angle: Double): TDrawPoint;
+    begin
+      Result := P(cx + radius * Cos(angle), cy + radius * Sin(angle));
+    end;
+
   begin
-    total := 0;
-    if Length(data.Series) > 0 then
-      for i := 0 to High(data.Series[0].V) do
-        if data.Series[0].Has[i] and (data.Series[0].V[i] > 0) then total := total + data.Series[0].V[i];
     cx := (x0 + x1) / 2;
     cy := (y0 + y1) / 2;
     rad := Min(x1 - x0, y1 - y0) / 2 - 2;
+    { a pie is one disc of the first series; a doughnut has a ring for each, the first one inside }
+    rings := Min(1, Length(data.Series));
+    if d.Kind = ckDoughnut then rings := Length(data.Series);
+    total := 0;
+    for s := 0 to rings - 1 do total := total + Sum(s);
     if (total <= 0) or (rad < 4) then
     begin
       lay.Text(cx, cy, 'No data', LabelSize, 0);
       exit;
     end;
-    a0 := -Pi / 2;
-    for i := 0 to High(data.Series[0].V) do
+    for s := 0 to rings - 1 do
     begin
-      if not data.Series[0].Has[i] or (data.Series[0].V[i] <= 0) then continue;
-      v := data.Series[0].V[i];
-      a1 := a0 + v / total * 2 * Pi;
-      steps := Max(1, Ceil((a1 - a0) / 0.05));
-      if v / total > 0.999999 then
+      total := Sum(s);
+      if total <= 0 then continue;
+      if d.Kind = ckDoughnut then
       begin
-        SetLength(pts, steps);
-        for k := 0 to steps - 1 do
-        begin
-          a := a0 + (a1 - a0) * k / steps;
-          pts[k] := P(cx + rad * Cos(a), cy + rad * Sin(a));
-        end;
+        inner := rad * (0.45 + 0.55 * s / rings);
+        outer := rad * (0.45 + 0.55 * (s + 1) / rings);
       end
       else
       begin
-        SetLength(pts, steps + 2);
-        pts[0] := P(cx, cy);
-        for k := 0 to steps do
-        begin
-          a := a0 + (a1 - a0) * k / steps;
-          pts[k + 1] := P(cx + rad * Cos(a), cy + rad * Sin(a));
-        end;
+        inner := 0;
+        outer := rad;
       end;
-      lay.Poly(pts, ChartColor(i));
-      { a thin line between the slices }
-      if v / total <= 0.999999 then lay.Add(dkLine, cx, cy, cx + rad * Cos(a0), cy + rad * Sin(a0), ccBack);
-      a0 := a1;
+      a0 := -Pi / 2;
+      for i := 0 to High(data.Series[s].V) do
+      begin
+        if not data.Series[s].Has[i] or (data.Series[s].V[i] <= 0) then continue;
+        v := data.Series[s].V[i];
+        a1 := a0 + v / total * 2 * Pi;
+        steps := Max(1, Ceil((a1 - a0) / 0.05));
+        if inner > 0 then
+        begin
+          { out along the outer edge and back along the inner one, as one shape so that no seams show }
+          SetLength(pts, (steps + 1) * 2);
+          for k := 0 to steps do
+          begin
+            a := a0 + (a1 - a0) * k / steps;
+            pts[k] := At(outer, a);
+            pts[steps * 2 + 1 - k] := At(inner, a);
+          end;
+          lay.Poly(pts, ChartColor(i));
+        end
+        else if v / total > 0.999999 then
+        begin
+          SetLength(pts, steps);
+          for k := 0 to steps - 1 do pts[k] := At(outer, a0 + (a1 - a0) * k / steps);
+          lay.Poly(pts, ChartColor(i));
+        end
+        else
+        begin
+          SetLength(pts, steps + 2);
+          pts[0] := P(cx, cy);
+          for k := 0 to steps do pts[k + 1] := At(outer, a0 + (a1 - a0) * k / steps);
+          lay.Poly(pts, ChartColor(i));
+        end;
+        { a thin line between the slices }
+        if v / total <= 0.999999 then
+          lay.Add(dkLine, At(inner, a0).X, At(inner, a0).Y, At(outer, a0).X, At(outer, a0).Y, ccBack);
+        a0 := a1;
+      end;
+      { and between the rings }
+      if (inner > 0) and (s > 0) then
+        for k := 0 to 71 do
+          lay.Add(dkLine, At(inner, k * Pi / 36).X, At(inner, k * Pi / 36).Y, At(inner, (k + 1) * Pi / 36).X,
+            At(inner, (k + 1) * Pi / 36).Y, ccBack);
+      if not d.Labels then continue;
+      a0 := -Pi / 2;
+      for i := 0 to High(data.Series[s].V) do
+      begin
+        if not data.Series[s].Has[i] or (data.Series[s].V[i] <= 0) then continue;
+        v := data.Series[s].V[i];
+        a1 := a0 + v / total * 2 * Pi;
+        a := (a0 + a1) / 2;
+        if v / total >= 0.035 then
+        begin
+          if inner > 0 then outer := (inner + rad * (0.45 + 0.55 * (s + 1) / rings)) / 2 else outer := rad * 0.66;
+          lay.Text(At(outer, a).X, At(outer, a).Y, NumText(v, data.ValueFormat, 0), LabelSize, 0, $FFFFFF, True);
+        end;
+        a0 := a1;
+      end;
     end;
-    if not d.Labels then exit;
-    a0 := -Pi / 2;
-    for i := 0 to High(data.Series[0].V) do
+  end;
+
+  { a spoke for each category, the values further out the larger they are }
+  procedure Radar;
+  var
+    s, i, k, n, ticks, j: Integer;
+    lo, hi, cx, cy, rad, v, t, a, labW: Double;
+    vs: TScale;
+    any: Boolean;
+    pts: array of TDrawPoint;
+
+    function Spoke(i: Integer; val: Double): TDrawPoint;
+    var
+      r, a: Double;
     begin
-      if not data.Series[0].Has[i] or (data.Series[0].V[i] <= 0) then continue;
-      v := data.Series[0].V[i];
-      a1 := a0 + v / total * 2 * Pi;
-      a := (a0 + a1) / 2;
-      if v / total >= 0.035 then
-        lay.Text(cx + rad * 0.66 * Cos(a), cy + rad * 0.66 * Sin(a), NumText(v, data.ValueFormat, 0), LabelSize, 0, $FFFFFF, True);
-      a0 := a1;
+      r := rad * (val - vs.Lo) / (vs.Hi - vs.Lo);
+      a := -Pi / 2 + i * 2 * Pi / n;
+      Result := P(cx + r * Cos(a), cy + r * Sin(a));
+    end;
+
+    procedure Join(const a, b: TDrawPoint; color, width: Integer);
+    var
+      k: Integer;
+    begin
+      k := lay.Add(dkLine, a.X, a.Y, b.X, b.Y, color);
+      lay.L[k].Width := width;
+    end;
+
+  begin
+    n := data.Points;
+    lo := 0; hi := 0;
+    any := False;
+    for s := 0 to High(data.Series) do
+      for i := 0 to High(data.Series[s].V) do
+        if data.Series[s].Has[i] then
+        begin
+          any := True;
+          lo := Min(lo, data.Series[s].V[i]);
+          hi := Max(hi, data.Series[s].V[i]);
+        end;
+    cx := (x0 + x1) / 2;
+    cy := (y0 + y1) / 2;
+    labW := 0;
+    for i := 0 to n - 1 do labW := Max(labW, lay.Width(data.Cats[i], LabelSize));
+    labW := Min(labW, (x1 - x0) * 0.22);
+    rad := Min((x1 - x0) / 2 - labW - 8, (y1 - y0) / 2 - LabelSize - 6);
+    if not any or (rad < 10) then
+    begin
+      lay.Text(cx, cy, 'No data', LabelSize, 0);
+      exit;
+    end;
+    vs := NiceScale(lo, hi, Max(2, Min(6, Trunc(rad / 24))));
+    ticks := Round((vs.Hi - vs.Lo) / vs.Step);
+    for k := 1 to ticks do
+      for i := 0 to n - 1 do Join(Spoke(i, vs.Lo + k * vs.Step), Spoke((i + 1) mod n, vs.Lo + k * vs.Step), ccGrid, 1);
+    for i := 0 to n - 1 do
+    begin
+      Join(P(cx, cy), Spoke(i, vs.Hi), ccGrid, 1);
+      a := -Pi / 2 + i * 2 * Pi / n;
+      if Cos(a) > 0.2 then j := -1 else if Cos(a) < -0.2 then j := 1 else j := 0;
+      lay.Text(cx + (rad + 6) * Cos(a), cy + (rad + 9) * Sin(a), lay.Fit(data.Cats[i], LabelSize, labW + 2), LabelSize, j);
+    end;
+    for k := 0 to ticks do
+    begin
+      t := vs.Lo + k * vs.Step;
+      lay.Text(cx - 4, Spoke(0, t).Y, NumText(t, data.ValueFormat, vs.Step), LabelSize - 1, 1);
+    end;
+    for s := 0 to High(data.Series) do
+    begin
+      pts := nil;
+      for i := 0 to n - 1 do
+      begin
+        if (i > High(data.Series[s].V)) or not data.Series[s].Has[i] then continue;
+        k := (i + 1) mod n;
+        v := data.Series[s].V[i];
+        if (k <= High(data.Series[s].V)) and data.Series[s].Has[k] then
+          Join(Spoke(i, v), Spoke(k, data.Series[s].V[k]), data.Series[s].Color, 2);
+        lay.Add(dkDot, Spoke(i, v).X, Spoke(i, v).Y, 3, 0, data.Series[s].Color);
+        if d.Labels then lay.Text(Spoke(i, v).X, Spoke(i, v).Y - 9, NumText(v, data.ValueFormat, 0), LabelSize, 0);
+      end;
     end;
   end;
 
@@ -634,7 +790,9 @@ var
     s, i, n, k, ticks, every: Integer;
     lo, hi, xlo, xhi, pos, neg, v, t, px, py, band, bw, base, gx, gy, labW, catW, lastX, lastY: Double;
     vs, xsc: TScale;
-    horizontal, stacked, scatter, have, any: Boolean;
+    horizontal, stacked, scatter, bubble, stock, have, any: Boolean;
+    bars, ohlc: Integer;
+    maxSize, maxRad, rad: Double;
     sumPos, sumNeg: array of Double;
     pts: array of TDrawPoint;
     catTitle, valTitle, leftTitle, bottomTitle, txt: string;
@@ -668,8 +826,19 @@ var
 
   begin
     horizontal := d.Kind = ckBar;
-    scatter := d.Kind = ckScatter;
-    stacked := d.Stacked and (d.Kind in [ckColumn, ckBar, ckArea]);
+    scatter := d.Kind in [ckScatter, ckBubble];
+    bubble := d.Kind = ckBubble;
+    stock := d.Kind = ckStock;
+    stacked := d.Stacked and (d.Kind in [ckColumn, ckBar, ckArea, ckColumnLine]);
+    { the series drawn as columns: all of them, but for the last of a column and line chart }
+    bars := Length(data.Series);
+    if (d.Kind = ckColumnLine) and (bars > 1) then Dec(bars);
+    if stock and (Length(data.Series) < 3) then
+    begin
+      lay.Text((x0 + x1) / 2, (y0 + y1) / 2, 'Needs high, low and close', LabelSize, 0);
+      exit;
+    end;
+    ohlc := Ord(stock and (Length(data.Series) >= 4));
     n := data.Points;
     lo := 0; hi := 0; xlo := 0; xhi := 0;
     any := False;
@@ -680,7 +849,7 @@ var
       begin
         if not data.Series[s].Has[i] then continue;
         v := data.Series[s].V[i];
-        if stacked then
+        if stacked and (s < bars) then
         begin
           if v >= 0 then sumPos[i] := sumPos[i] + v else sumNeg[i] := sumNeg[i] + v;
         end
@@ -703,12 +872,30 @@ var
     end;
     if stacked then
       for i := 0 to n - 1 do begin hi := Max(hi, sumPos[i]); lo := Min(lo, sumNeg[i]); end;
-    if not scatter then begin lo := Min(lo, 0); hi := Max(hi, 0); end
+    if stock then
+    begin
+      { prices: only the range they cover }
+      t := (hi - lo) * 0.05;
+      lo := lo - t;
+      hi := hi + t;
+    end
+    else if not scatter then begin lo := Min(lo, 0); hi := Max(hi, 0); end
     else
     begin
       { a scatter need not start at zero, but does when the values are near it }
       if (lo > 0) and (lo < hi * 0.5) then lo := 0;
       if (hi < 0) and (hi > lo * 0.5) then hi := 0;
+    end;
+    maxSize := 0;
+    if bubble then
+      for s := 0 to High(data.Series) do
+        for i := 0 to High(data.Series[s].V) do
+          if data.Series[s].Has[i] then maxSize := Max(maxSize, data.Series[s].Size[i]);
+
+    if bubble then
+    begin
+      t := (hi - lo) * 0.12; lo := lo - t * Ord(lo <> 0); hi := hi + t;
+      t := (xhi - xlo) * 0.12; if t = 0 then t := 1; xlo := xlo - t; xhi := xhi + t;
     end;
 
     if horizontal then begin leftTitle := d.XTitle; bottomTitle := d.YTitle; end
@@ -805,14 +992,14 @@ var
 
     base := VPos(EnsureRange(0, vs.Lo, vs.Hi));
     case d.Kind of
-      ckColumn, ckBar:
+      ckColumn, ckBar, ckColumnLine:
         begin
-          k := Max(1, Length(data.Series));
+          k := Max(1, bars);
           if stacked then bw := band * 0.65 else bw := band * 0.75 / k;
           for i := 0 to n - 1 do
           begin
             pos := 0; neg := 0;
-            for s := 0 to High(data.Series) do
+            for s := 0 to bars - 1 do
             begin
               if (i > High(data.Series[s].V)) or not data.Series[s].Has[i] then continue;
               v := data.Series[s].V[i];
@@ -885,6 +1072,49 @@ var
             end;
           end;
         end;
+      ckStock:
+        for i := 0 to n - 1 do
+        begin
+          { high and low are the two after the open, or the first two; the close comes last }
+          have := True;
+          for s := 0 to 2 + ohlc do
+            if (i > High(data.Series[s].V)) or not data.Series[s].Has[i] then have := False;
+          if not have then continue;
+          px := CatPos(i);
+          bw := Max(2, Min(14, band * 0.55));
+          v := data.Series[2 + ohlc].V[i];
+          lay.Add(dkLine, px, VPos(data.Series[ohlc].V[i]), px, VPos(data.Series[ohlc + 1].V[i]), ccAxis);
+          if ohlc = 1 then
+          begin
+            t := data.Series[0].V[i];
+            if v >= t then k := Rising else k := Falling;
+            lay.Add(dkRect, px - bw / 2, VPos(Max(t, v)), px + bw / 2, Max(VPos(Min(t, v)), VPos(Max(t, v)) + 1), k);
+          end
+          else
+          begin
+            k := lay.Add(dkLine, px, VPos(v), px + bw / 2 + 1, VPos(v), ccText);
+            lay.L[k].Width := 2;
+          end;
+          if d.Labels then lay.Text(px, VPos(data.Series[ohlc].V[i]) - 8, NumText(v, data.ValueFormat, 0), LabelSize, 0);
+        end;
+      ckBubble:
+        begin
+          maxRad := Max(6, Min(x1 - x0, y1 - y0) / 9);
+          for s := 0 to High(data.Series) do
+            for i := 0 to High(data.Series[s].V) do
+            begin
+              if not data.Series[s].Has[i] or (data.Series[s].Size[i] <= 0) or (maxSize <= 0) then continue;
+              v := data.Series[s].V[i];
+              { the area, not the width, grows with the size }
+              rad := maxRad * Sqrt(data.Series[s].Size[i] / maxSize);
+              px := XPos(data.Series[s].X[i]);
+              py := VPos(v);
+              SetLength(pts, 36);
+              for k := 0 to 35 do pts[k] := P(px + rad * Cos(k * Pi / 18), py + rad * Sin(k * Pi / 18));
+              lay.Poly(pts, data.Series[s].Color, 170);
+              if d.Labels then lay.Text(px, py, NumText(v, data.ValueFormat, 0), LabelSize, 0);
+            end;
+        end;
       ckLine, ckScatter:
         for s := 0 to High(data.Series) do
         begin
@@ -908,6 +1138,29 @@ var
             if d.Labels then lay.Text(px, py - 9, NumText(v, data.ValueFormat, 0), LabelSize, 0);
           end;
         end;
+    end;
+
+    if (d.Kind = ckColumnLine) and (bars < Length(data.Series)) then
+    begin
+      s := High(data.Series);
+      have := False;
+      lastX := 0; lastY := 0;
+      for i := 0 to High(data.Series[s].V) do
+      begin
+        if not data.Series[s].Has[i] then begin have := False; continue; end;
+        v := data.Series[s].V[i];
+        px := CatPos(i);
+        py := VPos(v);
+        if have then
+        begin
+          k := lay.Add(dkLine, lastX, lastY, px, py, data.Series[s].Color);
+          lay.L[k].Width := 2.5;
+        end;
+        have := True;
+        lastX := px; lastY := py;
+        if n <= 40 then Dot(px, py, data.Series[s].Color);
+        if d.Labels then lay.Text(px, py - 9, NumText(v, data.ValueFormat, 0), LabelSize, 0);
+      end;
     end;
 
     { the axis lines, over the marks }
@@ -939,11 +1192,12 @@ begin
     end;
     names := nil;
     colors := nil;
-    if d.Kind = ckPie then
+    if d.Kind in [ckPie, ckDoughnut] then
     begin
+      { the slices are what the legend names }
       if Length(data.Series) > 0 then
         for i := 0 to High(data.Series[0].V) do
-          if data.Series[0].Has[i] and (data.Series[0].V[i] > 0) then
+          if (d.Kind = ckDoughnut) or (data.Series[0].Has[i] and (data.Series[0].V[i] > 0)) then
           begin
             k := Length(names);
             SetLength(names, k + 1);
@@ -951,6 +1205,15 @@ begin
             names[k] := data.Cats[i];
             colors[k] := ChartColor(i);
           end;
+    end
+    else if d.Kind = ckStock then
+    begin
+      if Length(data.Series) >= 4 then
+      begin
+        SetLength(names, 2); SetLength(colors, 2);
+        names[0] := 'Rising'; colors[0] := Rising;
+        names[1] := 'Falling'; colors[1] := Falling;
+      end;
     end
     else
     begin
@@ -964,7 +1227,12 @@ begin
     end;
     Legend;
     if (x1 - x0 > 20) and (y1 - y0 > 20) then
-      if d.Kind = ckPie then Pie else Axes;
+      case d.Kind of
+        ckPie, ckDoughnut: Pie;
+        ckRadar: if data.Points > 2 then Radar else lay.Text((x0 + x1) / 2, (y0 + y1) / 2, 'Needs three points or more', LabelSize, 0);
+      else
+        Axes;
+      end;
     SetLength(lay.L, lay.N);
     Result := lay.L;
   finally

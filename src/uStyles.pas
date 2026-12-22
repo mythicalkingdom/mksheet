@@ -116,7 +116,7 @@ type
 
   TQueryDefArray = array of TQueryDef;
 
-  TChartKind = (ckColumn, ckBar, ckLine, ckArea, ckPie, ckScatter);
+  TChartKind = (ckColumn, ckBar, ckLine, ckArea, ckPie, ckScatter, ckColumnLine, ckDoughnut, ckRadar, ckBubble, ckStock);
   TChartLegend = (lgNone, lgRight, lgBottom, lgTop);
 
   { cells a chart takes its data from: of the sheet with the number SheetId.  R1 = 0: none }
@@ -129,7 +129,8 @@ type
     NameRef: TChartRef;          { the cell that names the series ... }
     NameText: string;            { ... or a name of its own when there is no cell ('' : "Series n") }
     Values: TChartRef;           { one row or one column }
-    XValues: TChartRef;          { scatter only: the x of each value }
+    XValues: TChartRef;          { scatter and bubble: the x of each value }
+    Sizes: TChartRef;            { bubble only: how big each mark is }
     Color: Integer;              { $RRGGBB, -1: the next of the palette }
   end;
   TChartSeriesArray = array of TChartSeries;
@@ -875,6 +876,7 @@ begin
       Shift(FCharts[i].Series[j].NameRef);
       Shift(FCharts[i].Series[j].Values);
       Shift(FCharts[i].Series[j].XValues);
+      Shift(FCharts[i].Series[j].Sizes);
     end;
   end;
 end;
@@ -890,7 +892,7 @@ begin
     for j := 0 to High(FCharts[i].Series) do
       with FCharts[i].Series[j] do
         if ((Values.R1 > 0) and (Values.SheetId = sheetId)) or ((NameRef.R1 > 0) and (NameRef.SheetId = sheetId)) or
-          ((XValues.R1 > 0) and (XValues.SheetId = sheetId)) then exit(True);
+          ((XValues.R1 > 0) and (XValues.SheetId = sheetId)) or ((Sizes.R1 > 0) and (Sizes.SheetId = sheetId)) then exit(True);
   end;
 end;
 

@@ -87,10 +87,9 @@ end;
 { False: a kind of chart this program does not have }
 function ParseChartPart(book: TWorkbook; host: TSheet; doc: TXMLDocument; var d: TChartDef): Boolean;
 var
-  chart, area, plot, n, k, t: TDOMNode;
+  chart, area, plot, first, n: TDOMNode;
   tag, pos, v: string;
-  s: TChartSeries;
-  color: Integer;
+  columns, lines: Boolean;
 
   function RefOf(node: TDOMNode): TChartRef;
   var
@@ -107,82 +106,127 @@ var
     Result := (node <> nil) and (KidVal(node, 'showVal') = '1');
   end;
 
+  { the series of one chart of the plot area }
+  procedure ReadPlot(plot: TDOMNode; asLine: Boolean);
+  var
+    n, k, t: TDOMNode;
+    v: string;
+    s: TChartSeries;
+    color: Integer;
+  begin
+    v := KidVal(plot, 'grouping');
+    if (d.Kind in [ckColumn, ckBar, ckArea, ckColumnLine]) and ((v = 'stacked') or (v = 'percentStacked')) then d.Stacked := True;
+    if Flag(Kid(plot, 'dLbls')) then d.Labels := True;
+    n := plot.FirstChild;
+    while n <> nil do
+    begin
+      if (n.NodeType = ELEMENT_NODE) and (Local(n) = 'ser') and (Length(d.Series) < MaxChartSeries) then
+      begin
+        s := Default(TChartSeries);
+        s.NameRef := NoChartRef;
+        s.XValues := NoChartRef;
+        s.Sizes := NoChartRef;
+        s.Color := -1;
+        t := Kid(n, 'tx');
+        if t <> nil then
+          if Kid(t, 'strRef/f') <> nil then s.NameRef := RefOf(t)
+          else s.NameText := RunText(t);
+        if d.Kind in [ckScatter, ckBubble] then
+        begin
+          s.XValues := RefOf(Kid(n, 'xVal'));
+          s.Values := RefOf(Kid(n, 'yVal'));
+          if d.Kind = ckBubble then s.Sizes := RefOf(Kid(n, 'bubbleSize'));
+        end
+        else
+        begin
+          s.Values := RefOf(Kid(n, 'val'));
+          if d.Categories.R1 = 0 then d.Categories := RefOf(Kid(n, 'cat'));
+        end;
+        if not (d.Kind in [ckPie, ckDoughnut, ckStock]) then
+        begin
+          if (d.Kind in [ckLine, ckRadar]) or asLine then k := Kid(n, 'spPr/ln/solidFill/srgbClr')
+          else if d.Kind = ckScatter then k := Kid(n, 'marker/spPr/solidFill/srgbClr')
+          else k := Kid(n, 'spPr/solidFill/srgbClr');
+          if k <> nil then
+          begin
+            color := StrToIntDef('$' + Attr(k, 'val'), -1);
+            if color <> ChartColor(Length(d.Series)) then s.Color := color;
+          end;
+        end;
+        if Flag(Kid(n, 'dLbls')) then d.Labels := True;
+        if s.Values.R1 > 0 then
+        begin
+          SetLength(d.Series, Length(d.Series) + 1);
+          d.Series[High(d.Series)] := s;
+        end;
+      end;
+      n := n.NextSibling;
+    end;
+  end;
+
 begin
   Result := False;
   chart := Kid(doc.DocumentElement, 'chart');
   area := Kid(chart, 'plotArea');
   if area = nil then exit;
+  { a plot area may hold several charts over the same axes: columns and a line is the one such mix there is here }
+  first := nil;
+  columns := False;
+  lines := False;
   plot := area.FirstChild;
   while plot <> nil do
   begin
     if plot.NodeType = ELEMENT_NODE then
     begin
       tag := Local(plot);
-      if Copy(tag, Length(tag) - 4, 5) = 'Chart' then break;
+      if Copy(tag, Length(tag) - 4, 5) = 'Chart' then
+      begin
+        if first = nil then first := plot;
+        if ((tag = 'barChart') or (tag = 'bar3DChart')) and (KidVal(plot, 'barDir') <> 'bar') then columns := True;
+        if tag = 'lineChart' then lines := True;
+      end;
     end;
     plot := plot.NextSibling;
   end;
-  if plot = nil then exit;
-  if tag = 'barChart' then
+  if first = nil then exit;
+  tag := Local(first);
+  if columns and lines then
   begin
-    if KidVal(plot, 'barDir') = 'bar' then d.Kind := ckBar else d.Kind := ckColumn;
+    d.Kind := ckColumnLine;
+    tag := 'barChart';
   end
-  else if tag = 'lineChart' then d.Kind := ckLine
-  else if tag = 'areaChart' then d.Kind := ckArea
-  else if (tag = 'pieChart') or (tag = 'doughnutChart') or (tag = 'pie3DChart') then d.Kind := ckPie
+  else if (tag = 'barChart') or (tag = 'bar3DChart') then
+  begin
+    if KidVal(first, 'barDir') = 'bar' then d.Kind := ckBar else d.Kind := ckColumn;
+  end
+  else if (tag = 'lineChart') or (tag = 'line3DChart') then d.Kind := ckLine
+  else if (tag = 'areaChart') or (tag = 'area3DChart') then d.Kind := ckArea
+  else if (tag = 'pieChart') or (tag = 'pie3DChart') then d.Kind := ckPie
+  else if tag = 'doughnutChart' then d.Kind := ckDoughnut
+  else if tag = 'radarChart' then d.Kind := ckRadar
   else if tag = 'scatterChart' then d.Kind := ckScatter
-  else if tag = 'bar3DChart' then
-  begin
-    if KidVal(plot, 'barDir') = 'bar' then d.Kind := ckBar else d.Kind := ckColumn;
-  end
-  else if tag = 'line3DChart' then d.Kind := ckLine
-  else if tag = 'area3DChart' then d.Kind := ckArea
+  else if tag = 'bubbleChart' then d.Kind := ckBubble
+  else if tag = 'stockChart' then d.Kind := ckStock
   else exit;
-  v := KidVal(plot, 'grouping');
-  d.Stacked := (d.Kind in [ckColumn, ckBar, ckArea]) and ((v = 'stacked') or (v = 'percentStacked'));
-  d.Labels := Flag(Kid(plot, 'dLbls'));
-  n := plot.FirstChild;
-  while n <> nil do
+  { columns first, so that the line stays the last series }
+  plot := area.FirstChild;
+  while plot <> nil do
   begin
-    if (n.NodeType = ELEMENT_NODE) and (Local(n) = 'ser') and (Length(d.Series) < MaxChartSeries) then
+    if (plot.NodeType = ELEMENT_NODE) and ((plot = first) or (d.Kind = ckColumnLine)) then
     begin
-      s := Default(TChartSeries);
-      s.NameRef := NoChartRef;
-      s.XValues := NoChartRef;
-      s.Color := -1;
-      t := Kid(n, 'tx');
-      if t <> nil then
-        if Kid(t, 'strRef/f') <> nil then s.NameRef := RefOf(t)
-        else s.NameText := RunText(t);
-      if d.Kind = ckScatter then
-      begin
-        s.XValues := RefOf(Kid(n, 'xVal'));
-        s.Values := RefOf(Kid(n, 'yVal'));
-      end
-      else
-      begin
-        s.Values := RefOf(Kid(n, 'val'));
-        if d.Categories.R1 = 0 then d.Categories := RefOf(Kid(n, 'cat'));
-      end;
-      if d.Kind <> ckPie then
-      begin
-        if d.Kind = ckLine then k := Kid(n, 'spPr/ln/solidFill/srgbClr')
-        else if d.Kind = ckScatter then k := Kid(n, 'marker/spPr/solidFill/srgbClr')
-        else k := Kid(n, 'spPr/solidFill/srgbClr');
-        if k <> nil then
-        begin
-          color := StrToIntDef('$' + Attr(k, 'val'), -1);
-          if color <> ChartColor(Length(d.Series)) then s.Color := color;
-        end;
-      end;
-      if Flag(Kid(n, 'dLbls')) then d.Labels := True;
-      if s.Values.R1 > 0 then
-      begin
-        SetLength(d.Series, Length(d.Series) + 1);
-        d.Series[High(d.Series)] := s;
-      end;
+      tag := Local(plot);
+      if (d.Kind <> ckColumnLine) or (tag = 'barChart') or (tag = 'bar3DChart') then ReadPlot(plot, False);
     end;
-    n := n.NextSibling;
+    plot := plot.NextSibling;
+  end;
+  if d.Kind = ckColumnLine then
+  begin
+    plot := area.FirstChild;
+    while plot <> nil do
+    begin
+      if (plot.NodeType = ELEMENT_NODE) and (Local(plot) = 'lineChart') then ReadPlot(plot, True);
+      plot := plot.NextSibling;
+    end;
   end;
   if Length(d.Series) = 0 then exit;
 
@@ -195,7 +239,7 @@ begin
     begin
       v := RunText(Kid(n, 'title/tx'));
       pos := KidVal(n, 'axPos');
-      if (Local(n) <> 'valAx') or ((d.Kind = ckScatter) and ((pos = 'b') or (pos = 't'))) then d.XTitle := v
+      if (Local(n) <> 'valAx') or ((d.Kind in [ckScatter, ckBubble]) and ((pos = 'b') or (pos = 't'))) then d.XTitle := v
       else d.YTitle := v;
     end;
     n := n.NextSibling;

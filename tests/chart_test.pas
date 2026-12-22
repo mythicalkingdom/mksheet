@@ -72,6 +72,114 @@ var
   k: TChartKind;
   lg: TChartLegend;
   fn: string;
+{ the further kinds: made from blocks of cells, and through both file formats }
+procedure MoreKinds;
+const
+  Kinds: array[0..5] of TChartKind = (ckColumnLine, ckDoughnut, ckRadar, ckBubble, ckStock, ckStock);
+var
+  book: TWorkbook;
+  calc: TCalc;
+  sh: TSheet;
+  d: TChartDef;
+  i, r, c, id: Integer;
+  g: TRange;
+  inRows, fr, fc: Boolean;
+  fn, what, keep: string;
+  pass: Integer;
+
+  procedure Row(r, c: Integer; const cells: array of string);
+  var
+    k: Integer;
+  begin
+    for k := 0 to High(cells) do sh.Put(r, c + k, cells[k]);
+  end;
+
+  procedure Verify;
+  var
+    i: Integer;
+    d: TChartDef;
+    what: string;
+  begin
+    sh := book[0];
+    Check(sh.Layout.ChartCount = 6, fn + ': six more charts: ' + IntToStr(sh.Layout.ChartCount));
+    if sh.Layout.ChartCount <> 6 then exit;
+    for i := 0 to 5 do
+    begin
+      d := sh.Layout.Chart(i);
+      what := ExtractFileExt(fn) + ' ' + ChartKindNames[Kinds[i]] + ' ' + IntToStr(i);
+      Check(d.Kind = Kinds[i], what + ': kind, got ' + ChartKindNames[d.Kind]);
+      case i of
+        0: Check((Length(d.Series) = 3) and (d.Series[2].Values.C1 = 4) and (d.Series[0].Values.C1 = 2) and (d.Series[2].Color = -1),
+             what + ': the line stays last');
+        1: Check((Length(d.Series) = 3) and (d.Categories.R2 = 4), what + ': three rings');
+        2: Check((Length(d.Series) = 3) and (d.Series[1].NameRef.C1 = 3), what + ': series');
+        3: Check((Length(d.Series) = 2) and (d.Series[0].XValues.C1 = 7) and (d.Series[0].Values.C1 = 8) and (d.Series[0].Sizes.C1 = 9) and
+             (d.Series[1].XValues.C1 = 7) and (d.Series[1].Values.C1 = 10) and (d.Series[1].Sizes.C1 = 11) and (d.Series[1].NameRef.C1 = 10),
+             what + ': x, y and sizes');
+        4: Check((Length(d.Series) = 4) and (d.Series[0].Values.C1 = 2) and (d.Series[1].Values.C1 = 3) and (d.Series[2].Values.C1 = 4) and
+             (d.Series[3].Values.C1 = 5), what + ': open, high, low, close in order');
+        5: Check((Length(d.Series) = 3) and (d.Series[0].Values.C1 = 3) and (d.Series[1].Values.C1 = 4) and (d.Series[2].Values.C1 = 5),
+             what + ': high, low, close in order');
+      end;
+    end;
+  end;
+
+begin
+  book := TWorkbook.Create;
+  book.Add('More');
+  calc := TCalc.CreateBook(book);
+  sh := book[0];
+  Row(1, 1, ['Month', 'North', 'South', 'Target']);
+  Row(2, 1, ['Jan', '10', '20', '25']);
+  Row(3, 1, ['Feb', '30', '15', '32']);
+  Row(4, 1, ['Mar', '25', '18', '40']);
+  Row(1, 7, ['x', 'Apples', 'size', 'Pears', 'size']);
+  Row(2, 7, ['1', '10', '3', '20', '5']);
+  Row(3, 7, ['2', '25', '9', '12', '2']);
+  Row(4, 7, ['4', '18', '6', '30', '8']);
+  Row(7, 1, ['Day', 'Open', 'High', 'Low', 'Close']);
+  Row(8, 1, ['Mon', '50', '58', '47', '55']);
+  Row(9, 1, ['Tue', '55', '57', '49', '51']);
+  Row(10, 1, ['Wed', '51', '63', '50', '62']);
+  Row(11, 1, ['Thu', '62', '66', '58', '59']);
+  calc.Recalc;
+  for i := 0 to 5 do
+  begin
+    d := NewChart(Kinds[i]);
+    case i of
+      0, 1, 2: g := NormRange(1, 1, 4, 4);
+      3: g := NormRange(1, 7, 4, 11);
+      4: g := NormRange(7, 1, 11, 5);
+    else g := NormRange(7, 3, 11, 5);
+    end;
+    ChartFromBlock(sh, g, False, True, (i < 3) or (i = 4), d);
+    if Kinds[i] = ckStock then d.Legend := lgBottom;
+    Check(ChartToBlock(d, id, g, inRows, fr, fc) and (g.C2 >= 4) and not inRows and fr, ChartKindNames[Kinds[i]] + ': back to its block');
+    d.Name := 'M' + IntToStr(i);
+    d.Title := ChartKindNames[Kinds[i]];
+    d.Row := 13 + i * 15; d.Col := 1; d.W := 300; d.H := 200;
+    sh.Layout.AddChart(d);
+  end;
+  for pass := 0 to 1 do
+  begin
+    if pass = 0 then fn := GetTempDir + 'chart_more_' + IntToStr(Random(1000000)) + '.ods'
+    else fn := ChangeFileExt(fn, '.xlsx');
+    if pass = 0 then SaveOds(book, fn) else SaveXlsx(book, fn);
+    keep := ParamStr(3 + pass);
+    calc.Free;
+    book.Free;
+    book := TWorkbook.Create;
+    book.Add('x');
+    calc := TCalc.CreateBook(book);
+    if pass = 0 then LoadOds(book, fn) else LoadXlsx(book, fn);
+    calc.Recalc;
+    if keep = '' then DeleteFile(fn) else RenameFile(fn, keep);
+    Verify;
+  end;
+  calc.Free;
+  book.Free;
+end;
+
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -115,7 +223,7 @@ begin
   Check(HasText(l, '-20') or HasText(l, '-10'), 'the axis goes below zero');
 
   { every kind, stacked or not, every legend place, big and tiny, stays inside }
-  for k := Low(TChartKind) to High(TChartKind) do
+  for k := ckColumn to ckScatter do
     for lg := Low(TChartLegend) to High(TChartLegend) do
     begin
       d.Kind := k;
@@ -195,7 +303,7 @@ begin
   while sh.Layout.ChartCount > 0 do sh.Layout.DeleteChart(0);
   while s2.Layout.ChartCount > 0 do s2.Layout.DeleteChart(0);
   book.Rename(sh, 'My ''data''');
-  for k := Low(TChartKind) to High(TChartKind) do
+  for k := ckColumn to ckScatter do
   begin
     d := NewChart(k);
     ChartFromBlock(sh, NormRange(1, 1, 4, 3), False, True, True, d);
@@ -284,6 +392,7 @@ begin
   calc.Free;
   book.Free;
   m.Free;
+  MoreKinds;
   WriteLn(Total - Fails, '/', Total, ' checks passed');
   if Fails > 0 then Halt(1);
 end.

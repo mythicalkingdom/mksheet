@@ -39,7 +39,8 @@ var
   cls, dim, pos, styleName, v: string;
   s: TChartSeries;
   i: Integer;
-  labels: Boolean;
+  labels, asLine: Boolean;
+  lineAt: Integer;
 
   { a property of a chart style, whichever group of properties it is in }
   function Prop(const style, what: string): string;
@@ -87,8 +88,12 @@ begin
   end
   else if cls = 'chart:line' then d.Kind := ckLine
   else if cls = 'chart:area' then d.Kind := ckArea
-  else if (cls = 'chart:circle') or (cls = 'chart:ring') then d.Kind := ckPie
+  else if cls = 'chart:circle' then d.Kind := ckPie
+  else if cls = 'chart:ring' then d.Kind := ckDoughnut
   else if cls = 'chart:scatter' then d.Kind := ckScatter
+  else if (cls = 'chart:radar') or (cls = 'chart:filled-radar') then d.Kind := ckRadar
+  else if cls = 'chart:bubble' then d.Kind := ckBubble
+  else if cls = 'chart:stock' then d.Kind := ckStock
   else exit;                                      { a kind there is none of here }
   d.Stacked := (Prop(styleName, 'chart:stacked') = 'true') or (Prop(styleName, 'chart:percentage') = 'true');
   labels := Prop(styleName, 'chart:data-label-number') = 'value';
@@ -102,6 +107,7 @@ begin
   end;
   d.Categories := NoChartRef;
   d.Series := nil;
+  lineAt := -1;
   n := plot.FirstChild;
   while n <> nil do
   begin
@@ -119,25 +125,57 @@ begin
     else if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'chart:series') and (Length(d.Series) < MaxChartSeries) then
     begin
       s := Default(TChartSeries);
+      asLine := (d.Kind = ckColumn) and (Attr(n, 'chart:class') = 'chart:line');
       s.Values := ParseOdsRange(book, host, Attr(n, 'chart:values-cell-range-address'));
       s.NameRef := ParseOdsRange(book, host, Attr(n, 'chart:label-cell-address'));
       k := ChildElement(n, 'chart:domain');
-      if k <> nil then s.XValues := ParseOdsRange(book, host, Attr(k, 'table:cell-range-address'))
+      if d.Kind = ckBubble then
+      begin
+        { the values are the sizes; the first domain is y, the second (or the first series') x }
+        s.Sizes := s.Values;
+        s.XValues := NoChartRef;
+        if k <> nil then
+        begin
+          s.Values := ParseOdsRange(book, host, Attr(k, 'table:cell-range-address'));
+          m := k.NextSibling;
+          while (m <> nil) and (UTF8Encode(m.NodeName) <> 'chart:domain') do m := m.NextSibling;
+          if m <> nil then s.XValues := ParseOdsRange(book, host, Attr(m, 'table:cell-range-address'))
+          else if Length(d.Series) > 0 then s.XValues := d.Series[0].XValues;
+        end;
+      end
+      else if k <> nil then s.XValues := ParseOdsRange(book, host, Attr(k, 'table:cell-range-address'))
       else if (d.Kind = ckScatter) and (Length(d.Series) > 0) then s.XValues := d.Series[0].XValues   { later series share it }
       else s.XValues := NoChartRef;
       styleName := Attr(n, 'chart:style-name');
-      if d.Kind in [ckLine, ckScatter] then v := Prop(styleName, 'svg:stroke-color') else v := Prop(styleName, 'draw:fill-color');
+      if (d.Kind in [ckLine, ckScatter, ckRadar]) or asLine then v := Prop(styleName, 'svg:stroke-color') else v := Prop(styleName, 'draw:fill-color');
       s.Color := TextToColor(v);
-      if s.Color = ChartColor(Length(d.Series)) then s.Color := -1;
+      if (s.Color = ChartColor(Length(d.Series))) or (d.Kind = ckStock) then s.Color := -1;
       if Prop(styleName, 'chart:data-label-number') = 'value' then labels := True;
       if s.Values.R1 > 0 then
       begin
         i := Length(d.Series);
         SetLength(d.Series, i + 1);
         d.Series[i] := s;
+        if asLine then lineAt := i;
       end;
     end;
     n := n.NextSibling;
+  end;
+  if (lineAt >= 0) and (Length(d.Series) > 1) then
+  begin
+    { a column chart with a line: here the line is the last series }
+    d.Kind := ckColumnLine;
+    s := d.Series[lineAt];
+    for i := lineAt to High(d.Series) - 1 do d.Series[i] := d.Series[i + 1];
+    d.Series[High(d.Series)] := s;
+  end;
+  if (d.Kind = ckStock) and (Length(d.Series) >= 3) then
+  begin
+    { open, low, high, close in the file: high comes before low here }
+    i := Ord(Length(d.Series) >= 4);
+    s := d.Series[i];
+    d.Series[i] := d.Series[i + 1];
+    d.Series[i + 1] := s;
   end;
   d.Labels := labels;
   Result := Length(d.Series) > 0;
