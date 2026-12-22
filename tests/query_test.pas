@@ -3,6 +3,7 @@ program query_test;
 uses Classes, SysUtils, Process, uSheet, uWorkbook, uStyles, uCellHelper, uQuery, uQuerySqlite, uOds, uUndo, uFormula;
 
 var
+  hr: THelperRun;
   passed, total: Integer;
 
 procedure Check(ok: Boolean; const what: string);
@@ -132,6 +133,15 @@ begin
   s.Put(5, 2, '''a');
 
   f := GetTempDir + 'mksheet_query_test.ods';
+  hr := Default(THelperRun);
+  hr.Helper := 'Example "x" & <y>'; hr.Action := 'now'; hr.Caption := 'Time Stamp';
+  hr.R := 10; hr.C := 2; hr.Rows := 3; hr.Cols := 2;
+  hr.InR := 10; hr.InC := 2; hr.InRows := 1; hr.InCols := 1;
+  hr.Sent := '{"cells":'#10'[1]}';
+  s.Layout.AddRun(hr);
+  hr.R := 20; hr.Sent := ''; hr.InR := 30;
+  s.Layout.AddRun(hr);
+  Check(s.Layout.RunCount = 2, 'two helper blocks');
   SaveOds(b, f);
   b2 := TWorkbook.Create;
   b2.Add('x');
@@ -145,6 +155,19 @@ begin
     Check((Length(e.Params) = 1) and (e.Params[0].Source = '$B$1') and e.Params[0].EmptyNull, 'parameter back');
     Check((e.Built = d.Built) and (e.BuiltSql = d.BuiltSql), 'the builder''s choices and SQL back');
     Check(not b2[0].Layout.AutoOn, 'not taken for an AutoFilter');
+  end;
+  Check(b2[0].Layout.RunCount = 2, 'helper blocks saved');
+  if b2[0].Layout.RunCount = 2 then
+  begin
+    hr := b2[0].Layout.HelperRun(0);
+    Check((hr.Helper = 'Example "x" & <y>') and (hr.Action = 'now') and (hr.Caption = 'Time Stamp') and
+      (hr.Sent = '{"cells":'#10'[1]}') and (hr.R = 10) and (hr.Cols = 2), 'a helper block back');
+    b2[0].Layout.InsertLines(True, 1, 2);
+    Check((b2[0].Layout.HelperRun(0).R = 12) and (b2[0].Layout.HelperRun(1).InR = 32), 'helper blocks move with rows');
+    b2[0].Layout.DeleteLines(True, 32, 32);
+    Check(b2[0].Layout.RunCount = 1, 'a block whose input is gone goes too');
+    b2[0].Layout.AddRun(b2[0].Layout.HelperRun(0));
+    Check(b2[0].Layout.RunCount = 1, 'a new block takes the place of one it covers');
   end;
   b2.Free;
   DeleteFile(f);

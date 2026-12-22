@@ -119,6 +119,17 @@ type
 
   TQueryDefArray = array of TQueryDef;
 
+  { a block that a helper program filled, kept so that it can be run again.  Helper and Action are names, never a
+    command: only a helper the user has set up is run.  (R, C) and Rows, Cols are the block.  Sent is the request of
+    the first run, sent again as it is; '' when the input is the cells (InR, InC) by (InRows, InCols) as they are. }
+  THelperRun = record
+    Helper, Action, Caption: string;
+    R, C, Rows, Cols: Integer;
+    InR, InC, InRows, InCols: Integer;
+    Sent: string;
+  end;
+  THelperRunArray = array of THelperRun;
+
   TChartKind = (ckColumn, ckBar, ckLine, ckArea, ckPie, ckScatter, ckColumnLine, ckDoughnut, ckRadar, ckBubble, ckStock);
   TChartTrend = (trNone, trLinear, trExponential, trLogarithmic, trPower, trAverage);
   TChartLegend = (lgNone, lgRight, lgBottom, lgTop);
@@ -176,8 +187,10 @@ type
     FVals: array of TValRule;
     FNotes: array of TNote;
     FQueries: array of TQueryDef;
+    FRuns: THelperRunArray;
     FCharts: array of TChartDef;
     FOwnTable: Boolean;
+    procedure RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -246,6 +259,13 @@ type
     procedure SetQuery(i: Integer; const q: TQueryDef);
     procedure DeleteQuery(i: Integer);
     function QueryAt(r, c: Integer): Integer;               { the query whose block holds the cell, or -1 }
+    function RunCount: Integer;                             { blocks filled by helper programs }
+    function HelperRun(i: Integer): THelperRun;
+    function RunList: THelperRunArray;                      { a copy, for Undo }
+    procedure SetRunList(const list: THelperRunArray);
+    procedure AddRun(const run: THelperRun);                { those whose blocks it covers go }
+    procedure SetRun(i: Integer; const run: THelperRun);
+    function RunAt(r, c: Integer): Integer;
     { charts of this sheet, in drawing order (the last on top); their corner cells move with rows and columns.  Every chart
       given out or taken in is a copy of its own }
     function ChartCount: Integer;
@@ -428,6 +448,7 @@ begin
   SetLength(FVals, 0);
   SetLength(FNotes, 0);
   SetLength(FQueries, 0);
+  SetLength(FRuns, 0);
   SetLength(FCharts, 0);
   FreezeRows := 0;
   FreezeCols := 0;
@@ -772,6 +793,103 @@ begin
     Inc(n);
   end;
   SetLength(FQueries, n);
+end;
+
+{ the same for a helper's block and its input }
+procedure TSheetLayout.RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, n: Integer;
+  run: THelperRun;
+
+  { False when its first line was taken out }
+  function Move_(var start, size: Integer): Boolean;
+  var
+    gone: Integer;
+  begin
+    Result := True;
+    if not del then
+    begin
+      if (at > start) and (at < start + size) then Inc(size, count);
+      if start >= at then Inc(start, count);
+    end
+    else
+    begin
+      if (start >= at) and (start <= last) then exit(False);
+      gone := Min(last, start + size - 1) - Max(at, start) + 1;
+      if gone > 0 then Dec(size, gone);
+      start := MovedLine(start, at, count, del, last);
+    end;
+  end;
+
+begin
+  n := 0;
+  for i := 0 to High(FRuns) do
+  begin
+    run := FRuns[i];
+    if isRow then
+    begin
+      if not Move_(run.R, run.Rows) then continue;
+      if (run.Sent = '') and not Move_(run.InR, run.InRows) then continue;
+    end
+    else
+    begin
+      if not Move_(run.C, run.Cols) then continue;
+      if (run.Sent = '') and not Move_(run.InC, run.InCols) then continue;
+    end;
+    FRuns[n] := run;
+    Inc(n);
+  end;
+  SetLength(FRuns, n);
+end;
+
+function TSheetLayout.RunCount: Integer;
+begin
+  Result := Length(FRuns);
+end;
+
+function TSheetLayout.HelperRun(i: Integer): THelperRun;
+begin
+  Result := FRuns[i];
+end;
+
+function TSheetLayout.RunList: THelperRunArray;
+begin
+  Result := Copy(FRuns);
+end;
+
+procedure TSheetLayout.SetRunList(const list: THelperRunArray);
+begin
+  FRuns := Copy(list);
+end;
+
+procedure TSheetLayout.AddRun(const run: THelperRun);
+var
+  i, n: Integer;
+begin
+  n := 0;
+  for i := 0 to High(FRuns) do
+    if (FRuns[i].R >= run.R + run.Rows) or (FRuns[i].R + FRuns[i].Rows <= run.R) or
+       (FRuns[i].C >= run.C + run.Cols) or (FRuns[i].C + FRuns[i].Cols <= run.C) then
+    begin
+      FRuns[n] := FRuns[i];
+      Inc(n);
+    end;
+  SetLength(FRuns, n + 1);
+  FRuns[n] := run;
+end;
+
+procedure TSheetLayout.SetRun(i: Integer; const run: THelperRun);
+begin
+  FRuns[i] := run;
+end;
+
+function TSheetLayout.RunAt(r, c: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FRuns) do
+    if (r >= FRuns[i].R) and (c >= FRuns[i].C) and (r < FRuns[i].R + FRuns[i].Rows) and (c < FRuns[i].C + FRuns[i].Cols) then exit(i);
+  Result := -1;
 end;
 
 procedure TSheetLayout.RemapAnchors(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -1228,6 +1346,7 @@ begin
   RemapConds(isRow, at, count, False, 0);
   RemapValsNotes(isRow, at, count, False, 0);
   RemapQueries(isRow, at, count, False, 0);
+  RemapRuns(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
   if AutoOn then
@@ -1259,6 +1378,7 @@ begin
   RemapConds(isRow, first, n, True, last);
   RemapValsNotes(isRow, first, n, True, last);
   RemapQueries(isRow, first, n, True, last);
+  RemapRuns(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
   if AutoOn then

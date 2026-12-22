@@ -492,6 +492,89 @@ begin
   end;
 end;
 
+{ the blocks helper programs filled, in an attribute of our own on the table }
+function HelperRunsJson(sh: TSheet): string;
+var
+  a: TJSONArray;
+  o: TJSONObject;
+  i: Integer;
+begin
+  Result := '';
+  if sh.Layout.RunCount = 0 then exit;
+  a := TJSONArray.Create;
+  try
+    for i := 0 to sh.Layout.RunCount - 1 do
+      with sh.Layout.HelperRun(i) do
+      begin
+        o := TJSONObject.Create;
+        a.Add(o);
+        o.Add('helper', Helper);
+        o.Add('action', Action);
+        o.Add('label', Caption);
+        o.Add('block', TJSONArray.Create([R, C, Rows, Cols]));
+        o.Add('input', TJSONArray.Create([InR, InC, InRows, InCols]));
+        if Sent <> '' then o.Add('sent', Sent);
+      end;
+    Result := a.AsJSON;
+  finally
+    a.Free;
+  end;
+end;
+
+procedure ReadHelperRuns(sh: TSheet; const s: string);
+var
+  d: TJSONData;
+  o: TJSONObject;
+  run: THelperRun;
+  i: Integer;
+
+  { row, column, rows, columns; False when they are not on the sheet }
+  function Area(const name: string; out r_, c_, rows_, cols_: Integer): Boolean;
+  var
+    x: TJSONData;
+    a: TJSONArray;
+    k: Integer;
+  begin
+    r_ := 0; c_ := 0; rows_ := 0; cols_ := 0;
+    x := o.Find(name);
+    if not (x is TJSONArray) or (TJSONArray(x).Count <> 4) then exit(False);
+    a := TJSONArray(x);
+    for k := 0 to 3 do
+      if a[k].JSONType <> jtNumber then exit(False);
+    r_ := a.Integers[0]; c_ := a.Integers[1]; rows_ := a.Integers[2]; cols_ := a.Integers[3];
+    Result := (r_ >= 1) and (c_ >= 1) and (rows_ >= 1) and (cols_ >= 1) and (r_ <= MaxRow) and (c_ <= MaxCol) and
+      (rows_ <= MaxRow - r_ + 1) and (cols_ <= MaxCol - c_ + 1);
+  end;
+
+begin
+  if s = '' then exit;
+  d := nil;
+  try
+    try
+      d := GetJSON(s);
+      if d is TJSONArray then
+        for i := 0 to TJSONArray(d).Count - 1 do
+        begin
+          if not (TJSONArray(d)[i] is TJSONObject) then continue;
+          o := TJSONObject(TJSONArray(d)[i]);
+          run := Default(THelperRun);
+          run.Helper := o.Get('helper', '');
+          run.Action := o.Get('action', '');
+          run.Caption := o.Get('label', '');
+          run.Sent := o.Get('sent', '');
+          if (run.Helper = '') or (run.Action = '') then continue;
+          if not Area('block', run.R, run.C, run.Rows, run.Cols) then continue;
+          if not Area('input', run.InR, run.InC, run.InRows, run.InCols) then continue;
+          sh.Layout.AddRun(run);
+        end;
+    except
+      { a damaged list is left out }
+    end;
+  finally
+    d.Free;
+  end;
+end;
+
 { AutoFilter ranges (the buttons; what is hidden is saved with the rows) and database queries }
 function DatabaseRangesXml(book: TWorkbook): string;
 var
@@ -914,7 +997,9 @@ begin
     rows := lay.ColsSet;
     if (Length(rows) > 0) and (rows[High(rows)] > maxc) then maxc := rows[High(rows)];
     if lay.LastHiddenCol > maxc then maxc := lay.LastHiddenCol;
-    PutString(m, '<table:table table:name="' + XmlEsc(name) + '">'#10);
+    extra := HelperRunsJson(sh);
+    if extra <> '' then extra := ' mk:helpers="' + XmlEsc(extra) + '"';
+    PutString(m, '<table:table table:name="' + XmlEsc(name) + '"' + extra + '>'#10);
     { columns: runs of the same width }
     c := 1;
     while c <= maxc do
@@ -2374,7 +2459,10 @@ begin
     end;
     for i := 0 to tables.Count - 1 do
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));
-    for i := 0 to tables.Count - 1 do ReadConds(book[i], TDOMNode(tables[i]));
+    for i := 0 to tables.Count - 1 do begin
+        ReadConds(book[i], TDOMNode(tables[i]));
+        ReadHelperRuns(book[i], Attr(TDOMNode(tables[i]), 'mk:helpers'));
+      end;
     ReadDatabaseRanges(book, ss);
     for i := 0 to tables.Count - 1 do ReadCharts(book, book[i], TDOMNode(tables[i]), sink);
     ReadNames(book, nil, ss.FindNode('table:named-expressions'));

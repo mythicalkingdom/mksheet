@@ -58,6 +58,7 @@ type
     FChartsOnly: Boolean;
     FLayoutOnly: Boolean;
     FQueries: TQueryDefArray;      { the sizes of the blocks go with the cells }
+    FRuns: THelperRunArray;
     FColNames: array of record Name: string; Rng: TRange; end;   { and the range names of their columns }
     procedure SaveColumnNames(sh: TSheet);
     procedure DropColumnNames(sh: TSheet);
@@ -205,6 +206,7 @@ begin
   FArea := g;
   lay := sh.Layout;
   FQueries := lay.QueryList;
+  FRuns := lay.RunList;
   FCharts := lay.ChartList;
   SaveColumnNames(sh);
   n := 0;
@@ -469,6 +471,7 @@ begin
   begin
     DropColumnNames(sh);           { those of the queries as they are now }
     lay.SetQueryList(FQueries);
+    lay.SetRunList(FRuns);
     for i := 0 to High(FColNames) do sh.SetName(FColNames[i].Name, FColNames[i].Rng);
   end;
   if FSizes then
@@ -496,6 +499,7 @@ begin
     lay.Clear;
     sh.ClearNames;
     lay.SetQueryList(FQueries);
+    lay.SetRunList(FRuns);
     RestoreSettings(sh);
     lay.SetChartList(FCharts);
     for i := 0 to High(FColW) do lay.SetColWidth(FColW[i].C, FColW[i].W);
