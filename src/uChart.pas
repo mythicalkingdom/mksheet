@@ -85,6 +85,8 @@ function ChartToBlock(const d: TChartDef; out sheetId: Integer; out block: TRang
 { a chart with the usual size and look }
 function NewChart(kind: TChartKind): TChartDef;
 
+{ the number a cell shows, if it shows one }
+function CellNum(sh: TSheet; r, c: Integer; out v: Double): Boolean;
 { host is the sheet the chart is on; book may be nil (then only its own cells can be read) }
 function ReadChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChartData;
 function ChartColor(i: Integer): Integer;

@@ -80,11 +80,36 @@ var
     Result := '<c:' + tag + ' val="' + v + '"/>';
   end;
 
+  { the numbers as they are now, stored beside the reference: without them Excel drops the high-low lines of a stock chart }
+  function CacheXml(const ref: TChartRef): string;
+  var
+    sh: TSheet;
+    i, n, r, c: Integer;
+    v: Double;
+    pts: string;
+  begin
+    Result := '';
+    sh := book.ById(ref.SheetId);
+    if sh = nil then exit;
+    n := Min(MaxChartPoints, Max(ref.R2 - ref.R1, ref.C2 - ref.C1) + 1);
+    pts := '';
+    for i := 0 to n - 1 do
+    begin
+      if ref.C2 > ref.C1 then begin r := ref.R1; c := ref.C1 + i; end
+      else begin r := ref.R1 + i; c := ref.C1; end;
+      if CellNum(sh, r, c, v) then pts := pts + '<c:pt idx="' + IntToStr(i) + '"><c:v>' + Num(v) + '</c:v></c:pt>';
+    end;
+    Result := '<c:numCache><c:formatCode>General</c:formatCode>' + Val1('ptCount', IntToStr(n)) + pts + '</c:numCache>';
+  end;
+
   function RefXml(const tag, kind: string; const ref: TChartRef): string;
+  var
+    cache: string;
   begin
     Result := '';
     if ref.R1 = 0 then exit;
-    Result := '<c:' + tag + '><c:' + kind + '><c:f>' + XmlEsc(ChartRefText(book, ref)) + '</c:f></c:' + kind + '></c:' + tag + '>';
+    if kind = 'numRef' then cache := CacheXml(ref) else cache := '';
+    Result := '<c:' + tag + '><c:' + kind + '><c:f>' + XmlEsc(ChartRefText(book, ref)) + '</c:f>' + cache + '</c:' + kind + '></c:' + tag + '>';
   end;
 
   { series i as it is written for a chart of the kind "as" }
@@ -115,7 +140,7 @@ var
           { only the close, the last series, has a mark of its own: the tick }
           Result := Result + '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker>';
           if i = bars - 1 then
-            Result := Result + '<c:symbol val="dash"/><c:size val="7"/><c:spPr>' + FillXml($333333) + '</c:spPr></c:marker>'
+            Result := Result + '<c:symbol val="dash"/><c:size val="7"/><c:spPr>' + FillXml($333333) + '<a:ln w="9525">' + FillXml($333333) + '</a:ln></c:spPr></c:marker>'
           else
             Result := Result + '<c:symbol val="none"/></c:marker>';
         end;

@@ -186,7 +186,7 @@ var
           if k <> nil then
           begin
             color := StrToIntDef('$' + Attr(k, 'val'), -1);
-            if color <> ChartColor(Length(d.Series)) then s.Color := color;
+            if color <> ChartColor(StrToIntDef(KidVal(n, 'order'), Length(d.Series))) then s.Color := color;
           end;
         end;
         if Flag(Kid(n, 'dLbls')) then d.Labels := True;

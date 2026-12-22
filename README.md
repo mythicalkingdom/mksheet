@@ -21,7 +21,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uChart | charts: made from a block of cells, their data, and their layout as shapes and text for screen and printer |
 | `uCatalog` | the tables, columns and foreign keys of a database, and how their names are written in SQL |
 | `uQueryBuild` | a query from choices (joins, columns, totals, filters, order) to SQL, one way |
-| uUndo | undo and redo of what cells hold and how they look: a block before a change, or the whole sheet when rows or columns come in or go out |
+| uUndo | undo and redo: a block before a change, the whole sheet when rows or columns come in or go out, a sheet's settings, and sheets added, deleted or renamed |
 | uPointing | entering a formula by pointing, the text side: where an address may go, the reference at the caret, the text of a block, F4 (A1 / $A$1 / A$1 / $A1), the references of a formula |
 | uAutoSum | the SUM formulas that AutoSum puts for a selection |
 | uFilter | filtering rows of a block of data by a condition (rows are hidden, not deleted) |

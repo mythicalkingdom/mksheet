@@ -369,6 +369,8 @@ var
           what + ': axis of series ' + IntToStr(s));
       end;
       if i = 0 then Check(d.Series[2].Color = $AA22CC, what + ': colour');
+      for s := 0 to High(d.Series) do
+        if not ((i = 0) and (s = 2)) then Check(d.Series[s].Color = -1, what + ': series ' + IntToStr(s) + ' keeps the automatic colour');
       { each axis spreads its labels over the whole height }
       Check(Abs(TopLabel(d, False) - TopLabel(d, True)) < 1, what + ': the right hand labels reach as high as the left');
     end;
