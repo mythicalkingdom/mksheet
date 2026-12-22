@@ -57,7 +57,8 @@ const
   Cmp: array[0..11] of string = ('equal', 'notEqual', '', '', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual',
     '', '', 'between', 'notBetween');
 var
-  head, first, f, t: string;
+  head, first, f, t, a: string;
+  k: Integer;
 
   function Formula(const x: string): string;
   begin
@@ -72,14 +73,16 @@ var
 begin
   Result := '';
   first := RefText(q.R1, q.C1);
-  if q.Op >= coScale then
+  if IsVisualOp(q.Op) then
   begin
     head := '<cfRule priority="' + IntToStr(priority) + '" type="';
     case q.Op of
       coScale:
         begin
           Result := head + 'colorScale"><colorScale><cfvo type="min"/>';
-          if q.Mid >= 0 then Result := Result + '<cfvo type="percent" val="50"/>';
+          if q.Mid >= 0 then
+            if q.V1 = 'percentile' then Result := Result + '<cfvo type="percentile" val="50"/>'
+            else Result := Result + '<cfvo type="percent" val="50"/>';
           Result := Result + '<cfvo type="max"/>' + Color(q.Low);
           if q.Mid >= 0 then Result := Result + Color(q.Mid);
           Result := Result + Color(q.High) + '</colorScale></cfRule>';
@@ -87,8 +90,12 @@ begin
       coBar:
         Result := head + 'dataBar"><dataBar><cfvo type="min"/><cfvo type="max"/>' + Color(q.Low) + '</dataBar></cfRule>';
     else
-      Result := head + 'iconSet"><iconSet iconSet="' + CondIconSets[q.IconSet] + '"><cfvo type="percent" val="0"/>' +
-        '<cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule>';
+    begin
+      Result := head + 'iconSet"><iconSet iconSet="' + CondIconSets[q.IconSet] + '">';
+      for k := 0 to IconCount(q.IconSet) - 1 do
+        Result := Result + '<cfvo type="percent" val="' + IntToStr(IconPercent(IconCount(q.IconSet), k)) + '"/>';
+      Result := Result + '</iconSet></cfRule>';
+    end;
     end;
     exit;
   end;
@@ -105,6 +112,17 @@ begin
          Formula('RIGHT(' + first + ',LEN(' + Quoted(q.V1) + '))=' + Quoted(q.V1)) + '</cfRule>';
     8: Result := head + 'containsBlanks">' + Formula('LEN(TRIM(' + first + '))=0') + '</cfRule>';
     9: Result := head + 'notContainsBlanks">' + Formula('LEN(TRIM(' + first + '))>0') + '</cfRule>';
+    coTop, coBottom:
+      begin
+        a := ' rank="' + IntToStr(StrToIntDef(Trim(q.V1), 10)) + '"';
+        if q.V2 = '%' then a := a + ' percent="1"';
+        if q.Op = coBottom then a := a + ' bottom="1"';
+        Result := head + 'top10"' + a + '/>';
+      end;
+    coAbove: Result := head + 'aboveAverage"/>';
+    coBelow: Result := head + 'aboveAverage" aboveAverage="0"/>';
+    coDuplicate: Result := head + 'duplicateValues"/>';
+    coUnique: Result := head + 'uniqueValues"/>';
     coFormula:
       begin
         f := Trim(q.V1);
@@ -332,7 +350,8 @@ begin
 end;
 
 { one cfRule into q (its range is set, the first cell of the first range is the base); False: a kind we do not have }
-function ReadCfRule(n: TDOMNode; const dxfs: TCondList; var q: TCondRule): Boolean;
+{ simplified: the rule is taken, but not all of its settings }
+function ReadCfRule(n: TDOMNode; const dxfs: TCondList; var q: TCondRule; out simplified: Boolean): Boolean;
 const
   Ops: array[0..7] of record name: string; op: Integer end = ((name: 'equal'; op: 0), (name: 'notEqual'; op: 1),
     (name: 'greaterThan'; op: 4), (name: 'lessThan'; op: 5), (name: 'greaterThanOrEqual'; op: 6),
@@ -357,6 +376,21 @@ var
     fo.Free;
   end;
 
+  function On_(e_: TDOMNode; const name: string): Boolean;
+  begin
+    Result := (Attr(e_, name) = '1') or (Attr(e_, name) = 'true');
+  end;
+
+  { the points of a scale, bar or sign set: kind k of them, the value when it matters }
+  function Point(k: Integer; const kind1, kind2: string; value: Integer): Boolean;
+  var
+    p: TDOMNode;
+  begin
+    p := TDOMNode(stops[k]);
+    Result := ((Attr(p, 'type') = kind1) or (Attr(p, 'type') = kind2)) and ((value < 0) or (Attr(p, 'val') = IntToStr(value))) and
+      (Attr(p, 'gte') <> '0');
+  end;
+
   function Color(k, otherwise_: Integer): Integer;
   begin
     Result := -1;
@@ -366,6 +400,7 @@ var
 
 begin
   Result := False;
+  simplified := False;
   typ := Attr(n, 'type');
   dx := StrToIntDef(Attr(n, 'dxfId'), -1);
   if (dx >= 0) and (dx <= High(dxfs)) then
@@ -431,46 +466,85 @@ begin
     if SameText(f1, 'LEN(TRIM(' + first + '))>0') then begin q.Op := 9; exit(True); end;
     exit((f1 <> '') and Expression(f1));
   end;
+  if typ = 'top10' then
+  begin
+    if On_(n, 'bottom') then q.Op := coBottom else q.Op := coTop;
+    q.V1 := IntToStr(StrToIntDef(Attr(n, 'rank'), 10));
+    if On_(n, 'percent') then q.V2 := '%';
+    exit(True);
+  end;
+  if typ = 'aboveAverage' then
+  begin
+    { "or equal" and standard deviations: not here }
+    if On_(n, 'equalAverage') or (StrToIntDef(Attr(n, 'stdDev'), 0) <> 0) then exit;
+    if (Attr(n, 'aboveAverage') = '0') or (Attr(n, 'aboveAverage') = 'false') then q.Op := coBelow else q.Op := coAbove;
+    exit(True);
+  end;
+  if typ = 'duplicateValues' then begin q.Op := coDuplicate; exit(True); end;
+  if typ = 'uniqueValues' then begin q.Op := coUnique; exit(True); end;
   if typ = 'colorScale' then
   begin
-    colors := NodeChildren(Child(n, 'colorScale'), 'color');
+    e := Child(n, 'colorScale');
+    colors := NodeChildren(e, 'color');
+    stops := NodeChildren(e, 'cfvo');
     try
       if colors.Count < 2 then exit;
       q.Op := coScale;
       q.Low := Color(0, $F8696B);
       q.High := Color(colors.Count - 1, $63BE7B);
       if colors.Count > 2 then q.Mid := Color(1, $FFEB84) else q.Mid := -1;
+      if stops.Count = colors.Count then
+      begin
+        simplified := not (Point(0, 'min', 'min', -1) and Point(stops.Count - 1, 'max', 'max', -1));
+        if stops.Count = 3 then
+        begin
+          if not Point(1, 'percent', 'percentile', 50) then simplified := True
+          else if Point(1, 'percentile', 'percentile', 50) then q.V1 := 'percentile';
+        end;
+      end;
       exit(True);
     finally
       colors.Free;
+      stops.Free;
     end;
   end;
   if typ = 'dataBar' then
   begin
-    colors := NodeChildren(Child(n, 'dataBar'), 'color');
+    e := Child(n, 'dataBar');
+    colors := NodeChildren(e, 'color');
+    stops := NodeChildren(e, 'cfvo');
     try
       q.Op := coBar;
       q.Low := Color(0, $638EC6);
+      if stops.Count = 2 then simplified := not (Point(0, 'min', 'min', -1) and Point(1, 'max', 'max', -1));
+      if (Attr(e, 'showValue') = '0') then simplified := True;
       exit(True);
     finally
       colors.Free;
+      stops.Free;
     end;
   end;
   if typ = 'iconSet' then
   begin
     e := Child(n, 'iconSet');
     if e = nil then exit;
+    q.Op := coIcons;
+    q.IconSet := -1;
+    if Attr(e, 'iconSet') = '' then q.IconSet := 1          { what Excel takes when none is named }
+    else
+      for i := 0 to High(CondIconSets) do
+        if Attr(e, 'iconSet') = CondIconSets[i] then q.IconSet := i;
+    if q.IconSet < 0 then exit;
     stops := NodeChildren(e, 'cfvo');
     try
-      if stops.Count <> 3 then exit;          { four and five signs: not here }
+      if stops.Count <> IconCount(q.IconSet) then exit;
+      for i := 1 to stops.Count - 1 do
+        if not Point(i, 'percent', 'percent', IconPercent(stops.Count, i)) then simplified := True;
+      if On_(e, 'reverse') or (Attr(e, 'showValue') = '0') then simplified := True;
+      exit(True);
     finally
       stops.Free;
     end;
-    q.Op := coIcons;
-    q.IconSet := 0;
-    for i := 0 to High(CondIconSets) do
-      if Attr(e, 'iconSet') = CondIconSets[i] then q.IconSet := i;
-    exit(True);
   end;
 end;
 
@@ -480,7 +554,13 @@ type
     Rule: TCondRule;
   end;
 
-procedure ReadSheetConds(sh: TSheet; doc: TXMLDocument; const dxfs: TCondList);
+{ one more of something the file holds and this program does not keep }
+procedure LeftOut(list: TStrings; const what: string; n: Integer = 1);
+begin
+  if (list <> nil) and (n > 0) then list.Values[what] := IntToStr(StrToIntDef(list.Values[what], 0) + n);
+end;
+
+procedure ReadSheetConds(sh: TSheet; doc: TXMLDocument; const dxfs: TCondList; left: TStrings);
 var
   blocks, rules: TList;
   found: array of TFound;
@@ -488,6 +568,7 @@ var
   i, j, k, n, pri: Integer;
   q, one: TCondRule;
   t: TFound;
+  simplified: Boolean;
 begin
   found := nil;
   n := 0;
@@ -502,7 +583,12 @@ begin
         for j := 0 to rules.Count - 1 do
         begin
           q := NewCondRule(rects[0], 0, '', '');
-          if not ReadCfRule(TDOMNode(rules[j]), dxfs, q) then Continue;
+          if not ReadCfRule(TDOMNode(rules[j]), dxfs, q, simplified) then
+          begin
+            LeftOut(left, 'conditional formats');
+            Continue;
+          end;
+          if simplified then LeftOut(left, 'settings of colour scales, data bars or icons');
           pri := StrToIntDef(Attr(TDOMNode(rules[j]), 'priority'), MaxInt);
           for k := 0 to High(rects) do
           begin
@@ -569,7 +655,7 @@ begin
   Result := True;
 end;
 
-procedure ReadSheetValidations(sh: TSheet; doc: TXMLDocument);
+procedure ReadSheetValidations(sh: TSheet; doc: TXMLDocument; left: TStrings);
 var
   list: TList;
   node, e: TDOMNode;
@@ -591,7 +677,11 @@ begin
         q.Kind := -1;
         for k := 0 to 4 do
           if s = ValTypes[k] then q.Kind := k;
-        if q.Kind < 0 then Continue;          { "custom" and "time": not here }
+        if q.Kind < 0 then                    { "custom" and "time": not here }
+        begin
+          LeftOut(left, 'validation rules');
+          Continue;
+        end;
       end;
       s := Attr(node, 'operator');
       for k := 0 to 7 do
@@ -637,7 +727,12 @@ begin
         q.Op := 0;
         ok := (q.InTitle <> '') or (q.InMsg <> '');
       end;
-      if not ok then Continue;
+      if not ok then
+      begin
+        { a rule that neither limits nor says anything is no loss }
+        if q.Kind <> 5 then LeftOut(left, 'validation rules');
+        Continue;
+      end;
       rects := ReadSqref(Attr(node, 'sqref'));
       for k := 0 to High(rects) do
       begin

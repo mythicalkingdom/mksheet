@@ -66,7 +66,9 @@ type
   { a conditional format: the cells of a range that meet a condition look different.  Op: 0 equals, 1 does not equal, 2 contains,
     3 begins with, 4 is greater than, 5 is less than, 6 greater or equal, 7 less or equal, 8 is empty, 9 is not empty,
     10 is between V1 and V2, 11 is not between, 12 ends with, 13 the formula V1 is true (written for the range's first cell);
-    14 colour scale, 15 data bar, 16 icon set: these look at the numbers of the whole range and have no condition }
+    14 colour scale (V1 'percentile': the middle colour at the median), 15 data bar, 16 icon set: these look at the numbers of the
+    whole range and have no condition.  17 among the V1 highest, 18 lowest (V2 '%': V1 is a percentage), 19 above, 20 below the
+    average, 21 the value is there more than once in the range, 22 only once }
   TCondRule = record
     R1, C1, R2, C2: Integer;
     Op: Integer;

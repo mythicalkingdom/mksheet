@@ -20,19 +20,29 @@ unit uCondFmt;
 
 interface
 
-uses uSheet, uStyles, uCalc;
+uses Classes, uSheet, uStyles, uCalc;
 
 const
-  CondOpNames: array[0..13] of string = (
+  CondOpNames: array[0..22] of string = (
     'equals', 'does not equal', 'contains', 'begins with', 'is greater than', 'is less than',
     'is greater than or equal to', 'is less than or equal to', 'is empty', 'is not empty',
-    'is between', 'is not between', 'ends with', 'formula is true');
+    'is between', 'is not between', 'ends with', 'formula is true',
+    'colour scale', 'data bar', 'icons', 'is among the highest', 'is among the lowest', 'is above the average', 'is below the average',
+    'is a duplicate', 'is there only once');
   coFormula = 13;
   coScale = 14;
   coBar = 15;
   coIcons = 16;
-  { the names LibreOffice gives the icon sets }
-  CondIconSets: array[0..3] of string = ('3Arrows', '3TrafficLights1', '3Symbols', '3Flags');
+  coTop = 17;
+  coBottom = 18;
+  coAbove = 19;
+  coBelow = 20;
+  coDuplicate = 21;
+  coUnique = 22;
+  { the names Excel and LibreOffice give the icon sets; the first character is the number of signs }
+  CondIconSets: array[0..16] of string = ('3Arrows', '3TrafficLights1', '3Symbols', '3Flags', '3ArrowsGray', '3TrafficLights2',
+    '3Signs', '3Symbols2', '4Arrows', '4ArrowsGray', '4RedToBlack', '4Rating', '4TrafficLights', '5Arrows', '5ArrowsGray',
+    '5Rating', '5Quarters');
 
 type
   { what colour scales, data bars and icon sets add to one cell }
@@ -40,24 +50,39 @@ type
     ScaleColor: Integer;          { $RRGGBB, -1 none }
     Bar: Double;                  { 0..1 of the cell's width, -1 none }
     BarColor: Integer;
-    IconSet, Icon: Integer;       { Icon 0 low, 1 middle, 2 high; -1 none }
+    IconSet, Icon: Integer;       { Icon 0 the lowest ... IconCount - 1; -1 none }
   end;
 
-  { keeps the lowest and highest of each range between calls; Clear after anything changes }
+  { what the rules need to know about a range as a whole }
+  TCondStats = class
+  public
+    Key: string;
+    Nums: array of Double;        { sorted }
+    Mean: Double;
+    Seen: TStringList;            { the values as keys, sorted; Objects: how often }
+    destructor Destroy; override;
+  end;
+
+  { keeps them between calls; Clear after anything changes }
   TCondCache = class
   private
-    FKeys: array of string;
-    FLo, FHi: array of Double;
-    FHas: array of Boolean;
+    FList: array of TCondStats;
   public
+    destructor Destroy; override;
     procedure Clear;
-    function Limits(sh: TSheet; const rule: TCondRule; out lo, hi: Double): Boolean;
+    function Stats(sh: TSheet; const rule: TCondRule): TCondStats;
   end;
 
 function NewCondRule(const g: TRange; op: Integer; const v1, v2: string): TCondRule;
 
 { does the cell meet the rule's condition (whatever the range) }
-function CondMeets(sh: TSheet; r, c: Integer; const rule: TCondRule; calc: TCalc = nil): Boolean;
+{ colour scale, data bar or icons: no condition and no look of its own }
+function IsVisualOp(op: Integer): Boolean;
+function IconCount(iconSet: Integer): Integer;
+{ the percentage of the way from the lowest to the highest number where sign k (1..n-1) of n starts }
+function IconPercent(n, k: Integer): Integer;
+
+function CondMeets(sh: TSheet; r, c: Integer; const rule: TCondRule; calc: TCalc = nil; cache: TCondCache = nil): Boolean;
 
 function CondVisualAt(sh: TSheet; r, c: Integer; cache: TCondCache): TCondVisual;
 
@@ -65,14 +90,14 @@ function CondVisualAt(sh: TSheet; r, c: Integer; cache: TCondCache): TCondVisual
 function CondFormulaAt(const rule: TCondRule; r, c: Integer): string;
 
 { the first rule (in the order they were made) whose range holds the cell and whose condition is met; its number, or -1 }
-function CondRuleAt(sh: TSheet; r, c: Integer; calc: TCalc = nil): Integer;
+function CondRuleAt(sh: TSheet; r, c: Integer; calc: TCalc = nil; cache: TCondCache = nil): Integer;
 
 { takes the rule's looks over the style (colours that are -1 leave it as it is) }
 procedure ApplyCondLook(const rule: TCondRule; var st: TCellStyle);
 
 implementation
 
-uses SysUtils, uFilter, uFormula, uEditOps, uCellFmt;
+uses SysUtils, Math, Generics.Collections, uFilter, uFormula, uEditOps, uCellFmt;
 
 function NewCondRule(const g: TRange; op: Integer; const v1, v2: string): TCondRule;
 begin
@@ -116,19 +141,59 @@ begin
   end;
 end;
 
-procedure TCondCache.Clear;
+function IsVisualOp(op: Integer): Boolean;
 begin
-  SetLength(FKeys, 0);
-  SetLength(FLo, 0);
-  SetLength(FHi, 0);
-  SetLength(FHas, 0);
+  Result := (op >= coScale) and (op <= coIcons);
+end;
+
+function IconCount(iconSet: Integer): Integer;
+begin
+  Result := Ord(CondIconSets[iconSet][1]) - Ord('0');
+end;
+
+function IconPercent(n, k: Integer): Integer;
+begin
+  Result := Round(100 * k / n);
+end;
+
+destructor TCondStats.Destroy;
+begin
+  Seen.Free;
+  inherited;
+end;
+
+destructor TCondCache.Destroy;
+begin
+  Clear;
+  inherited;
+end;
+
+procedure TCondCache.Clear;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FList) do FList[i].Free;
+  SetLength(FList, 0);
+end;
+
+{ two cells hold the same when their keys are equal; '' for a cell that holds nothing }
+function ValueKey(cell: TCell): string;
+var
+  d: Double;
+  prefix: Char;
+  t: string;
+begin
+  Result := '';
+  if cell = nil then exit;
+  if CellNumber(cell, d) then Result := 'n' + FloatToStr(d)
+  else if TextOf(cell, prefix, t) and (t <> '') then Result := 's' + AnsiLowerCase(t);
 end;
 
 type
   TScan = record
     R1, C1, R2, C2: Integer;
-    Lo, Hi: Double;
-    Has: Boolean;
+    Stats: TCondStats;
+    N: Integer;
   end;
   PScan = ^TScan;
 
@@ -136,44 +201,92 @@ procedure ScanCell(cell: TCell; data: Pointer);
 var
   s: PScan;
   d: Double;
+  key: string;
+  i: Integer;
 begin
   s := PScan(data);
   if (cell.Row < s^.R1) or (cell.Row > s^.R2) or (cell.Col < s^.C1) or (cell.Col > s^.C2) then exit;
+  key := ValueKey(cell);
+  if key = '' then exit;
+  if s^.Stats.Seen.Find(key, i) then s^.Stats.Seen.Objects[i] := TObject(PtrInt(s^.Stats.Seen.Objects[i]) + 1)
+  else s^.Stats.Seen.AddObject(key, TObject(PtrInt(1)));
   if not CellNumber(cell, d) then exit;
-  if not s^.Has or (d < s^.Lo) then s^.Lo := d;
-  if not s^.Has or (d > s^.Hi) then s^.Hi := d;
-  s^.Has := True;
+  if s^.N >= Length(s^.Stats.Nums) then SetLength(s^.Stats.Nums, s^.N * 2 + 16);
+  s^.Stats.Nums[s^.N] := d;
+  Inc(s^.N);
 end;
 
-function TCondCache.Limits(sh: TSheet; const rule: TCondRule; out lo, hi: Double): Boolean;
+function TCondCache.Stats(sh: TSheet; const rule: TCondRule): TCondStats;
 var
   key: string;
   i: Integer;
   s: TScan;
+  sum: Double;
 begin
   key := Format('%d:%d,%d,%d,%d', [sh.SheetId, rule.R1, rule.C1, rule.R2, rule.C2]);
-  for i := 0 to High(FKeys) do
-    if FKeys[i] = key then
-    begin
-      lo := FLo[i];
-      hi := FHi[i];
-      exit(FHas[i]);
-    end;
-  s := Default(TScan);
+  for i := 0 to High(FList) do
+    if FList[i].Key = key then exit(FList[i]);
+  Result := TCondStats.Create;
+  Result.Key := key;
+  Result.Seen := TStringList.Create;
+  Result.Seen.CaseSensitive := True;
+  Result.Seen.Sorted := True;
   s.R1 := rule.R1; s.C1 := rule.C1; s.R2 := rule.R2; s.C2 := rule.C2;
+  s.Stats := Result;
+  s.N := 0;
   sh.EachCell(@ScanCell, @s);
-  i := Length(FKeys);
-  SetLength(FKeys, i + 1);
-  SetLength(FLo, i + 1);
-  SetLength(FHi, i + 1);
-  SetLength(FHas, i + 1);
-  FKeys[i] := key;
-  FLo[i] := s.Lo;
-  FHi[i] := s.Hi;
-  FHas[i] := s.Has;
-  lo := s.Lo;
-  hi := s.Hi;
-  Result := s.Has;
+  SetLength(Result.Nums, s.N);
+  specialize TArrayHelper<Double>.Sort(Result.Nums);
+  sum := 0;
+  for i := 0 to s.N - 1 do sum := sum + Result.Nums[i];
+  if s.N > 0 then Result.Mean := sum / s.N;
+  SetLength(FList, Length(FList) + 1);
+  FList[High(FList)] := Result;
+end;
+
+{ the conditions that look at the rest of the range }
+function RangeMeets(sh: TSheet; r, c: Integer; const rule: TCondRule; cache: TCondCache): Boolean;
+var
+  stats: TCondStats;
+  own: TCondCache;
+  cell: TCell;
+  d: Double;
+  i, n, count: Integer;
+  key: string;
+begin
+  Result := False;
+  cell := sh.Find(r, c);
+  if cell = nil then exit;
+  own := nil;
+  if cache = nil then
+  begin
+    own := TCondCache.Create;
+    cache := own;
+  end;
+  try
+    stats := cache.Stats(sh, rule);
+    if (rule.Op = coDuplicate) or (rule.Op = coUnique) then
+    begin
+      key := ValueKey(cell);
+      if (key <> '') and stats.Seen.Find(key, i) then
+        Result := (PtrInt(stats.Seen.Objects[i]) > 1) = (rule.Op = coDuplicate);
+      exit;
+    end;
+    n := Length(stats.Nums);
+    if (n = 0) or not CellNumber(cell, d) then exit;
+    case rule.Op of
+      coAbove: Result := d > stats.Mean;
+      coBelow: Result := d < stats.Mean;
+    else
+      count := StrToIntDef(Trim(rule.V1), 0);
+      if count <= 0 then exit;
+      if rule.V2 = '%' then count := Max(1, n * Min(count, 100) div 100);
+      count := Min(count, n);
+      if rule.Op = coTop then Result := d >= stats.Nums[n - count] else Result := d <= stats.Nums[count - 1];
+    end;
+  finally
+    own.Free;
+  end;
 end;
 
 function Blend(a, b: Integer; t: Double): Integer;
@@ -189,10 +302,11 @@ end;
 
 function CondVisualAt(sh: TSheet; r, c: Integer; cache: TCondCache): TCondVisual;
 var
-  i: Integer;
+  i, k, n: Integer;
   q: TCondRule;
   cell: TCell;
-  d, lo, hi, t: Double;
+  stats: TCondStats;
+  d, lo, hi, t, mid: Double;
 begin
   Result.ScaleColor := -1;
   Result.Bar := -1;
@@ -205,16 +319,30 @@ begin
   for i := 0 to sh.Layout.CondCount - 1 do
   begin
     q := sh.Layout.Cond(i);
-    if (q.Op < coScale) or (r < q.R1) or (r > q.R2) or (c < q.C1) or (c > q.C2) or not cache.Limits(sh, q, lo, hi) then Continue;
+    if not IsVisualOp(q.Op) or (r < q.R1) or (r > q.R2) or (c < q.C1) or (c > q.C2) then Continue;
+    stats := cache.Stats(sh, q);
+    n := Length(stats.Nums);
+    if n = 0 then Continue;
+    lo := stats.Nums[0];
+    hi := stats.Nums[n - 1];
     if hi > lo then t := (d - lo) / (hi - lo) else t := 0.5;
     if t < 0 then t := 0;
     if t > 1 then t := 1;
     case q.Op of
       coScale:
         if Result.ScaleColor < 0 then
+        begin
           if q.Mid < 0 then Result.ScaleColor := Blend(q.Low, q.High, t)
-          else if t < 0.5 then Result.ScaleColor := Blend(q.Low, q.Mid, t * 2)
-          else Result.ScaleColor := Blend(q.Mid, q.High, t * 2 - 1);
+          else
+          begin
+            { where the middle colour is, as a part of the way from lo to hi }
+            mid := 0.5;
+            if (q.V1 = 'percentile') and (hi > lo) then mid := ((stats.Nums[(n - 1) div 2] + stats.Nums[n div 2]) / 2 - lo) / (hi - lo);
+            if (t < mid) and (mid > 0) then Result.ScaleColor := Blend(q.Low, q.Mid, t / mid)
+            else if mid < 1 then Result.ScaleColor := Blend(q.Mid, q.High, (t - mid) / (1 - mid))
+            else Result.ScaleColor := q.Mid;
+          end;
+        end;
       coBar:
         if Result.Bar < 0 then
         begin
@@ -228,13 +356,15 @@ begin
         if Result.Icon < 0 then
         begin
           Result.IconSet := q.IconSet;
-          if t >= 0.67 then Result.Icon := 2 else if t >= 0.33 then Result.Icon := 1 else Result.Icon := 0;
+          Result.Icon := 0;
+          for k := 1 to IconCount(q.IconSet) - 1 do
+            if t >= IconPercent(IconCount(q.IconSet), k) / 100 then Result.Icon := k;
         end;
     end;
   end;
 end;
 
-function CondMeets(sh: TSheet; r, c: Integer; const rule: TCondRule; calc: TCalc): Boolean;
+function CondMeets(sh: TSheet; r, c: Integer; const rule: TCondRule; calc: TCalc; cache: TCondCache): Boolean;
 begin
   case rule.Op of
     0..9: Result := CellMeets(sh, r, c, TFilterOp(rule.Op), rule.V1);
@@ -242,12 +372,13 @@ begin
     11: Result := not (CellMeets(sh, r, c, foGreaterEq, rule.V1) and CellMeets(sh, r, c, foLessEq, rule.V2)) and CellMeets(sh, r, c, foNotEmpty, '');
     12: Result := CellMeets(sh, r, c, foEndsWith, rule.V1);
     coFormula: Result := FormulaTrue(sh, r, c, rule, calc);
+    coTop..coUnique: Result := RangeMeets(sh, r, c, rule, cache);
   else
     Result := False;
   end;
 end;
 
-function CondRuleAt(sh: TSheet; r, c: Integer; calc: TCalc): Integer;
+function CondRuleAt(sh: TSheet; r, c: Integer; calc: TCalc; cache: TCondCache): Integer;
 var
   i: Integer;
   lay: TSheetLayout;
@@ -257,7 +388,7 @@ begin
   for i := 0 to lay.CondCount - 1 do
   begin
     q := lay.Cond(i);
-    if (r >= q.R1) and (r <= q.R2) and (c >= q.C1) and (c <= q.C2) and CondMeets(sh, r, c, q, calc) then Exit(i);
+    if (r >= q.R1) and (r <= q.R2) and (c >= q.C1) and (c <= q.C2) and CondMeets(sh, r, c, q, calc, cache) then Exit(i);
   end;
   Result := -1;
 end;

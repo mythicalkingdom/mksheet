@@ -25,7 +25,8 @@ interface
 uses Classes, SysUtils, uSheet, uWorkbook;
 
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
-procedure LoadXlsx(book: TWorkbook; const fileName: string);
+{ leftOut, when given, gets what the file holds and this program does not keep, one "what=how many" line each }
+procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings = nil);
 
 { OpenFormula text (without the =) to Excel's: ; becomes , and Sheet.A1 becomes Sheet!A1 }
 function OpenToExcelFormula(const f: string): string;
@@ -1074,7 +1075,55 @@ end;
 
 {$I uXlsxChartRead.inc}
 
-procedure LoadXlsx(book: TWorkbook; const fileName: string);
+{ what else the file holds that is not read }
+procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings);
+var
+  list: TList;
+  n, e: TDOMNode;
+  i, k: Integer;
+
+  procedure Hidden(node: TDOMNode; const tag: string);
+  var
+    l: TList;
+    j: Integer;
+  begin
+    l := NodeChildren(node, tag);
+    for j := 0 to l.Count - 1 do
+      if (Attr(TDOMNode(l[j]), 'hidden') = '1') or (Attr(TDOMNode(l[j]), 'hidden') = 'true') then LeftOut(left, 'hidden rows or columns');
+    l.Free;
+  end;
+
+begin
+  if doc <> nil then
+  begin
+    n := doc.DocumentElement;
+    Hidden(Child(n, 'cols'), 'col');
+    Hidden(Child(n, 'sheetData'), 'row');
+    if Child(n, 'autoFilter') <> nil then LeftOut(left, 'filters');
+    list := NodeChildren(Child(n, 'hyperlinks'), 'hyperlink');
+    LeftOut(left, 'links', list.Count);
+    list.Free;
+    exit;
+  end;
+  { the workbook as a whole }
+  list := NodeChildren(Child(wdoc.DocumentElement, 'definedNames'), 'definedName');
+  for i := 0 to list.Count - 1 do
+    if Copy(Attr(TDOMNode(list[i]), 'name'), 1, 6) <> '_xlnm.' then LeftOut(left, 'named ranges');
+  list.Free;
+  list := NodeChildren(Child(wdoc.DocumentElement, 'sheets'), 'sheet');
+  for i := 0 to list.Count - 1 do
+    if (Attr(TDOMNode(list[i]), 'state') <> '') and (Attr(TDOMNode(list[i]), 'state') <> 'visible') then LeftOut(left, 'hidden sheets (they are shown)');
+  list.Free;
+  for k := 0 to sink.Names.Count - 1 do
+  begin
+    if (Pos('xl/comments', sink.Names[k]) = 1) and (Pos('.xml', sink.Names[k]) > 0) then LeftOut(left, 'sheets with comments');
+    if Pos('xl/media/', sink.Names[k]) = 1 then LeftOut(left, 'pictures');
+    if (Pos('xl/pivotTables/', sink.Names[k]) = 1) and (Pos('_rels', sink.Names[k]) = 0) then LeftOut(left, 'pivot tables');
+    if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros');
+  end;
+end;
+
+procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings);
 var
   sink: TZipSink;
   uz: TUnZipper;
@@ -1175,12 +1224,14 @@ begin
       try
         book[i].Layout.Clear;
         ReadSheet(book[i], shdoc, strings, xf);
-        ReadSheetConds(book[i], shdoc, dxfs);
-        ReadSheetValidations(book[i], shdoc);
+        ReadSheetConds(book[i], shdoc, dxfs, leftOut);
+        ReadSheetValidations(book[i], shdoc, leftOut);
+        ReadLeftOut(wdoc, sink, shdoc, leftOut);
       finally
         shdoc.Free;
       end;
     end;
+    ReadLeftOut(wdoc, sink, nil, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);
   finally
     sdoc.Free;

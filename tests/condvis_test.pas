@@ -11,6 +11,21 @@ begin
   if not ok then begin Inc(fails); WriteLn('FAIL ', what); end;
 end;
 
+var
+  sh_: TSheet;
+
+{ the rows of A1:A7 that meet the condition }
+function Which(op: Integer; const v1, v2: string): string;
+var
+  q: TCondRule;
+  r: Integer;
+begin
+  q := NewCondRule(NormRange(1, 1, 7, 1), op, v1, v2);
+  Result := '';
+  for r := 1 to 7 do
+    if CondMeets(sh_, r, 1, q) then Result := Result + IntToStr(r);
+end;
+
 procedure Run(const name: string);
 var
   b, b2: TWorkbook;
@@ -71,6 +86,26 @@ begin
     end;
   end;
   b2.Free;
+
+  { the conditions that look at the whole range }
+  s := b.Add('Three');
+  sh_ := s;
+  s.Put(1, 1, '5'); s.Put(2, 1, '7'); s.Put(3, 1, '7'); s.Put(4, 1, '''Ann'); s.Put(5, 1, '''ann'); s.Put(6, 1, '''Bo'); s.Put(7, 1, '30');
+  calc.Recalc;
+  cache := TCondCache.Create;
+  Check(Which(coTop, '1', '') = '7', 'the highest: ' + Which(coTop, '1', ''));
+  Check(Which(coTop, '2', '') = '237', 'ties come along: ' + Which(coTop, '2', ''));
+  Check(Which(coBottom, '1', '') = '1', 'the lowest');
+  Check(Which(coTop, '50', '%') = '237', 'the highest half of four numbers: ' + Which(coTop, '50', '%'));
+  Check(Which(coAbove, '', '') = '7', 'above the average: ' + Which(coAbove, '', ''));
+  Check(Which(coBelow, '', '') = '123', 'below it');
+  Check(Which(coDuplicate, '', '') = '2345', 'duplicates, texts whatever their case: ' + Which(coDuplicate, '', ''));
+  Check(Which(coUnique, '', '') = '167', 'there only once: ' + Which(coUnique, '', ''));
+  q := NewCondRule(NormRange(1, 1, 7, 1), coIcons, '', ''); q.IconSet := 13;       { five arrows over 5 .. 30 }
+  s.Layout.AddCond(q);
+  Check((CondVisualAt(s, 1, 1, cache).Icon = 0) and (CondVisualAt(s, 7, 1, cache).Icon = 4) and (CondVisualAt(s, 2, 1, cache).Icon = 0),
+    'five signs');
+  cache.Free;
 
   InsertRows(s2, 1, 2);
   Check(s2.Layout.Cond(0).V1 = '=$A3>$B3', 'the formula follows inserted rows: ' + s2.Layout.Cond(0).V1);

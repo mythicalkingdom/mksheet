@@ -363,20 +363,27 @@ function CondVisualXml(const q: TCondRule): string;
     Result := Result + '/>';
   end;
 
+var
+  k: Integer;
 begin
   case q.Op of
     coScale:
       begin
         Result := '<calcext:color-scale>' + Stop('color-scale-entry', 'minimum', 0, q.Low);
-        if q.Mid >= 0 then Result := Result + Stop('color-scale-entry', 'percent', 50, q.Mid);
+        if q.Mid >= 0 then
+          if q.V1 = 'percentile' then Result := Result + Stop('color-scale-entry', 'percentile', 50, q.Mid)
+          else Result := Result + Stop('color-scale-entry', 'percent', 50, q.Mid);
         Result := Result + Stop('color-scale-entry', 'maximum', 0, q.High) + '</calcext:color-scale>';
       end;
     coBar:
       Result := '<calcext:data-bar calcext:positive-color="' + ColorToText(q.Low) + '" calcext:negative-color="#ff0000" calcext:axis-color="#000000">' +
         Stop('formatting-entry', 'auto-minimum', 0, -1) + Stop('formatting-entry', 'auto-maximum', 0, -1) + '</calcext:data-bar>';
   else
-    Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '">' + Stop('formatting-entry', 'percent', 0, -1) +
-      Stop('formatting-entry', 'percent', 33, -1) + Stop('formatting-entry', 'percent', 67, -1) + '</calcext:icon-set>';
+  begin
+    Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '">';
+    for k := 0 to IconCount(q.IconSet) - 1 do Result := Result + Stop('formatting-entry', 'percent', IconPercent(IconCount(q.IconSet), k), -1);
+    Result := Result + '</calcext:icon-set>';
+  end;
   end;
 end;
 
@@ -402,6 +409,12 @@ begin
     2: Result := 'contains-text("' + Esc(q.V1) + '")';
     3: Result := 'begins-with("' + Esc(q.V1) + '")';
     12: Result := 'ends-with("' + Esc(q.V1) + '")';
+    17: if q.V2 = '%' then Result := 'top-percent(' + Trim(q.V1) + ')' else Result := 'top-elements(' + Trim(q.V1) + ')';
+    18: if q.V2 = '%' then Result := 'bottom-percent(' + Trim(q.V1) + ')' else Result := 'bottom-elements(' + Trim(q.V1) + ')';
+    19: Result := 'above-average';
+    20: Result := 'below-average';
+    21: Result := 'duplicate';
+    22: Result := 'unique';
     13: if CondFormulaToOds(q.V1) <> '' then Result := 'formula-is(' + CondFormulaToOds(q.V1) + ')' else Result := '';
   else
     Result := '';
@@ -425,7 +438,7 @@ begin
   for i := 0 to sh.Layout.CondCount - 1 do
   begin
     q := sh.Layout.Cond(i);
-    if q.Op >= coScale then
+    if IsVisualOp(q.Op) then
     begin
       Result := Result + '<calcext:conditional-format calcext:target-range-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) +
         ':' + XmlEsc(sn) + '.' + ColName(q.C2) + IntToStr(q.R2) + '">' + CondVisualXml(q) + '</calcext:conditional-format>';
@@ -2410,6 +2423,14 @@ begin
   Result := False;
   s := Trim(s0);
   if s = '' then exit;
+  if s = 'above-average' then begin q.Op := 19; exit(True); end;
+  if s = 'below-average' then begin q.Op := 20; exit(True); end;
+  if s = 'duplicate' then begin q.Op := 21; exit(True); end;
+  if s = 'unique' then begin q.Op := 22; exit(True); end;
+  if Copy(s, 1, 13) = 'top-elements(' then begin q.Op := 17; q.V1 := Unq(Inner('top-elements(')); exit(True); end;
+  if Copy(s, 1, 16) = 'bottom-elements(' then begin q.Op := 18; q.V1 := Unq(Inner('bottom-elements(')); exit(True); end;
+  if Copy(s, 1, 12) = 'top-percent(' then begin q.Op := 17; q.V2 := '%'; q.V1 := Unq(Inner('top-percent(')); exit(True); end;
+  if Copy(s, 1, 15) = 'bottom-percent(' then begin q.Op := 18; q.V2 := '%'; q.V1 := Unq(Inner('bottom-percent(')); exit(True); end;
   if Copy(s, 1, 8) = 'between(' then exit(Pair(Inner('between('), 10));
   if Copy(s, 1, 12) = 'not-between(' then exit(Pair(Inner('not-between('), 11));
   if Copy(s, 1, 14) = 'contains-text(' then begin q.Op := 2; q.V1 := Unq(Inner('contains-text(')); exit(True); end;
@@ -2528,6 +2549,7 @@ begin
     begin
       if (e.NodeType = ELEMENT_NODE) and (n <= 2) then
       begin
+        if (n = 1) and (Attr(e, 'calcext:type') = 'percentile') then q.V1 := 'percentile';
         colors[n] := Color(Attr(e, 'calcext:color'));
         if colors[n] >= 0 then Inc(n);
       end;

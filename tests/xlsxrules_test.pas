@@ -1,7 +1,7 @@
 program xlsxrules_test;
 { conditional formats and data validation through .xlsx, ours and LibreOffice's }
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, Process, uSheet, uWorkbook, uStyles, uCondFmt, uValidate, uOds, uXlsx, uLimits, uFormula;
+uses SysUtils, Classes, Process, Zipper, uSheet, uWorkbook, uStyles, uCondFmt, uValidate, uOds, uXlsx, uLimits, uFormula;
 var
   fails, total: Integer;
 
@@ -48,7 +48,48 @@ begin
   if a <> b then WriteLn('expected:'#10, a, 'got:'#10, b);
 end;
 
+{ a workbook with things another program would put in }
+procedure WriteOther(const fileName: string);
+const
+  Ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 var
+  z: TZipper;
+  held: TList;
+  i: Integer;
+
+  procedure Add(const name, text: string);
+  var
+    m: TStringStream;
+  begin
+    m := TStringStream.Create(text);
+    held.Add(m);
+    z.Entries.AddFileEntry(m, name);
+  end;
+
+begin
+  z := TZipper.Create;
+  held := TList.Create;
+  Add('xl/workbook.xml', '<workbook xmlns="' + Ns + '" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+    '<sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="rate">A!$A$1</definedName></definedNames></workbook>');
+  Add('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="x"/></Relationships>');
+  Add('xl/worksheets/sheet1.xml', '<worksheet xmlns="' + Ns + '"><cols><col min="2" max="2" width="9" hidden="1"/></cols>' +
+    '<sheetData><row r="2" hidden="1"/></sheetData><autoFilter ref="A1:B3"/>' +
+    '<conditionalFormatting sqref="A1:A3">' +
+    '<cfRule type="timePeriod" priority="1" timePeriod="today"/><cfRule type="aboveAverage" priority="2" stdDev="1"/>' +
+    '<cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="num" val="5"/><cfvo type="num" val="9"/></iconSet></cfRule>' +
+    '</conditionalFormatting><dataValidations count="2">' +
+    '<dataValidation type="custom" showErrorMessage="1" sqref="A1"><formula1>A1&gt;0</formula1></dataValidation>' +
+    '<dataValidation type="list" showErrorMessage="1" sqref="B1"><formula1>Other!$A$1:$A$3</formula1></dataValidation>' +
+    '</dataValidations></worksheet>');
+  z.SaveToFile(fileName);
+  z.Free;
+  for i := 0 to held.Count - 1 do TObject(held[i]).Free;
+  held.Free;
+end;
+
+var
+  left: TStringList;
   b, b2: TWorkbook;
   s: TSheet;
   q: TCondRule;
@@ -60,7 +101,7 @@ var
 procedure Cond(col, op: Integer; const v1: string; const v2: string = '');
 begin
   q := NewCondRule(NormRange(1, col, 5, col), op, v1, v2);
-  if op < coScale then begin q.BackColor := $FFC7CE; q.FontColor := $9C0006; end;
+  if not IsVisualOp(op) then begin q.BackColor := $FFC7CE; q.FontColor := $9C0006; end;
   s.Layout.AddCond(q);
 end;
 
@@ -83,6 +124,13 @@ begin
   Cond(13, 12, 'z'); Cond(14, coFormula, '=$A1>SUM($A$1;$A$2)');
   Cond(15, coScale, ''); Cond(16, coBar, '');
   Cond(17, coIcons, '');
+  Cond(18, coTop, '3'); Cond(19, coBottom, '20', '%'); Cond(20, coAbove, ''); Cond(21, coBelow, ''); Cond(22, coDuplicate, ''); Cond(23, coUnique, '');
+  Cond(24, coScale, 'percentile');
+  for i := 1 to High(CondIconSets) do
+  begin
+    Cond(24 + i, coIcons, '');
+    q := s.Layout.Cond(s.Layout.CondCount - 1); q.IconSet := i; s.Layout.SetCond(s.Layout.CondCount - 1, q);
+  end;
   Val(1, 0, 0, '1', '10'); Val(2, 1, 4, '2.5'); Val(3, 2, 0, 'red,green'); Val(4, 2, 0, 'A1:A5');
   Val(5, 3, 7, '8'); Val(6, 4, 0, '2026-01-01', '2026-12-31'); Val(7, 4, 6, '2026-03-01');
   v := NewValRule(NormRange(1, 8, 5, 8), 5, 0, '', ''); v.InTitle := 'Hint'; v.InMsg := 'Say <anything> & more'; s.Layout.AddVal(v);
@@ -121,8 +169,18 @@ begin
     Same(wantC, Rules(b2[0], False), 'conditional formats from LibreOffice''s xlsx');
     Same(wantV, Rules(b2[0], True), 'validation from LibreOffice''s xlsx');
   end;
-  b2.Free;
   b.Free;
+  { what this program does not keep is reported }
+  WriteOther(dir + 'other.xlsx');
+  b2.Free; b2 := TWorkbook.Create; b2.Add('x');
+  left := TStringList.Create;
+  LoadXlsx(b2, dir + 'other.xlsx', left);
+  Check((b2[0].Layout.CondCount = 1) and (b2[0].Layout.ValCount = 0), 'only the rule we have is taken: ' + IntToStr(b2[0].Layout.CondCount));
+  left.Sort;
+  Check(left.CommaText = '"conditional formats=2",filters=1,"hidden rows or columns=2","named ranges=1","settings of colour scales, data bars or icons=1","validation rules=2"',
+    'the rest is reported: ' + left.CommaText);
+  left.Free;
+  b2.Free;
   WriteLn(total - fails, '/', total, ' checks passed');
   if fails > 0 then Halt(1);
 end.
