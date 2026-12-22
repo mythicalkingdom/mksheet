@@ -33,7 +33,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart;
 
 const
   NsMain = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -472,6 +472,7 @@ begin
       end;
       Result := Result + '</mergeCells>';
     end;
+    if lay.ChartCount > 0 then Result := Result + '<drawing r:id="rId1"/>';
     Result := Result + '</worksheet>'#10;
     k := 0;
     if k = 1 then;
@@ -483,13 +484,15 @@ begin
   end;
 end;
 
+{$I uXlsxChart.inc}
+
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
   z: TZipper;
   streams: TList;
   strings: TStringList;
-  i: Integer;
-  ct, wb, rels, ss: string;
+  i, k, drawings, charts: Integer;
+  ct, wb, rels, ss, drels: string;
 
   procedure AddText(const name, text: string);
   var
@@ -524,6 +527,27 @@ begin
     rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
       '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>';
     wb := wb + '</sheets></workbook>';
+    { a drawing for each sheet with charts, and a part for each chart }
+    drawings := 0;
+    charts := 0;
+    for i := 0 to book.Count - 1 do
+    begin
+      if book[i].Layout.ChartCount = 0 then continue;
+      Inc(drawings);
+      ct := ct + '<Override PartName="/xl/drawings/drawing' + IntToStr(drawings) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
+      AddText('xl/worksheets/_rels/sheet' + IntToStr(i + 1) + '.xml.rels', RelsHead +
+        RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings) + '.xml') + '</Relationships>');
+      AddText('xl/drawings/drawing' + IntToStr(drawings) + '.xml', DrawingXml(book[i]));
+      drels := RelsHead;
+      for k := 0 to book[i].Layout.ChartCount - 1 do
+      begin
+        Inc(charts);
+        ct := ct + '<Override PartName="/xl/charts/chart' + IntToStr(charts) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>';
+        drels := drels + RelXml(k + 1, RelChart, '../charts/chart' + IntToStr(charts) + '.xml');
+        AddText('xl/charts/chart' + IntToStr(charts) + '.xml', ChartXml(book, book[i].Layout.Chart(k)));
+      end;
+      AddText('xl/drawings/_rels/drawing' + IntToStr(drawings) + '.xml.rels', drels + '</Relationships>');
+    end;
     ct := ct + '</Types>';
     AddText('[Content_Types].xml', ct);
     AddText('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10 +
@@ -1029,6 +1053,8 @@ begin
   if dval = 1 then;
 end;
 
+{$I uXlsxChartRead.inc}
+
 procedure LoadXlsx(book: TWorkbook; const fileName: string);
 var
   sink: TZipSink;
@@ -1131,6 +1157,7 @@ begin
         shdoc.Free;
       end;
     end;
+    for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);
   finally
     sdoc.Free;
     ssdoc.Free;

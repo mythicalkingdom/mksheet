@@ -14,7 +14,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uStyles | how cells look: fonts, colours, alignment, borders, number format codes; column widths, row heights, merged cells, frozen panes |
 | uNumFmt | number format codes (0.00, #,##0, 0%, yyyy-mm-dd, h:mm AM/PM ...): showing a number the way a code says |
 | uCsv | CSV / TSV / clipboard text in and out; what a typed entry becomes (number, percent, date, truth value, formula, text) |
-| uXlsx | Excel workbooks (.xlsx) read and written: sheets, values, formulas (shared formulas too), styles, widths, heights, merges, frozen panes |
+| uXlsx | Excel workbooks (.xlsx) read and written: sheets, values, formulas (shared formulas too), styles, widths, heights, merges, frozen panes, charts |
 | uHelper | the helper interface: a session that answers JSON requests (open, save, get, set, range, set_range, csv ...); `make helper` builds `mksheet-helper`, which speaks it over standard input and output |
 | uCellHelper | helper programs: run a small program that returns a value or a block of values for the cells (the protocol of mkwrite, with "value" and "values") |
 | `uQuery`, `uQuerySqlite` | database queries: `:name` parameters from cells, filling a block, SQLite, PostgreSQL and MariaDB/MySQL (read only) |
@@ -29,7 +29,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uSort | sorting a block of rows by several columns (numbers, text, empty cells last, stable) |
 | uFill | fill down, fill right, fill series (numbers, months, days, text with a number) |
 | uFind | find and replace: options, next match, all matches, replacing in the stored text |
-| uOds | OpenDocument spreadsheets (.ods): cells, formulas and values of all sheets; read and written, checked against LibreOffice |
+| uOds | OpenDocument spreadsheets (.ods): cells, formulas and values of all sheets, charts; read and written, checked against LibreOffice |
 | uWorkbook | several sheets: names, stable sheet numbers, rename / delete / move; formulas refer to `Sheet2.A1`, `'My sheet'.A1..B9` |
 | uDepGraph | the index of which formulas use which cells and ranges |
 | uLimits | the size of a worksheet: classic 256 x 8192 or full 16384 x 1,048,576 (a variable a program sets once) |

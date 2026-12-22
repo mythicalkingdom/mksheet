@@ -1,7 +1,7 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 program chart_test;
 {$mode objfpc}{$H+}
-uses SysUtils, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uEditOps, uUndo, uChart, uOds;
+uses SysUtils, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uEditOps, uUndo, uChart, uOds, uXlsx;
 type
   TM = class
     function Measure(const s: string; size: Integer; bold: Boolean): Double;
@@ -245,6 +245,41 @@ begin
       if k = ckLine then Check(d.Series[1].Color = $112233, 'a chosen colour stays');
     end;
   Check((s2.Find(2, 2) <> nil) and (s2.Find(2, 2).Raw = '''under a chart'), 'the cell under a chart keeps its text');
+
+  { the same charts through an Excel workbook }
+  fn := GetTempDir + 'chart_test_' + IntToStr(Random(1000000)) + '.xlsx';
+  SaveXlsx(book, fn);
+  calc.Free;
+  book.Free;
+  book := TWorkbook.Create;
+  book.Add('x');
+  calc := TCalc.CreateBook(book);
+  LoadXlsx(book, fn);
+  calc.Recalc;
+  if ParamStr(2) = '' then DeleteFile(fn) else RenameFile(fn, ParamStr(2));
+  sh := book[0];
+  s2 := book[1];
+  Check((s2.Layout.ChartCount = 6) and (sh.Layout.ChartCount = 0), 'xlsx: six charts read back: ' + IntToStr(s2.Layout.ChartCount));
+  if s2.Layout.ChartCount = 6 then
+    for i := 0 to 5 do
+    begin
+      d := s2.Layout.Chart(i);
+      k := TChartKind(i);
+      Check((d.Kind = k) and (d.Title = 'T & <' + IntToStr(i) + '>'), 'xlsx ' + ChartKindNames[k] + ': kind and title');
+      Check(((k = ckPie) or ((d.XTitle = 'along') and (d.YTitle = 'up'))) and (d.Stacked = (k in [ckBar, ckArea])) and
+        (d.Labels = (k in [ckColumn, ckPie])) and (d.Legend = TChartLegend(i mod 4)), 'xlsx ' + ChartKindNames[k] + ': settings');
+      Check((d.Row = 2 + i * 15) and (d.Col = 2) and (Abs(d.DX - 4.5) < 0.01) and (Abs(d.W - 300) < 0.01) and (Abs(d.H - 180) < 0.01),
+        'xlsx ' + ChartKindNames[k] + ': place and size');
+      if k = ckScatter then
+        Check((Length(d.Series) = 2) and (d.Series[1].XValues.C1 = 1) and (d.Series[1].XValues.SheetId = sh.SheetId) and
+          (d.Series[1].Values.C1 = 3), 'xlsx scatter: series and x values')
+      else if k = ckPie then
+        Check((Length(d.Series) = 1) and (d.Categories.R1 = 2) and (d.Series[0].Values.SheetId = sh.SheetId), 'xlsx pie: its one series')
+      else
+        Check((Length(d.Series) = 2) and (d.Categories.R1 = 2) and (d.Categories.R2 = 4) and (d.Series[1].NameRef.C1 = 3) and
+          (d.Series[1].Values.SheetId = sh.SheetId) and (d.Series[0].Color = -1), 'xlsx ' + ChartKindNames[k] + ': series');
+      if k = ckLine then Check(d.Series[1].Color = $112233, 'xlsx: a chosen colour stays');
+    end;
 
   calc.Free;
   book.Free;
