@@ -93,6 +93,26 @@ type
     Text: string;
   end;
 
+  { a parameter of a database query: :Name in the SQL takes the value of Source (a cell such as B1 or
+    Sheet2!B1, a range name of one cell, or NULL).  An empty cell stops the query unless EmptyNull. }
+  TQueryParam = record
+    Name, Source: string;
+    EmptyNull: Boolean;
+  end;
+
+  { a database query whose result fills cells from (R, C).  Conn names a connection the user has set up;
+    Kind ('postgresql' or 'sqlite') and Database say what it has to be.  No host, user or password here.
+    Rows and Cols are the block it filled last, the header row included (0: not yet run). }
+  TQueryDef = record
+    Name, Conn, Kind, Database: string;
+    Sql: string;
+    R, C: Integer;
+    Params: array of TQueryParam;
+    Rows, Cols: Integer;
+    Incomplete: Boolean;          { rows were left out because of the row limit }
+    Used: string;                 { the parameter values of the last run (to know when it is out of date) }
+  end;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;

@@ -1,0 +1,413 @@
+{ mksheet - the spreadsheet layer of the MK programs (no GUI, no terminal).
+  Copyright (C) 2026 The mksheet authors
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>. }
+
+{ Database queries: the SQL and its :parameters, the values taken from cells, and the result put into
+  the sheet.  The database itself is in uQuerySqlite (and later others).
+
+  Parameters are always sent apart from the SQL text, never written into it.  Only one statement is
+  accepted.  What a database returns is data: a text stays a text even when it starts with '='. }
+unit uQuery;
+{$mode objfpc}{$H+}
+
+interface
+
+uses Classes, SysUtils, uSheet, uWorkbook, uStyles, uCellHelper;
+
+const
+  DefaultRowLimit = 5000;
+
+type
+  TSqlDialect = (sdSqlite, sdPostgres);
+  TQueryValues = array of THelperValue;         { hvEmpty is NULL }
+
+  TQueryResult = record
+    Ok, Cancelled: Boolean;
+    Error: string;
+    Columns: array of string;
+    ColFormats: array of string;                { a number format per column, '' = none }
+    Rows: array of THelperRow;
+    Truncated: Boolean;                         { there were more rows than the limit }
+  end;
+
+  { asked now and then while a query runs; True stops it }
+  TCancelCheck = function: Boolean of object;
+
+{ The SQL with :name replaced by the database's numbered parameters; names lists them in number order.
+  False (with err) when it is empty or holds more than one statement. }
+function PrepareSql(const sql: string; dialect: TSqlDialect; out native: string; names: TStrings; out err: string): Boolean;
+
+{ the values of the parameters of q, in the order of names; sheetName is the sheet the query is on }
+function ParamValues(book: TWorkbook; const sheetName: string; const q: TQueryDef; names: TStrings;
+  out values: TQueryValues; out err: string): Boolean;
+{ the same values as one string, to see later whether they changed }
+function ValuesText(const values: TQueryValues): string;
+
+{ how many filled cells outside the query's own last block the result would write over }
+function QueryOverwrites(sh: TSheet; const q: TQueryDef; const res: TQueryResult): Integer;
+{ clears the last block, writes the header and the rows, and updates q; '' or why it could not }
+function PutQueryResult(sh: TSheet; var q: TQueryDef; const res: TQueryResult): string;
+
+implementation
+
+uses uLimits, uFormula, uCsv, uDates, uNumFmt;
+
+function IsNameStart(c: Char): Boolean; inline;
+begin
+  Result := c in ['A'..'Z', 'a'..'z', '_'];
+end;
+
+function IsNameChar(c: Char): Boolean; inline;
+begin
+  Result := c in ['A'..'Z', 'a'..'z', '0'..'9', '_'];
+end;
+
+function PrepareSql(const sql: string; dialect: TSqlDialect; out native: string; names: TStrings; out err: string): Boolean;
+var
+  i, n, j, k, depth: Integer;
+  c, q: Char;
+  ended, any, backslash: Boolean;
+  tag, name: string;
+
+  function At(p: Integer): Char;
+  begin
+    if p <= n then Result := sql[p] else Result := #0;
+  end;
+
+  { the text from i up to and including position last goes over unchanged }
+  procedure Keep(last: Integer);
+  begin
+    if last > n then last := n;
+    native := native + Copy(sql, i, last - i + 1);
+    i := last + 1;
+  end;
+
+  function Token: Boolean;            { something other than space and comments: not allowed after ';' }
+  begin
+    Result := not ended;
+    any := True;
+  end;
+
+begin
+  Result := False;
+  native := '';
+  err := '';
+  names.Clear;
+  n := Length(sql);
+  i := 1;
+  ended := False;
+  any := False;
+  while i <= n do
+  begin
+    c := sql[i];
+    if (c = '-') and (At(i + 1) = '-') then
+    begin
+      j := i;
+      while (j <= n) and (sql[j] <> #10) do Inc(j);
+      Keep(j);
+    end
+    else if (c = '/') and (At(i + 1) = '*') then
+    begin
+      { PostgreSQL comments nest }
+      depth := 1;
+      j := i + 2;
+      while (j <= n) and (depth > 0) do
+        if (sql[j] = '*') and (At(j + 1) = '/') then begin Dec(depth); Inc(j, 2); end
+        else if (dialect = sdPostgres) and (sql[j] = '/') and (At(j + 1) = '*') then begin Inc(depth); Inc(j, 2); end
+        else Inc(j);
+      if depth > 0 then begin err := 'A comment is not closed.'; exit; end;
+      Keep(j - 1);
+    end
+    else if c in [' ', #9, #10, #13] then Keep(i)
+    else if c = ';' then
+    begin
+      ended := True;
+      Inc(i);
+    end
+    else
+    begin
+      if not Token then
+      begin
+        err := 'Only one statement can be run.';
+        exit;
+      end;
+      if (c in ['''', '"']) or ((dialect = sdSqlite) and (c in ['`', '['])) then
+      begin
+        if c = '[' then q := ']' else q := c;
+        { E'...' in PostgreSQL takes \' as a quote }
+        backslash := (dialect = sdPostgres) and (c = '''') and (i > 1) and (UpCase(sql[i - 1]) = 'E') and
+                     ((i = 2) or not IsNameChar(sql[i - 2]));
+        j := i + 1;
+        while j <= n do
+          if backslash and (sql[j] = '\') then Inc(j, 2)
+          else if sql[j] = q then
+          begin
+            if (At(j + 1) = q) and (q <> ']') then Inc(j, 2) else break;
+          end
+          else Inc(j);
+        if j > n then begin err := 'A quote is not closed.'; exit; end;
+        Keep(j);
+      end
+      else if (dialect = sdPostgres) and (c = '$') and ((i = 1) or not IsNameChar(sql[i - 1])) then
+      begin
+        { $tag$ ... $tag$ }
+        j := i + 1;
+        while (j <= n) and IsNameChar(sql[j]) do Inc(j);
+        if (At(j) <> '$') or ((j > i + 1) and (sql[i + 1] in ['0'..'9'])) then
+        begin
+          err := 'Write parameters as :name, not as $1.';
+          exit;
+        end;
+        tag := Copy(sql, i, j - i + 1);
+        k := Pos(tag, sql, j + 1);
+        if k = 0 then begin err := 'A ' + tag + ' quote is not closed.'; exit; end;
+        Keep(k + Length(tag) - 1);
+      end
+      else if (dialect = sdSqlite) and (c in ['?', '$', '@']) then
+      begin
+        err := 'Write parameters as :name.';
+        exit;
+      end
+      else if (c = ':') and (At(i + 1) = ':') then Keep(i + 1)          { a cast }
+      else if (c = ':') and IsNameStart(At(i + 1)) and ((i = 1) or not (IsNameChar(sql[i - 1]) or (sql[i - 1] in [']', ')']))) then
+      begin
+        j := i + 1;
+        while (j <= n) and IsNameChar(sql[j]) do Inc(j);
+        name := LowerCase(Copy(sql, i + 1, j - i - 1));
+        k := names.IndexOf(name);
+        if k < 0 then k := names.Add(name);
+        if dialect = sdPostgres then native := native + '$' + IntToStr(k + 1)
+        else native := native + '?' + IntToStr(k + 1);
+        i := j;
+      end
+      else if IsNameChar(c) then
+      begin
+        j := i;
+        while (j <= n) and IsNameChar(sql[j]) do Inc(j);
+        Keep(j - 1);
+      end
+      else Keep(i);
+    end;
+  end;
+  if not any then
+  begin
+    err := 'There is no SQL.';
+    exit;
+  end;
+  Result := True;
+end;
+
+function NullValue: THelperValue;
+begin
+  Result := Default(THelperValue);
+end;
+
+{ what a cell holds, as a parameter; False (err) for an error value }
+function CellParam(sh: TSheet; r, c: Integer; out v: THelperValue; out err: string): Boolean;
+var
+  cell: TCell;
+  d: Double;
+  y, m, day, secs: Integer;
+
+  procedure Number(x: Double);
+  var
+    fmt: string;
+  begin
+    fmt := sh.Layout.StyleOf(r, c).NumFmt;
+    { a date goes as a date, not as the day number the sheet keeps }
+    if (fmt <> '') and IsDateCode(fmt) and (x >= 1) and (x < 2958466) and SerialToDate(Trunc(x), y, m, day) then
+    begin
+      v.Kind := hvText;
+      v.Text := Format('%.4d-%.2d-%.2d', [y, m, day]);
+      secs := Round(Frac(x) * 86400);
+      if (secs > 0) and (secs < 86400) then
+        v.Text := v.Text + Format(' %.2d:%.2d:%.2d', [secs div 3600, secs div 60 mod 60, secs mod 60]);
+    end
+    else
+    begin
+      v.Kind := hvNumber;
+      v.Num := x;
+    end;
+  end;
+
+begin
+  Result := True;
+  err := '';
+  v := NullValue;
+  cell := sh.Find(r, c);
+  if (cell = nil) or ((cell.Formula = nil) and (cell.Raw = '')) then exit;
+  if cell.Formula <> nil then
+  begin
+    if cell.Val.Kind = vkNum then
+    begin
+      if cell.Val.IsBool then begin v.Kind := hvBool; v.Num := cell.Val.Num; end
+      else Number(cell.Val.Num);
+    end
+    else if cell.Val.Kind = vkStr then
+    begin
+      v.Kind := hvText;
+      v.Text := cell.Val.Str;
+    end
+    else
+    begin
+      err := ColName(c) + IntToStr(r) + ' holds an error.';
+      Result := False;
+    end;
+    exit;
+  end;
+  if IsNumberLiteral(cell.Raw, d) then Number(d)
+  else
+  begin
+    v.Kind := hvText;
+    v.Text := CellText(sh, r, c, False);
+  end;
+end;
+
+function ParamValues(book: TWorkbook; const sheetName: string; const q: TQueryDef; names: TStrings;
+  out values: TQueryValues; out err: string): Boolean;
+var
+  i, j, k, p, r, c: Integer;
+  src, sn: string;
+  sh: TSheet;
+  g: TRange;
+  found: Boolean;
+begin
+  Result := False;
+  err := '';
+  values := nil;
+  SetLength(values, names.Count);
+  for i := 0 to names.Count - 1 do
+  begin
+    k := -1;
+    for j := 0 to High(q.Params) do
+      if SameText(q.Params[j].Name, names[i]) then k := j;
+    if (k < 0) or (Trim(q.Params[k].Source) = '') then
+    begin
+      err := 'No cell is chosen for :' + names[i] + '.';
+      exit;
+    end;
+    src := Trim(q.Params[k].Source);
+    values[i] := NullValue;
+    if SameText(src, 'NULL') then continue;
+    sn := sheetName;
+    p := Pos('!', src);
+    if p > 0 then
+    begin
+      sn := Trim(Copy(src, 1, p - 1));
+      if (Length(sn) > 1) and (sn[1] = '''') then sn := Copy(sn, 2, Length(sn) - 2);
+      src := Trim(Copy(src, p + 1, MaxInt));
+    end;
+    sh := book.Find(sn);
+    found := (sh <> nil) and ParseRangeText(sh, StringReplace(src, '$', '', [rfReplaceAll]), g);
+    if not found or (g.R1 <> g.R2) or (g.C1 <> g.C2) then
+    begin
+      err := ':' + names[i] + ': ' + q.Params[k].Source + ' is not one cell.';
+      exit;
+    end;
+    r := g.R1;
+    c := g.C1;
+    if not CellParam(sh, r, c, values[i], err) then
+    begin
+      err := ':' + names[i] + ': ' + err;
+      exit;
+    end;
+    if (values[i].Kind = hvEmpty) and not q.Params[k].EmptyNull then
+    begin
+      err := ':' + names[i] + ': the cell ' + q.Params[k].Source + ' is empty.';
+      exit;
+    end;
+  end;
+  Result := True;
+end;
+
+function ValuesText(const values: TQueryValues): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(values) do
+    case values[i].Kind of
+      hvEmpty: Result := Result + 'N;';
+      hvNumber, hvBool: Result := Result + 'n' + NumToRaw(values[i].Num) + ';';
+    else
+      Result := Result + 't' + IntToStr(Length(values[i].Text)) + ':' + values[i].Text + ';';
+    end;
+end;
+
+function Filled(sh: TSheet; r, c: Integer): Boolean;
+var
+  cell: TCell;
+begin
+  cell := sh.Find(r, c);
+  Result := (cell <> nil) and ((cell.Formula <> nil) or (cell.Raw <> ''));
+end;
+
+function QueryOverwrites(sh: TSheet; const q: TQueryDef; const res: TQueryResult): Integer;
+var
+  i, j: Integer;
+begin
+  Result := 0;
+  for i := 0 to Length(res.Rows) do
+    for j := 0 to High(res.Columns) do
+      if ((i >= q.Rows) or (j >= q.Cols)) and Filled(sh, q.R + i, q.C + j) then Inc(Result);
+end;
+
+function PutQueryResult(sh: TSheet; var q: TQueryDef; const res: TQueryResult): string;
+var
+  i, j, h, w: Integer;
+  v: THelperValue;
+  raw: string;
+  st: TCellStyle;
+begin
+  Result := '';
+  h := Length(res.Rows) + 1;
+  w := Length(res.Columns);
+  if w = 0 then exit('The query returned no columns.');
+  if (q.R + h - 1 > MaxRow) or (q.C + w - 1 > MaxCol) then
+    exit('The result (' + IntToStr(h) + ' rows by ' + IntToStr(w) + ' columns) does not fit on the sheet here.');
+  for i := 0 to q.Rows - 1 do
+    for j := 0 to q.Cols - 1 do
+      if Filled(sh, q.R + i, q.C + j) then sh.Put(q.R + i, q.C + j, '');
+  for j := 0 to w - 1 do
+    sh.Put(q.R, q.C + j, '''' + res.Columns[j]);
+  for i := 0 to High(res.Rows) do
+    for j := 0 to w - 1 do
+    begin
+      v := Default(THelperValue);
+      if j < Length(res.Rows[i]) then v := res.Rows[i][j];
+      case v.Kind of
+        hvEmpty: raw := '';
+        hvNumber: raw := NumToRaw(v.Num);
+        hvBool: if v.Num <> 0 then raw := '=TRUE()' else raw := '=FALSE()';
+      else
+        raw := '''' + v.Text;           { never a formula: it came from a database }
+      end;
+      if raw <> '' then sh.Put(q.R + 1 + i, q.C + j, raw);
+      if (v.Kind = hvNumber) and (j < Length(res.ColFormats)) and (res.ColFormats[j] <> '') then
+      begin
+        st := sh.Layout.StyleOf(q.R + 1 + i, q.C + j);
+        if st.NumFmt = '' then
+        begin
+          st.NumFmt := res.ColFormats[j];
+          sh.Layout.SetStyle(q.R + 1 + i, q.C + j, st);
+        end;
+      end;
+    end;
+  q.Rows := h;
+  q.Cols := w;
+  q.Incomplete := res.Truncated;
+end;
+
+end.
