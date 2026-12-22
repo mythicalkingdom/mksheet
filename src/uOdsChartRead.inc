@@ -151,6 +151,18 @@ begin
       else if k <> nil then s.XValues := ParseOdsRange(book, host, Attr(k, 'table:cell-range-address'))
       else if (d.Kind = ckScatter) and (Length(d.Series) > 0) then s.XValues := d.Series[0].XValues   { later series share it }
       else s.XValues := NoChartRef;
+      s.Secondary := ChartHasSecondary(d) and (Copy(Attr(n, 'chart:attached-axis'), 1, 9) = 'secondary');
+      s.Trend := trNone;
+      k := ChildElement(n, 'chart:regression-curve');
+      if k <> nil then
+      begin
+        v := Prop(Attr(k, 'chart:style-name'), 'chart:regression-type');
+        if v = 'linear' then s.Trend := trLinear
+        else if v = 'exponential' then s.Trend := trExponential
+        else if v = 'logarithmic' then s.Trend := trLogarithmic
+        else if v = 'power' then s.Trend := trPower
+        else if v = 'moving-average' then s.Trend := trAverage;
+      end;
       styleName := Attr(n, 'chart:style-name');
       if (d.Kind in [ckLine, ckScatter, ckRadar]) or asLine then v := Prop(styleName, 'svg:stroke-color') else v := Prop(styleName, 'draw:fill-color');
       s.Color := TextToColor(v);

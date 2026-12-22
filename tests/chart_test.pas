@@ -1,7 +1,7 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 program chart_test;
 {$mode objfpc}{$H+}
-uses SysUtils, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uEditOps, uUndo, uChart, uOds, uXlsx;
+uses SysUtils, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uEditOps, uUndo, uChart, uOds, uXlsx, Math;
 type
   TM = class
     function Measure(const s: string; size: Integer; bold: Boolean): Double;
@@ -296,6 +296,133 @@ begin
   book.Free;
 end;
 
+{ a right hand axis, trend lines and colours, through both formats }
+procedure SeriesLooks;
+const
+  N = 4;
+  Kinds: array[0..N - 1] of TChartKind = (ckColumn, ckLine, ckColumnLine, ckScatter);
+var
+  book: TWorkbook;
+  calc: TCalc;
+  sh: TSheet;
+  d: TChartDef;
+  i, pass, s: Integer;
+  fn, keep: string;
+
+  procedure Row(r, c: Integer; const cells: array of string);
+  var
+    k: Integer;
+  begin
+    for k := 0 to High(cells) do sh.Put(r, c + k, cells[k]);
+  end;
+
+  function Wanted(i, s: Integer): TChartTrend;
+  begin
+    Result := trNone;
+    case i of
+      0: if s = 0 then Result := trLinear else if s = 1 then Result := trAverage;
+      1: if s = 0 then Result := trExponential else if s = 2 then Result := trLogarithmic;
+      2: if s = 0 then Result := trPower;
+      3: if s = 1 then Result := trLinear;
+    end;
+  end;
+
+  { the height of the highest axis label at one side; the title and legend are left off }
+  function TopLabel(d: TChartDef; atRight: Boolean): Double;
+  var
+    l: TDrawList;
+    m: TM;
+    k: Integer;
+  begin
+    d.Title := '';
+    d.Legend := lgNone;
+    m := TM.Create;
+    l := LayoutChart(ReadChartData(book, sh, d), d, 400, 300, @m.Measure);
+    m.Free;
+    Result := 1000;
+    for k := 0 to High(l) do
+      if (l[k].Kind = dkText) and (((l[k].X1 < 80) and not atRight) or ((l[k].X1 > 320) and atRight)) and (l[k].Text <> '') and (l[k].Text[1] in ['0'..'9']) then
+        Result := Min(Result, l[k].Y1);
+  end;
+
+  procedure Verify;
+  var
+    i, s: Integer;
+    d: TChartDef;
+    what: string;
+  begin
+    sh := book[0];
+    Check(sh.Layout.ChartCount = N, fn + ': series looks: ' + IntToStr(sh.Layout.ChartCount));
+    if sh.Layout.ChartCount <> N then exit;
+    for i := 0 to N - 1 do
+    begin
+      d := sh.Layout.Chart(i);
+      what := ExtractFileExt(fn) + ' looks ' + ChartKindNames[Kinds[i]];
+      Check(d.Kind = Kinds[i], what + ': kind, got ' + ChartKindNames[d.Kind]);
+      if i = 3 then s := 2 else s := 3;
+      Check(Length(d.Series) = s, what + ': series ' + IntToStr(Length(d.Series)));
+      for s := 0 to High(d.Series) do
+      begin
+        Check(d.Series[s].Values.C1 = 2 + s, what + ': order of series ' + IntToStr(s));
+        Check(d.Series[s].Trend = Wanted(i, s), what + ': trend of series ' + IntToStr(s));
+        Check(d.Series[s].Secondary = (((i < 2) and (s = 1)) or ((i = 2) and (s = 2)) or ((i = 3) and (s = 1))),
+          what + ': axis of series ' + IntToStr(s));
+      end;
+      if i = 0 then Check(d.Series[2].Color = $AA22CC, what + ': colour');
+      { each axis spreads its labels over the whole height }
+      Check(Abs(TopLabel(d, False) - TopLabel(d, True)) < 1, what + ': the right hand labels reach as high as the left');
+    end;
+  end;
+
+begin
+  book := TWorkbook.Create;
+  book.Add('Looks');
+  calc := TCalc.CreateBook(book);
+  sh := book[0];
+  Row(1, 1, ['x', 'Sales', 'Margin', 'Cost']);
+  Row(2, 1, ['1', '100', '0.2', '80']);
+  Row(3, 1, ['2', '150', '0.25', '95']);
+  Row(4, 1, ['3', '170', '0.22', '120']);
+  Row(5, 1, ['4', '260', '0.3', '130']);
+  Row(6, 1, ['5', '390', '0.28', '170']);
+  calc.Recalc;
+  for i := 0 to N - 1 do
+  begin
+    d := NewChart(Kinds[i]);
+    if i = 3 then ChartFromBlock(sh, NormRange(1, 1, 6, 3), False, True, False, d)
+    else ChartFromBlock(sh, NormRange(1, 2, 6, 4), False, True, False, d);
+    if i = 3 then begin d.Series[0].Values.C1 := 2; end;
+    for s := 0 to High(d.Series) do
+    begin
+      d.Series[s].Trend := Wanted(i, s);
+      d.Series[s].Secondary := ((i < 2) and (s = 1)) or ((i = 2) and (s = 2)) or ((i = 3) and (s = 1));
+    end;
+    if i = 0 then d.Series[2].Color := $AA22CC;
+    d.Name := 'L' + IntToStr(i);
+    d.Title := 'Looks ' + IntToStr(i);
+    d.Row := 9 + i * 15; d.Col := 1; d.W := 300; d.H := 200;
+    sh.Layout.AddChart(d);
+  end;
+  fn := GetTempDir + 'chart_looks_' + IntToStr(Random(1000000));
+  for pass := 0 to 1 do
+  begin
+    if pass = 0 then fn := fn + '.xlsx' else fn := ChangeFileExt(fn, '.ods');
+    if pass = 0 then SaveXlsx(book, fn) else SaveOds(book, fn);
+    keep := ParamStr(7 + pass);
+    calc.Free;
+    book.Free;
+    book := TWorkbook.Create;
+    book.Add('x');
+    calc := TCalc.CreateBook(book);
+    if pass = 0 then LoadXlsx(book, fn) else LoadOds(book, fn);
+    calc.Recalc;
+    if keep = '' then DeleteFile(fn) else RenameFile(fn, keep);
+    Verify;
+  end;
+  calc.Free;
+  book.Free;
+end;
+
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -510,6 +637,7 @@ begin
   m.Free;
   MoreKinds;
   Variations;
+  SeriesLooks;
   WriteLn(Total - Fails, '/', Total, ' checks passed');
   if Fails > 0 then Halt(1);
 end.

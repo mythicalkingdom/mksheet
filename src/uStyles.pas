@@ -117,6 +117,7 @@ type
   TQueryDefArray = array of TQueryDef;
 
   TChartKind = (ckColumn, ckBar, ckLine, ckArea, ckPie, ckScatter, ckColumnLine, ckDoughnut, ckRadar, ckBubble, ckStock);
+  TChartTrend = (trNone, trLinear, trExponential, trLogarithmic, trPower, trAverage);
   TChartLegend = (lgNone, lgRight, lgBottom, lgTop);
 
   { cells a chart takes its data from: of the sheet with the number SheetId.  R1 = 0: none }
@@ -132,6 +133,8 @@ type
     XValues: TChartRef;          { scatter and bubble: the x of each value }
     Sizes: TChartRef;            { bubble only: how big each mark is }
     Color: Integer;              { $RRGGBB, -1: the next of the palette }
+    Secondary: Boolean;          { measured on an axis of its own, at the right }
+    Trend: TChartTrend;          { a line fitted through the values }
   end;
   TChartSeriesArray = array of TChartSeries;
 

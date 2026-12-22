@@ -72,8 +72,8 @@ var
   i, bars: Integer;
   plot, ser, f, labels, axes, grid: string;
   kind: TChartKind;
-  deep, volume, percent: Boolean;
-  three, gone: string;
+  deep, volume, percent, right: Boolean;
+  three, gone, ser2: string;
 
   function Val1(const tag, v: string): string;
   begin
@@ -133,6 +133,18 @@ var
           '</c:spPr></c:dPt>';
     end;
     Result := Result + labels;
+    if (s.Trend <> trNone) and ChartHasTrend(d) then
+    begin
+      Result := Result + '<c:trendline><c:spPr><a:ln w="15875">' + FillXml(color) + '<a:prstDash val="dash"/></a:ln></c:spPr>';
+      case s.Trend of
+        trExponential: Result := Result + Val1('trendlineType', 'exp');
+        trLogarithmic: Result := Result + Val1('trendlineType', 'log');
+        trPower: Result := Result + Val1('trendlineType', 'power');
+        trAverage: Result := Result + Val1('trendlineType', 'movingAvg') + Val1('period', '3');
+      else Result := Result + Val1('trendlineType', 'linear');
+      end;
+      Result := Result + Val1('dispRSqr', '0') + Val1('dispEq', '0') + '</c:trendline>';
+    end;
     if as_ in [ckScatter, ckBubble] then
     begin
       Result := Result + RefXml('xVal', 'numRef', s.XValues) + RefXml('yVal', 'numRef', s.Values);
@@ -145,6 +157,29 @@ var
       if as_ in [ckLine, ckStock] then Result := Result + Val1('smooth', '0');
     end;
     Result := Result + '</c:ser>';
+  end;
+
+  function OnRight(i: Integer): Boolean;
+  begin
+    Result := right and d.Series[i].Secondary;
+  end;
+
+  { the series that have the right hand axis: a chart of their own over the other }
+  function RightChart: string;
+  begin
+    Result := '';
+    if ser2 = '' then exit;
+    case kind of
+      ckColumn, ckColumnLine:
+        Result := '<c:barChart>' + Val1('barDir', 'col') + Val1('grouping', 'clustered') + Val1('varyColors', '0') + ser2 +
+          Val1('axId', '3') + Val1('axId', '4') + '</c:barChart>';
+      ckLine:
+        Result := '<c:lineChart>' + Val1('grouping', 'standard') + Val1('varyColors', '0') + ser2 + Val1('marker', '1') +
+          Val1('axId', '3') + Val1('axId', '4') + '</c:lineChart>';
+      ckScatter:
+        Result := '<c:scatterChart>' + Val1('scatterStyle', 'lineMarker') + Val1('varyColors', '0') + ser2 +
+          Val1('axId', '3') + Val1('axId', '4') + '</c:scatterChart>';
+    end;
   end;
 
   function AxisIds: string;
@@ -187,9 +222,22 @@ begin
   if kind in [ckColumn, ckBar] then f := 'clustered';
   if d.Stacked then f := 'stacked';
   if percent then f := 'percentStacked';
+  right := False;
+  if ChartHasSecondary(d) and (kind = d.Kind) then
+    for i := 0 to High(d.Series) do
+      if d.Series[i].Secondary then
+        for bars := 0 to High(d.Series) do
+          if not d.Series[bars].Secondary then right := True;
+  bars := Length(d.Series);
+  if kind = ckColumnLine then Dec(bars);
+  if kind = ckStock then bars := Min(bars, 4 + Ord(volume));
   ser := '';
+  ser2 := '';
   for i := Ord(volume) to bars - 1 do
-    if kind = ckColumnLine then ser := ser + SerXml(i, ckColumn) else ser := ser + SerXml(i, kind);
+  begin
+    if kind = ckColumnLine then three := SerXml(i, ckColumn) else three := SerXml(i, kind);
+    if OnRight(i) then ser2 := ser2 + three else ser := ser + three;
+  end;
 
   case kind of
     ckColumn, ckBar, ckColumnLine:
@@ -205,8 +253,12 @@ begin
           plot := plot + AxisIds + '</c:barChart>';
         end;
         if kind = ckColumnLine then
-          plot := plot + '<c:lineChart>' + Val1('grouping', 'standard') + Val1('varyColors', '0') + SerXml(bars, ckLine) +
-            Val1('marker', '1') + AxisIds + '</c:lineChart>';
+        begin
+          plot := plot + RightChart + '<c:lineChart>' + Val1('grouping', 'standard') + Val1('varyColors', '0') + SerXml(bars, ckLine) +
+            Val1('marker', '1');
+          if OnRight(bars) then plot := plot + Val1('axId', '3') + Val1('axId', '4') + '</c:lineChart>'
+          else plot := plot + AxisIds + '</c:lineChart>';
+        end;
       end;
     ckLine:
       if deep then
@@ -250,6 +302,8 @@ begin
       end;
   end;
 
+  if right and (kind <> ckColumnLine) then plot := plot + RightChart;
+
   grid := '<c:majorGridlines><c:spPr><a:ln w="9525">' + FillXml($D0D0D0) + '</a:ln></c:spPr></c:majorGridlines>';
   case kind of
     ckPie, ckDoughnut: axes := '';
@@ -261,10 +315,11 @@ begin
   else
     axes := Axis('catAx', '1', '2', 'b', d.XTitle, '', False, 'autoZero') + Axis('valAx', '2', '1', 'l', d.YTitle, '', False, 'autoZero');
   end;
-  if volume then
+  if volume or right then
   begin
     gone := '1';
-    axes := axes + Axis('catAx', '3', '4', 'b', '', '', False, 'autoZero');
+    if kind = ckScatter then axes := axes + Axis('valAx', '3', '4', 'b', '', '', False, 'autoZero')
+    else axes := axes + Axis('catAx', '3', '4', 'b', '', '', False, 'autoZero');
     gone := '0';
     grid := '';
     axes := axes + Axis('valAx', '4', '3', 'r', '', '', False, 'max');

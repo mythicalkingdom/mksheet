@@ -99,7 +99,8 @@ var
   plot, labels, s, color, cls, markers: string;
   order: array of Integer;
   j: Integer;
-  asLine, volume: Boolean;
+  asLine, volume, right: Boolean;
+  curve: string;
   attach: string;
 begin
   data := ReadChartData(book, sh, d);
@@ -142,6 +143,13 @@ begin
     SetLength(order, k + 3 + j);
   end;
 
+  right := False;
+  if ChartHasSecondary(d) then
+    for i := 0 to High(d.Series) do
+      if d.Series[i].Secondary then
+        for k := 0 to High(d.Series) do
+          if not d.Series[k].Secondary then right := True;
+
   series := '';
   for j := 0 to High(order) do
   begin
@@ -176,6 +184,21 @@ begin
         attach := ' chart:attached-axis="primary-y"';
       end
       else attach := ' chart:attached-axis="secondary-y"';
+    if right and d.Series[i].Secondary then attach := ' chart:attached-axis="secondary-y"';
+    curve := '';
+    if (d.Series[i].Trend <> trNone) and ChartHasTrend(d) then
+    begin
+      case d.Series[i].Trend of
+        trExponential: curve := 'exponential';
+        trLogarithmic: curve := 'logarithmic';
+        trPower: curve := 'power';
+        trAverage: curve := 'moving-average';
+      else curve := 'linear';
+      end;
+      Style('chT' + IntToStr(i), 'chart:regression-type="' + curve + '"' ,
+        'draw:stroke="dash" svg:stroke-color="' + color + '" svg:stroke-width="0.04cm"');
+      curve := '<chart:regression-curve chart:style-name="chT' + IntToStr(i) + '"/>';
+    end;
     s := '<chart:series chart:style-name="chS' + IntToStr(i) + '" chart:class="' + cls + '"' + attach;
     { the values of a bubble series are its sizes; y and x are its domains }
     if d.Kind = ckBubble then s := s + RangeAttr('chart:values-cell-range-address', d.Series[i].Sizes)
@@ -184,6 +207,7 @@ begin
     if d.Kind = ckBubble then s := s + '<chart:domain' + RangeAttr('table:cell-range-address', d.Series[i].Values) + '/>';
     if d.Kind in [ckScatter, ckBubble] then
       if d.Series[i].XValues.R1 > 0 then s := s + '<chart:domain' + RangeAttr('table:cell-range-address', d.Series[i].XValues) + '/>';
+    s := s + curve;
     points := Length(data.Series[i].V);
     if d.Kind in [ckPie, ckDoughnut] then
     begin
@@ -224,7 +248,7 @@ begin
   if d.Categories.R1 > 0 then Result := Result + '<chart:categories' + RangeAttr('table:cell-range-address', d.Categories) + '/>';
   Result := Result + '</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y" chart:style-name="chAxis">' +
     Title('chart:title', 'chText', d.YTitle) + '<chart:grid chart:style-name="chGrid" chart:class="major"/></chart:axis>';
-  if volume then Result := Result + '<chart:axis chart:dimension="y" chart:name="secondary-y" chart:style-name="chAxis"/>';
+  if volume or right then Result := Result + '<chart:axis chart:dimension="y" chart:name="secondary-y" chart:style-name="chAxis"/>';
   Result := Result +
     series + markers + '<chart:wall chart:style-name="chWall"/></chart:plot-area>' + LocalTable + '</chart:chart></office:chart></office:body></office:document-content>'#10;
 end;

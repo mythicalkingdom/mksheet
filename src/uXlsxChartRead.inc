@@ -90,6 +90,8 @@ var
   chart, area, plot, first, n: TDOMNode;
   tag, pos, v: string;
   columns, lines, stocks: Boolean;
+  family: string;
+  orders: array of Integer;
 
   function RefOf(node: TDOMNode): TChartRef;
   var
@@ -112,8 +114,32 @@ var
     n, k, t: TDOMNode;
     v: string;
     s: TChartSeries;
-    color: Integer;
+    color, i, at: Integer;
+    onRight: Boolean;
+    x, ax: TDOMNode;
+
+    { whether the value axis with this number stands at the right }
+    function AtRight(const id: string): Boolean;
+    var
+      a: TDOMNode;
+    begin
+      Result := False;
+      a := area.FirstChild;
+      while a <> nil do
+      begin
+        if (a.NodeType = ELEMENT_NODE) and (Local(a) = 'valAx') and (KidVal(a, 'axId') = id) then exit(KidVal(a, 'axPos') = 'r');
+        a := a.NextSibling;
+      end;
+    end;
+
   begin
+    onRight := False;
+    x := plot.FirstChild;
+    while x <> nil do
+    begin
+      if (x.NodeType = ELEMENT_NODE) and (Local(x) = 'axId') and AtRight(Attr(x, 'val')) then onRight := True;
+      x := x.NextSibling;
+    end;
     v := KidVal(plot, 'grouping');
     if (d.Kind in [ckColumn, ckBar, ckArea, ckColumnLine]) and ((v = 'stacked') or (v = 'percentStacked')) then d.Stacked := True;
     if ChartHasPercent(d.Kind) and (v = 'percentStacked') then d.Percent := True;
@@ -128,6 +154,15 @@ var
         s.XValues := NoChartRef;
         s.Sizes := NoChartRef;
         s.Color := -1;
+        s.Trend := trNone;
+        s.Secondary := onRight and ChartHasSecondary(d);
+        v := KidVal(n, 'trendline/trendlineType');
+        if Kid(n, 'trendline') <> nil then
+          if v = 'exp' then s.Trend := trExponential
+          else if v = 'log' then s.Trend := trLogarithmic
+          else if v = 'power' then s.Trend := trPower
+          else if v = 'movingAvg' then s.Trend := trAverage
+          else s.Trend := trLinear;
         t := Kid(n, 'tx');
         if t <> nil then
           if Kid(t, 'strRef/f') <> nil then s.NameRef := RefOf(t)
@@ -159,6 +194,16 @@ var
         begin
           SetLength(d.Series, Length(d.Series) + 1);
           d.Series[High(d.Series)] := s;
+          SetLength(orders, Length(d.Series));
+          orders[High(orders)] := StrToIntDef(KidVal(n, 'order'), High(orders));
+          { charts laid over each other: the file's own numbers give the order of the series }
+          i := High(d.Series);
+          while (i > 0) and (orders[i - 1] > orders[i]) and not asLine do
+          begin
+            s := d.Series[i]; d.Series[i] := d.Series[i - 1]; d.Series[i - 1] := s;
+            at := orders[i]; orders[i] := orders[i - 1]; orders[i - 1] := at;
+            Dec(i);
+          end;
         end;
       end;
       n := n.NextSibling;
@@ -227,11 +272,12 @@ begin
       plot := plot.NextSibling;
     end;
   end;
+  family := Local(first);
   { columns first, so that the line stays the last series }
   plot := area.FirstChild;
   while plot <> nil do
   begin
-    if (plot.NodeType = ELEMENT_NODE) and (((plot = first) and (d.Kind <> ckStock)) or (d.Kind = ckColumnLine) or
+    if (plot.NodeType = ELEMENT_NODE) and ((((d.Kind <> ckStock) and (Local(plot) = family))) or (d.Kind = ckColumnLine) or
       ((d.Kind = ckStock) and (Local(plot) = 'stockChart'))) then
     begin
       tag := Local(plot);

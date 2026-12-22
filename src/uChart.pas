@@ -43,6 +43,8 @@ type
       V, X, Size: array of Double;
       Has: array of Boolean;       { False: the cell holds no number }
       Color: Integer;
+      Secondary: Boolean;
+      Trend: TChartTrend;
     end;
     ValueFormat, XFormat: string;  { number format codes of the first values ('' General) }
     Points: Integer;               { the longest series }
@@ -89,6 +91,9 @@ function ChartColor(i: Integer): Integer;
 { which looks a kind of chart has }
 function ChartHasPercent(kind: TChartKind): Boolean;
 function ChartHasDepth(kind: TChartKind): Boolean;
+{ whether the series of this chart may have an axis of their own, or a trend line }
+function ChartHasSecondary(const d: TChartDef): Boolean;
+function ChartHasTrend(const d: TChartDef): Boolean;
 function LayoutChart(const data: TChartData; const d: TChartDef; w, h: Double; measure: TChartMeasure): TDrawList;
 
 implementation
@@ -111,6 +116,18 @@ end;
 function ChartHasDepth(kind: TChartKind): Boolean;
 begin
   Result := kind in [ckColumn, ckBar, ckLine, ckArea, ckPie];
+end;
+
+function ChartHasSecondary(const d: TChartDef): Boolean;
+begin
+  Result := (d.Kind in [ckColumn, ckLine, ckColumnLine, ckScatter]) and not (d.Stacked and (d.Kind <> ckScatter) and (d.Kind <> ckLine)) and
+    not (d.Depth and ChartHasDepth(d.Kind));
+end;
+
+function ChartHasTrend(const d: TChartDef): Boolean;
+begin
+  Result := (d.Kind in [ckColumn, ckBar, ckLine, ckColumnLine, ckScatter]) and not (d.Stacked and (d.Kind in [ckColumn, ckBar, ckColumnLine])) and
+    not (d.Depth and ChartHasDepth(d.Kind));
 end;
 
 function NewChart(kind: TChartKind): TChartDef;
@@ -346,6 +363,8 @@ begin
       nsh := SheetOf(d.Series[s].NameRef);
       zsh := SheetOf(d.Series[s].Sizes);
       Color := d.Series[s].Color;
+      Secondary := d.Series[s].Secondary;
+      Trend := d.Series[s].Trend;
       if Color < 0 then Color := ChartColor(s);
       Name := '';
       if nsh <> nil then Name := uCsv.CellText(nsh, d.Series[s].NameRef.R1, d.Series[s].NameRef.C1, True);
@@ -856,7 +875,8 @@ var
     horizontal, stacked, scatter, bubble, stock, have, any: Boolean;
     bars, ohlc, v0, ci, si: Integer;
     percent, deep: Boolean;
-    dx, dy, volHi, rx: Double;
+    dx, dy, volHi, rx, lo2, hi2: Double;
+    right, use2, any2: Boolean;
     totals: array of Double;
     ps: TScale;
     maxSize, maxRad, rad: Double;
@@ -875,7 +895,7 @@ var
 
     function PPos(val: Double): Double;       { a price, on the right hand axis of a stock chart with volume }
     begin
-      if v0 = 0 then Result := y1 - (val - vs.Lo) / (vs.Hi - vs.Lo) * (y1 - y0)
+      if (v0 = 0) and not right then Result := y1 - (val - vs.Lo) / (vs.Hi - vs.Lo) * (y1 - y0)
       else Result := y1 - (val - ps.Lo) / (ps.Hi - ps.Lo) * (y1 - y0);
     end;
 
@@ -898,6 +918,7 @@ var
 
     function VPos(val: Double): Double;       { along the value axis }
     begin
+      if use2 then exit(y1 - (val - ps.Lo) / (ps.Hi - ps.Lo) * (y1 - y0));
       if horizontal then Result := x0 + (val - vs.Lo) / (vs.Hi - vs.Lo) * (x1 - x0)
       else Result := y1 - (val - vs.Lo) / (vs.Hi - vs.Lo) * (y1 - y0);
     end;
@@ -905,6 +926,11 @@ var
     function XPos(val: Double): Double;
     begin
       Result := x0 + (val - xsc.Lo) / (xsc.Hi - xsc.Lo) * (x1 - x0);
+    end;
+
+    function OnRight(s: Integer): Boolean;
+    begin
+      Result := right and data.Series[s].Secondary;
     end;
 
     function CatPos(c: Integer): Double;      { the middle of category c }
@@ -920,6 +946,100 @@ var
     procedure Dot(dx, dy: Double; color: Integer);
     begin
       lay.Add(dkDot, dx, dy, 3, 0, color);
+    end;
+
+    { a dashed line fitted through series s: over x of a scatter, over 1, 2, 3 ... of the categories }
+    procedure Trend(s: Integer);
+    const
+      Period = 3;                             { of a moving average }
+    var
+      i, j, k, m: Integer;
+      t: TChartTrend;
+      x, y, sx, sy, sxx, sxy, a, b, first, last, qx, qy, ax, ay: Double;
+      have, on_: Boolean;
+      colour: Integer;
+
+      procedure Place(x, val: Double; out px, py: Double);
+      var
+        along: Double;
+      begin
+        if scatter then along := XPos(x)
+        else if n > 1 then along := CatPos(0) + (x - 1) * (CatPos(n - 1) - CatPos(0)) / (n - 1)
+        else along := CatPos(0);
+        if horizontal then begin px := VPos(val); py := along; end
+        else begin px := along; py := VPos(val); end;
+      end;
+
+      { a piece of the line, in dashes }
+      procedure Dashes(x1_, y1_, x2_, y2_: Double);
+      var
+        i, m, w: Integer;
+      begin
+        m := Max(1, Round(Sqrt(Sqr(x2_ - x1_) + Sqr(y2_ - y1_)) / 5));
+        for i := 0 to m - 1 do
+          if on_ xor Odd(i) then
+          begin
+            w := lay.Add(dkLine, x1_ + (x2_ - x1_) * i / m, y1_ + (y2_ - y1_) * i / m,
+              x1_ + (x2_ - x1_) * (i + 1) / m, y1_ + (y2_ - y1_) * (i + 1) / m, colour);
+            lay.L[w].Width := 1.5;
+          end;
+        if Odd(m) then on_ := not on_;
+      end;
+
+    begin
+      t := data.Series[s].Trend;
+      use2 := OnRight(s);
+      colour := Shade(data.Series[s].Color, 0.65);
+      on_ := True;
+      have := False;
+      ax := 0; ay := 0;
+      if t = trAverage then
+      begin
+        for i := Period - 1 to High(data.Series[s].V) do
+        begin
+          y := 0; m := 0;
+          for j := i - Period + 1 to i do
+            if data.Series[s].Has[j] then begin y := y + data.Series[s].V[j]; Inc(m); end;
+          if m = 0 then continue;
+          if scatter then x := data.Series[s].X[i] else x := i + 1;
+          Place(x, y / m, qx, qy);
+          if have then Dashes(ax, ay, qx, qy);
+          have := True; ax := qx; ay := qy;
+        end;
+        exit;
+      end;
+      sx := 0; sy := 0; sxx := 0; sxy := 0; m := 0;
+      first := 0; last := 0;
+      for i := 0 to High(data.Series[s].V) do
+      begin
+        if not data.Series[s].Has[i] then continue;
+        if scatter then x := data.Series[s].X[i] else x := i + 1;
+        y := data.Series[s].V[i];
+        { logarithms want numbers above nothing }
+        if ((t in [trLogarithmic, trPower]) and (x <= 0)) or ((t in [trExponential, trPower]) and (y <= 0)) then continue;
+        if m = 0 then begin first := x; last := x; end;
+        first := Min(first, x); last := Max(last, x);
+        if t in [trLogarithmic, trPower] then x := Ln(x);
+        if t in [trExponential, trPower] then y := Ln(y);
+        sx := sx + x; sy := sy + y; sxx := sxx + x * x; sxy := sxy + x * y;
+        Inc(m);
+      end;
+      if (m < 2) or (Abs(m * sxx - sx * sx) < 1e-12) then exit;
+      b := (m * sxy - sx * sy) / (m * sxx - sx * sx);
+      a := (sy - b * sx) / m;
+      for k := 0 to 40 do
+      begin
+        x := first + (last - first) * k / 40;
+        if t in [trLogarithmic, trPower] then qx := Ln(x) else qx := x;
+        y := a + b * qx;
+        if t in [trExponential, trPower] then y := Exp(EnsureRange(y, -300, 300));
+        { what leaves the plot is left out }
+        if use2 then begin if (y < ps.Lo) or (y > ps.Hi) then begin have := False; continue; end; end
+        else if (y < vs.Lo) or (y > vs.Hi) then begin have := False; continue; end;
+        Place(x, y, qx, qy);
+        if have then Dashes(ax, ay, qx, qy);
+        have := True; ax := qx; ay := qy;
+      end;
     end;
 
   begin
@@ -945,6 +1065,27 @@ var
       for s := 0 to High(data.Series) do
         for i := 0 to High(data.Series[s].V) do
           if data.Series[s].Has[i] then totals[i] := totals[i] + Abs(data.Series[s].V[i]);
+    { an axis at the right when some series, but not all, ask for it }
+    right := False;
+    if ChartHasSecondary(d) then
+    begin
+      k := 0;
+      for s := 0 to High(data.Series) do
+        if data.Series[s].Secondary then Inc(k);
+      right := (k > 0) and (k < Length(data.Series));
+    end;
+    use2 := False;
+    lo2 := 0; hi2 := 0; any2 := False;
+    if right then
+      for s := 0 to High(data.Series) do
+        if data.Series[s].Secondary then
+          for i := 0 to High(data.Series[s].V) do
+            if data.Series[s].Has[i] then
+            begin
+              v := data.Series[s].V[i];
+              if not any2 then begin lo2 := v; hi2 := v; any2 := True; end;
+              lo2 := Min(lo2, v); hi2 := Max(hi2, v);
+            end;
     volHi := 0;
     if v0 = 1 then
       for i := 0 to High(data.Series[0].V) do
@@ -959,6 +1100,15 @@ var
       begin
         if not data.Series[s].Has[i] or (s < v0) then continue;
         v := V_(s, i);
+        if OnRight(s) then
+        begin
+          if scatter then
+          begin
+            if not any then begin xlo := data.Series[s].X[i]; xhi := xlo; lo := 0; hi := 0; end;
+            xlo := Min(xlo, data.Series[s].X[i]); xhi := Max(xhi, data.Series[s].X[i]);
+          end;
+          continue;
+        end;
         if stacked and (s < bars) then
         begin
           if v >= 0 then sumPos[i] := sumPos[i] + v else sumNeg[i] := sumNeg[i] + v;
@@ -1065,6 +1215,15 @@ var
           rx := Max(rx, lay.Width(NumText(ps.Lo + k * ps.Step, data.ValueFormat, ps.Step), LabelSize));
         x1 := x1 - rx - 6;
       end;
+      if right then
+      begin
+        if not scatter then begin lo2 := Min(lo2, 0); hi2 := Max(hi2, 0); end;
+        ps := NiceScale(lo2, hi2, Min(8, Trunc((y1 - y0) / 28)));
+        rx := 0;
+        for k := 0 to Round((ps.Hi - ps.Lo) / ps.Step) do
+          rx := Max(rx, lay.Width(NumText(ps.Lo + k * ps.Step, data.ValueFormat, ps.Step), LabelSize));
+        x1 := x1 - rx - 6;
+      end;
       x0 := x0 + Min(labW, (x1 - x0) * 0.33) + 6;
     end;
     if (x1 - x0 < 20) or (y1 - y0 < 20) then exit;
@@ -1093,7 +1252,7 @@ var
         lay.Text(x0 - 5, gy, txt, LabelSize, 1);
       end;
     end;
-    if v0 = 1 then
+    if (v0 = 1) or right then
       for k := 0 to Round((ps.Hi - ps.Lo) / ps.Step) do
       begin
         t := ps.Lo + k * ps.Step;
@@ -1151,6 +1310,7 @@ var
               if deep and horizontal and not stacked then s := bars - 1 - si else s := si;
               if (i > High(data.Series[s].V)) or not data.Series[s].Has[i] then continue;
               v := V_(s, i);
+              use2 := OnRight(s);
               if stacked then
               begin
                 if v >= 0 then begin t := pos; pos := pos + v; end else begin t := neg; neg := neg + v; end;
@@ -1276,6 +1436,7 @@ var
           lastX := 0; lastY := 0;
           for i := 0 to High(data.Series[s].V) do
           begin
+            use2 := OnRight(s);
             if not data.Series[s].Has[i] then begin have := False; continue; end;
             v := data.Series[s].V[i];
             if deep and have then
@@ -1298,9 +1459,11 @@ var
         end;
     end;
 
+    use2 := False;
     if (d.Kind = ckColumnLine) and (bars < Length(data.Series)) then
     begin
       s := High(data.Series);
+      use2 := OnRight(s);
       have := False;
       lastX := 0; lastY := 0;
       for i := 0 to High(data.Series[s].V) do
@@ -1321,8 +1484,13 @@ var
       end;
     end;
 
+    if ChartHasTrend(d) then
+      for s := 0 to High(data.Series) do
+        if data.Series[s].Trend <> trNone then Trend(s);
+    use2 := False;
+
     { the axis lines, over the marks }
-    if v0 = 1 then lay.Add(dkLine, x1, y0, x1, y1, ccAxis);
+    if (v0 = 1) or right then lay.Add(dkLine, x1, y0, x1, y1, ccAxis);
     if horizontal then
     begin
       lay.Add(dkLine, base, y0, base, y1, ccAxis);
