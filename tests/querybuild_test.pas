@@ -137,6 +137,106 @@ begin
   if v.Kind in [hvNumber, hvBool] then Result := FloatToStr(v.Num) else Result := v.Text;
 end;
 
+function GoUnion(const u: TBuildUnion; const args: array of string; out sql: string): TQueryResult;
+var
+  params: TQueryParams;
+  native, err: string;
+  names: TStringList;
+  values: TQueryValues;
+  i, j: Integer;
+begin
+  Result := Default(TQueryResult);
+  Result.Error := BuildUnionSql(dialect, tables, u, sql, params);
+  if Result.Error <> '' then exit;
+  names := TStringList.Create;
+  try
+    if not PrepareSql(sql, dialect, native, names, err) then begin Result.Error := err; exit; end;
+    SetLength(values, names.Count);
+    for i := 0 to names.Count - 1 do
+      for j := 0 to High(params) do
+        if params[j].Name = names[i] then
+        begin
+          values[i] := Default(THelperValue);
+          if args[j] <> '<null>' then begin values[i].Kind := hvText; values[i].Text := args[j]; end;
+        end;
+  finally
+    names.Free;
+  end;
+  Result := Run(native, values);
+  if not Result.Ok then Result.Error := Result.Error + LineEnding + sql;
+end;
+
+procedure Unions;
+var
+  u: TBuildUnion;
+  b: TQueryBuild;
+  res: TQueryResult;
+  sql: string;
+
+  function Part(const table, shown, filterOn, value: string; cell: Boolean = False): TQueryBuild;
+  begin
+    Result := Default(TQueryBuild);
+    SetLength(Result.Tables, 1);
+    Result.Tables[0].Table := T(table);
+    Result.Tables[0].Parent := -1;
+    Column(Result, 0, shown);
+    if filterOn <> '' then Filter(Result, 0, filterOn, boEqual, value, cell);
+  end;
+
+begin
+  u := Default(TBuildUnion);
+  SetLength(u.Parts, 2);
+  u.Parts[0] := Part('customers', 'name', '', '');
+  u.Parts[0].Columns[0].Sort := qsDown;
+  u.Parts[1] := Part('products', 'name', '', '');
+  res := GoUnion(u, [], sql);
+  Check(res.Ok and (Length(res.Rows) > 40) and (res.Columns[0] = 'name') and (Pos(#10'union'#10, sql) > 0) and
+    (Pos('order by name desc', sql) > 0), 'two tables, one list: ' + res.Error);
+  Check(res.Ok and (Length(res.Rows) > 1) and (LowerCase(Str(res.Rows[0][0])) >= LowerCase(Str(res.Rows[1][0]))), 'sorted as a whole');
+
+  { the same rows twice: once, or all of them }
+  u.Parts[0] := Part('customers', 'id', 'region', 'north');
+  u.Parts[1] := Part('customers', 'id', 'region', 'north');
+  res := GoUnion(u, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 10), 'same rows once: ' + res.Error);
+  u.KeepSame := True;
+  res := GoUnion(u, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 20) and (Pos('union all', sql) > 0), 'or all of them: ' + res.Error);
+
+  { a cell in each: two parameters, though the columns are called alike }
+  u.Parts[0] := Part('customers', 'id', 'region', 'B1', True);
+  u.Parts[1] := Part('customers', 'id', 'region', 'B2', True);
+  res := GoUnion(u, ['north', 'south'], sql);
+  Check(res.Ok and (Length(res.Rows) = 20) and (Pos(':region_2', sql) > 0), 'a cell each: ' + res.Error + sql);
+
+  { totals in both, the headings from the first }
+  u.Parts[0] := Part('customers', 'region', '', '');
+  u.Parts[0].CountRows := True;
+  u.Parts[1] := Part('customers', 'region', '', '');
+  u.Parts[1].CountRows := True;
+  res := GoUnion(u, [], sql);
+  Check(res.Ok and (Length(res.Rows) = 8) and (res.Columns[1] = 'row_count'), 'counted by group, twice: ' + res.Error);
+
+  u.Parts[1] := Part('products', 'name', '', '');
+  res := GoUnion(u, [], sql);
+  Check(not res.Ok and (Pos('Query 2: It shows 1 column and query 1 shows 2', res.Error) = 1), 'columns must match: ' + res.Error);
+  u.Parts[0] := Part('customers', 'id', '', '');
+  res := GoUnion(u, [], sql);
+  if dialect = sdSqlite then Check(res.Ok, 'SQLite mixes: ' + res.Error)
+  else Check(not res.Ok and (Pos('text here and a number in query 1', res.Error) > 0), 'and their kinds: ' + res.Error);
+  u.Parts[1] := Default(TQueryBuild);
+  res := GoUnion(u, [], sql);
+  Check(not res.Ok and (res.Error = 'Query 2: Choose a table.'), 'an empty query is named: ' + res.Error);
+
+  SetLength(u.Parts, 1);
+  res := GoUnion(u, [], sql);
+  Check(res.Ok and (Pos('union', sql) = 0), 'one query is just that: ' + res.Error);
+
+  b := CopyBuild(u.Parts[0]);
+  b.Columns[0].Name := 'name';
+  Check(u.Parts[0].Columns[0].Name = 'id', 'a copy is its own');
+end;
+
 { the same questions of the sample data, whichever database holds it }
 procedure Questions;
 var
@@ -252,6 +352,7 @@ begin
   res := Go(b, [], sql);
   Check(res.Ok and (Length(res.Rows) = 40) and (Pos('left join', sql) > 0) and
     (Pos('left join', Copy(sql, Pos('left join', sql) + 5, MaxInt)) > 0), 'left join, and what hangs on it: ' + res.Error);
+  Unions;
 end;
 
 var

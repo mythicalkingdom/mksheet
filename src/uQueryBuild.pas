@@ -60,6 +60,13 @@ type
 
   TQueryParams = array of TQueryParam;
 
+  { queries whose results are put one after the other: the columns of each, in order, go under those of the first,
+    which names them and whose sorting is that of the whole }
+  TBuildUnion = record
+    Parts: array of TQueryBuild;
+    KeepSame: Boolean;             { rows that are the same are all kept }
+  end;
+
 const
   TotalNames: array[TBuildTotal] of string = ('Show', 'Sum', 'Count', 'Average', 'Smallest', 'Largest');
   OpNames: array[TBuildOp] of string = ('is', 'is not', 'less than', 'at most', 'more than', 'at least', 'contains',
@@ -68,6 +75,13 @@ const
 { '' and the SQL with its parameters, or what is still missing }
 function BuildSql(dialect: TSqlDialect; const tables: TDbTables; const b: TQueryBuild; out sql: string;
   out params: TQueryParams): string;
+
+{ the same for several queries combined; with one it is BuildSql }
+function BuildUnionSql(dialect: TSqlDialect; const tables: TDbTables; const u: TBuildUnion; out sql: string;
+  out params: TQueryParams): string;
+
+{ a copy that can be changed without changing b }
+function CopyBuild(const b: TQueryBuild): TQueryBuild;
 
 { whether a column of this type can be added up.  SQLite holds anything in any column, so there it always can }
 function CanAdd(dialect: TSqlDialect; const typeName: string): Boolean;
@@ -78,6 +92,14 @@ procedure RemoveBuildTable(var b: TQueryBuild; i: Integer);
 implementation
 
 uses SysUtils;
+
+function CopyBuild(const b: TQueryBuild): TQueryBuild;
+begin
+  Result := b;
+  Result.Tables := Copy(b.Tables);
+  Result.Columns := Copy(b.Columns);
+  Result.Filters := Copy(b.Filters);
+end;
 
 procedure RemoveBuildTable(var b: TQueryBuild; i: Integer);
 var
@@ -187,10 +209,25 @@ begin
   end;
 end;
 
-function BuildSql(dialect: TSqlDialect; const tables: TDbTables; const b: TQueryBuild; out sql: string;
-  out params: TQueryParams): string;
+{ what a column holds, roughly: what can stand under what in a union; '' not known }
+function Kind(const typeName: string): string;
+begin
+  if TypeHas(typeName, ['interval']) then Result := 'a span of time'
+  else if TypeHas(typeName, ['int', 'smallint', 'bigint', 'numeric', 'decimal', 'real', 'double', 'float', 'tinyint',
+    'mediumint', 'money']) then Result := 'a number'
+  else if TypeHas(typeName, ['char', 'varchar', 'text', 'nvarchar', 'nchar', 'enum', 'tinytext', 'mediumtext', 'longtext']) then Result := 'text'
+  else if TypeHas(typeName, ['date', 'timestamp', 'datetime']) then Result := 'a date'
+  else if TypeHas(typeName, ['time']) then Result := 'a time of day'
+  else if TypeHas(typeName, ['bool']) then Result := 'true or false'
+  else Result := '';
+end;
+
+{ one select without its "order by"; its parameters are added to params; order is what would sort it,
+  output the headings and kinds what they hold }
+function BuildPart(dialect: TSqlDialect; const tables: TDbTables; const b: TQueryBuild; out sql, order: string;
+  var params: TQueryParams; out output, kinds: TStringArray): string;
 var
-  alias, output: array of string;
+  alias: array of string;
   keep: array of Boolean;
 
   { short names for the tables: the first letters of their words, numbered when that is taken }
@@ -343,7 +380,7 @@ var
 
 var
   i, j: Integer;
-  list, from, where, group, order, one, join: string;
+  list, from, where, group, one, join: string;
   totals: Boolean;
 
   procedure Add(var s: string; const item, between: string);
@@ -355,7 +392,9 @@ var
 begin
   Result := '';
   sql := '';
-  params := nil;
+  order := '';
+  output := nil;
+  kinds := nil;
   if Length(b.Tables) = 0 then exit('Choose a table.');
   if (Length(b.Columns) = 0) and not b.CountRows then exit('Tick the columns to show.');
   for i := 0 to High(b.Filters) do
@@ -367,12 +406,24 @@ begin
       exit(b.Columns[i].Name + ' is not a number: it can be counted, but not added up or averaged.');
   MakeAliases;
   MakeOutputNames;
+  SetLength(kinds, Length(b.Columns));
+  for i := 0 to High(b.Columns) do
+    case b.Columns[i].Total of
+      qtSum, qtCount, qtAverage: kinds[i] := 'a number';
+    else kinds[i] := Kind(TypeOf(b.Columns[i].T, b.Columns[i].Name));
+    end;
+  if b.CountRows then
+  begin
+    SetLength(output, Length(output) + 1);
+    output[High(output)] := 'row_count';
+    SetLength(kinds, Length(output));
+    kinds[High(kinds)] := 'a number';
+  end;
   totals := b.CountRows;
   for i := 0 to High(b.Columns) do
     if b.Columns[i].Total <> qtNone then totals := True;
   list := '';
   group := '';
-  order := '';
   for i := 0 to High(b.Columns) do
   begin
     one := Aggregate(b.Columns[i]);
@@ -417,6 +468,86 @@ begin
   sql := 'select ' + list + #10 + from;
   if where <> '' then sql := sql + #10 + 'where ' + where;
   if group <> '' then sql := sql + #10 + 'group by ' + group;
+end;
+
+function BuildSql(dialect: TSqlDialect; const tables: TDbTables; const b: TQueryBuild; out sql: string;
+  out params: TQueryParams): string;
+var
+  order: string;
+  output, kinds: TStringArray;
+begin
+  params := nil;
+  Result := BuildPart(dialect, tables, b, sql, order, params, output, kinds);
+  if Result <> '' then sql := ''
+  else if order <> '' then sql := sql + #10 + 'order by ' + order;
+end;
+
+function BuildUnionSql(dialect: TSqlDialect; const tables: TDbTables; const u: TBuildUnion; out sql: string;
+  out params: TQueryParams): string;
+var
+  i, k: Integer;
+  part, order, why: string;
+  output, kinds, heads, holds: TStringArray;
+
+  function Columns(n: Integer): string;
+  begin
+    if n = 1 then Result := '1 column' else Result := IntToStr(n) + ' columns';
+  end;
+
+begin
+  if Length(u.Parts) = 0 then
+  begin
+    sql := '';
+    params := nil;
+    exit('Choose a table.');
+  end;
+  if Length(u.Parts) = 1 then exit(BuildSql(dialect, tables, u.Parts[0], sql, params));
+  Result := '';
+  sql := '';
+  params := nil;
+  heads := nil;
+  holds := nil;
+  for i := 0 to High(u.Parts) do
+  begin
+    why := BuildPart(dialect, tables, u.Parts[i], part, order, params, output, kinds);
+    if why = '' then
+      if i = 0 then
+      begin
+        heads := output;
+        holds := kinds;
+      end
+      else if Length(output) <> Length(heads) then
+        why := 'It shows ' + Columns(Length(output)) + ' and query 1 shows ' + Columns(Length(heads)) + '. They must match, in order.'
+      else
+        for k := 0 to High(output) do
+        begin
+          { SQLite holds anything anywhere }
+          if (dialect <> sdSqlite) and (kinds[k] <> '') and (holds[k] <> '') and (kinds[k] <> holds[k]) then
+          begin
+            why := 'Column ' + IntToStr(k + 1) + ' is ' + kinds[k] + ' here and ' + holds[k] + ' in query 1.';
+            break;
+          end;
+          if holds[k] = '' then holds[k] := kinds[k];
+        end;
+    if why <> '' then
+    begin
+      sql := '';
+      params := nil;
+      exit('Query ' + IntToStr(i + 1) + ': ' + why);
+    end;
+    if i > 0 then
+      if u.KeepSame then sql := sql + #10 + 'union all' + #10 else sql := sql + #10 + 'union' + #10;
+    sql := sql + part;
+  end;
+  { the sorting of the first, by the headings of the whole }
+  order := '';
+  for k := 0 to High(u.Parts[0].Columns) do
+    if u.Parts[0].Columns[k].Sort <> qsNone then
+    begin
+      if order <> '' then order := order + ', ';
+      order := order + SqlName(dialect, heads[k]);
+      if u.Parts[0].Columns[k].Sort = qsDown then order := order + ' desc';
+    end;
   if order <> '' then sql := sql + #10 + 'order by ' + order;
 end;
 
