@@ -44,6 +44,13 @@ type
     FMerges: array of TMerge;
     FNames: array of record Name: string; Rng: TRange; end;
     FFreezeRows, FFreezeCols: Integer;
+    { what else a sheet holds (kept by TakeAll) }
+    FHidRows, FHidCols, FAutoCols: TIntArray;
+    FAutoVals: array of string;
+    FAutoR1, FAutoC1, FAutoR2, FAutoC2: Integer;
+    FConds: array of TCondRule;
+    FVals: array of TValRule;
+    FNotes: array of TNote;
     FQueries: TQueryDefArray;      { the sizes of the blocks go with the cells }
     FColNames: array of record Name: string; Rng: TRange; end;   { and the range names of their columns }
     procedure SaveColumnNames(sh: TSheet);
@@ -202,6 +209,23 @@ begin
   for i := 0 to lay.MergeCount - 1 do FMerges[i] := lay.Merge(i);
   FFreezeRows := lay.FreezeRows;
   FFreezeCols := lay.FreezeCols;
+  FHidRows := lay.HiddenRows;
+  n := 0;
+  SetLength(FHidCols, lay.LastHiddenCol);
+  for i := 1 to lay.LastHiddenCol do
+    if lay.ColHidden(i) then begin FHidCols[n] := i; Inc(n); end;
+  SetLength(FHidCols, n);
+  FAutoR1 := lay.AutoR1; FAutoC1 := lay.AutoC1; FAutoR2 := lay.AutoR2; FAutoC2 := lay.AutoC2;
+  SetLength(FAutoCols, Length(lay.AutoCols));
+  for i := 0 to High(lay.AutoCols) do FAutoCols[i] := lay.AutoCols[i];
+  SetLength(FAutoVals, Length(lay.AutoVals));
+  for i := 0 to High(lay.AutoVals) do FAutoVals[i] := lay.AutoVals[i];
+  SetLength(FConds, lay.CondCount);
+  for i := 0 to lay.CondCount - 1 do FConds[i] := lay.Cond(i);
+  SetLength(FVals, lay.ValCount);
+  for i := 0 to lay.ValCount - 1 do FVals[i] := lay.Val(i);
+  SetLength(FNotes, lay.NoteCount);
+  for i := 0 to lay.NoteCount - 1 do FNotes[i] := lay.NoteItem(i);
   names := TStringList.Create;
   try
     sh.NameList(names);
@@ -323,6 +347,17 @@ begin
     for i := 0 to High(rs) do sh.Remove(rs[i], cs[i]);
     lay.Clear;
     sh.ClearNames;
+    lay.SetQueryList(FQueries);
+    for i := 0 to High(FHidRows) do lay.SetRowHidden(FHidRows[i], True);
+    for i := 0 to High(FHidCols) do lay.SetColHidden(FHidCols[i], True);
+    lay.AutoR1 := FAutoR1; lay.AutoC1 := FAutoC1; lay.AutoR2 := FAutoR2; lay.AutoC2 := FAutoC2;
+    SetLength(lay.AutoCols, Length(FAutoCols));
+    for i := 0 to High(FAutoCols) do lay.AutoCols[i] := FAutoCols[i];
+    SetLength(lay.AutoVals, Length(FAutoVals));
+    for i := 0 to High(FAutoVals) do lay.AutoVals[i] := FAutoVals[i];
+    for i := 0 to High(FConds) do lay.AddCond(FConds[i]);
+    for i := 0 to High(FVals) do lay.AddVal(FVals[i]);
+    for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
     for i := 0 to High(FColW) do lay.SetColWidth(FColW[i].C, FColW[i].W);
     for i := 0 to High(FRowH) do lay.SetRowHeight(FRowH[i].R, FRowH[i].H);
     for i := 0 to High(FMerges) do lay.AddMerge(FMerges[i].R1, FMerges[i].C1, FMerges[i].R2, FMerges[i].C2);

@@ -30,6 +30,9 @@ var
   m: TMerge;
   g: TRange;
   i: Integer;
+  cr: TCondRule;
+  vr: TValRule;
+  q: TQueryDef;
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -149,6 +152,32 @@ begin
   i := 0;
   while u.Undo(back) do Inc(i);
   Check(i = 3, 'only the last three are kept: ' + IntToStr(i));
+  { what a sheet holds besides its cells comes back with an inserted row that is undone }
+  u.Free;
+  u := TUndoStack.Create(book);
+  sh.Layout.SetNote(5, 1, 'a note');
+  sh.Layout.SetRowHidden(9, True);
+  sh.Layout.SetColHidden(7, True);
+  cr := Default(TCondRule);
+  cr.R1 := 3; cr.C1 := 1; cr.R2 := 4; cr.C2 := 1; cr.Op := 4; cr.V1 := '1'; cr.FontColor := -1; cr.BackColor := 255;
+  sh.Layout.AddCond(cr);
+  vr := Default(TValRule);
+  vr.R1 := 3; vr.C1 := 2; vr.R2 := 4; vr.C2 := 2; vr.V1 := '1'; vr.V2 := '9';
+  sh.Layout.AddVal(vr);
+  q := Default(TQueryDef);
+  q.Name := 'q1'; q.Sql := 'select 1'; q.R := 12; q.C := 3;
+  sh.Layout.AddQuery(q);
+  sh.Layout.AutoR1 := 2; sh.Layout.AutoC1 := 1; sh.Layout.AutoR2 := 8; sh.Layout.AutoC2 := 3;
+  u.RememberAll('Insert rows', sh);
+  InsertRows(sh, 1, 2);
+  Check((sh.Layout.NoteAt(7, 1) = 'a note') and (sh.Layout.Query(0).R = 14), 'rows move what the sheet holds');
+  Check(u.Undo(back), 'undo of an insert');
+  Check(sh.Layout.NoteAt(5, 1) = 'a note', 'the note is back');
+  Check(sh.Layout.RowHidden(9) and sh.Layout.ColHidden(7) and not sh.Layout.RowHidden(11), 'hidden rows and columns are back');
+  Check((sh.Layout.CondCount = 1) and (sh.Layout.Cond(0).R1 = 3), 'the conditional format is back');
+  Check((sh.Layout.ValCount = 1) and (sh.Layout.Val(0).R1 = 3), 'the validation rule is back');
+  Check((sh.Layout.QueryCount = 1) and (sh.Layout.Query(0).R = 12), 'the query is back');
+  Check((sh.Layout.AutoR1 = 2) and (sh.Layout.AutoR2 = 8), 'the AutoFilter is back');
   u.Free;
   calc.Free;
   book.Free;
