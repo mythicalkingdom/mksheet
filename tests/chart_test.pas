@@ -180,6 +180,122 @@ begin
   book.Free;
 end;
 
+{ percent stacking, 3D looks and stock charts with volume, through both formats }
+procedure Variations;
+const
+  N = 9;
+  Kinds: array[0..N - 1] of TChartKind = (ckColumn, ckBar, ckArea, ckColumn, ckLine, ckPie, ckColumn, ckStock, ckStock);
+var
+  book: TWorkbook;
+  calc: TCalc;
+  sh: TSheet;
+  d: TChartDef;
+  i, pass: Integer;
+  g: TRange;
+  fn, keep: string;
+
+  procedure Row(r, c: Integer; const cells: array of string);
+  var
+    k: Integer;
+  begin
+    for k := 0 to High(cells) do sh.Put(r, c + k, cells[k]);
+  end;
+
+  { which of the variations chart i has }
+  function Percent(i: Integer): Boolean;
+  begin
+    Result := i <= 2;
+  end;
+
+  function Deep(i: Integer): Boolean;
+  begin
+    Result := (i >= 3) and (i <= 6) or (i = 0);
+  end;
+
+  procedure Verify;
+  var
+    i: Integer;
+    d: TChartDef;
+    what: string;
+  begin
+    sh := book[0];
+    Check(sh.Layout.ChartCount = N, fn + ': variations: ' + IntToStr(sh.Layout.ChartCount));
+    if sh.Layout.ChartCount <> N then exit;
+    for i := 0 to N - 1 do
+    begin
+      d := sh.Layout.Chart(i);
+      what := ExtractFileExt(fn) + ' variation ' + IntToStr(i) + ' ' + ChartKindNames[Kinds[i]];
+      Check(d.Kind = Kinds[i], what + ': kind, got ' + ChartKindNames[d.Kind]);
+      Check(d.Percent = Percent(i), what + ': percent');
+      Check(d.Depth = Deep(i), what + ': 3D');
+      Check(d.Volume = (i >= 7), what + ': volume');
+      if i = 6 then Check(not d.Stacked, what + ': not stacked');
+      if i = 7 then Check((Length(d.Series) = 5) and (d.Series[0].Values.C1 = 2) and (d.Series[1].Values.C1 = 3) and
+        (d.Series[2].Values.C1 = 4) and (d.Series[3].Values.C1 = 5) and (d.Series[4].Values.C1 = 6),
+        what + ': volume, open, high, low, close in order');
+      if i = 8 then Check((Length(d.Series) = 4) and (d.Series[0].Values.C1 = 2) and (d.Series[1].Values.C1 = 4) and
+        (d.Series[2].Values.C1 = 5) and (d.Series[3].Values.C1 = 6), what + ': volume, high, low, close in order');
+    end;
+  end;
+
+begin
+  book := TWorkbook.Create;
+  book.Add('Var');
+  calc := TCalc.CreateBook(book);
+  sh := book[0];
+  Row(1, 1, ['Month', 'North', 'South', 'East']);
+  Row(2, 1, ['Jan', '10', '20', '30']);
+  Row(3, 1, ['Feb', '30', '15', '5']);
+  Row(4, 1, ['Mar', '25', '25', '50']);
+  Row(7, 1, ['Day', 'Volume', 'Open', 'High', 'Low', 'Close']);
+  Row(8, 1, ['Mon', '1200', '50', '58', '47', '55']);
+  Row(9, 1, ['Tue', '900', '55', '57', '49', '51']);
+  Row(10, 1, ['Wed', '2100', '51', '63', '50', '62']);
+  Row(11, 1, ['Thu', '1500', '62', '66', '58', '59']);
+  calc.Recalc;
+  for i := 0 to N - 1 do
+  begin
+    d := NewChart(Kinds[i]);
+    if i < 7 then g := NormRange(1, 1, 4, 4) else g := NormRange(7, 1, 11, 6);
+    ChartFromBlock(sh, g, False, True, True, d);
+    if i = 8 then
+    begin
+      { leave the open out: volume, high, low, close }
+      d.Series[1] := d.Series[2];
+      d.Series[2] := d.Series[3];
+      d.Series[3] := d.Series[4];
+      SetLength(d.Series, 4);
+    end;
+    d.Stacked := Percent(i);
+    d.Percent := Percent(i);
+    d.Depth := Deep(i);
+    d.Volume := i >= 7;
+    d.Name := 'V' + IntToStr(i);
+    d.Title := 'Variation ' + IntToStr(i);
+    d.Row := 13 + i * 15; d.Col := 1; d.W := 300; d.H := 200;
+    sh.Layout.AddChart(d);
+  end;
+  fn := GetTempDir + 'chart_var_' + IntToStr(Random(1000000));
+  for pass := 0 to 1 do
+  begin
+    { xlsx first: it can be kept and looked at even when the other fails }
+    if pass = 0 then fn := fn + '.xlsx' else fn := ChangeFileExt(fn, '.ods');
+    if pass = 0 then SaveXlsx(book, fn) else SaveOds(book, fn);
+    keep := ParamStr(5 + pass);
+    calc.Free;
+    book.Free;
+    book := TWorkbook.Create;
+    book.Add('x');
+    calc := TCalc.CreateBook(book);
+    if pass = 0 then LoadXlsx(book, fn) else LoadOds(book, fn);
+    calc.Recalc;
+    if keep = '' then DeleteFile(fn) else RenameFile(fn, keep);
+    Verify;
+  end;
+  calc.Free;
+  book.Free;
+end;
+
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -393,6 +509,7 @@ begin
   book.Free;
   m.Free;
   MoreKinds;
+  Variations;
   WriteLn(Total - Fails, '/', Total, ' checks passed');
   if Fails > 0 then Halt(1);
 end.

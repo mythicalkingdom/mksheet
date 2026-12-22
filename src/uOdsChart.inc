@@ -99,7 +99,8 @@ var
   plot, labels, s, color, cls, markers: string;
   order: array of Integer;
   j: Integer;
-  asLine: Boolean;
+  asLine, volume: Boolean;
+  attach: string;
 begin
   data := ReadChartData(book, sh, d);
   styles := '';
@@ -108,7 +109,10 @@ begin
   plot := 'chart:include-hidden-cells="false"';
   if d.Kind = ckBar then plot := plot + ' chart:vertical="true"';
   if d.Stacked and (d.Kind in [ckColumn, ckBar, ckArea, ckColumnLine]) then plot := plot + ' chart:stacked="true"';
-  if (d.Kind = ckStock) and (Length(d.Series) >= 4) then plot := plot + ' chart:japanese-candle-stick="true"';
+  volume := (d.Kind = ckStock) and d.Volume and (Length(d.Series) >= 4);
+  if (d.Kind = ckStock) and (Length(d.Series) - Ord(volume) >= 4) then plot := plot + ' chart:japanese-candle-stick="true"';
+  if d.Stacked and d.Percent and ChartHasPercent(d.Kind) then plot := plot + ' chart:percentage="true"';
+  if d.Depth and ChartHasDepth(d.Kind) then plot := plot + ' chart:three-dimensional="true" chart:deep="false"';
   if d.Kind in [ckLine, ckScatter, ckRadar] then plot := plot + ' chart:symbol-type="automatic"';
   { pies start at the top and go round clockwise }
   if d.Kind in [ckPie, ckDoughnut] then plot := plot + ' chart:angle-offset="90"';
@@ -130,10 +134,12 @@ begin
   for i := 0 to High(order) do order[i] := i;
   if (d.Kind = ckStock) and (Length(order) >= 3) then
   begin
-    j := Ord(Length(order) >= 4);
-    order[j] := j + 1;
-    order[j + 1] := j;
-    SetLength(order, 3 + j);
+    { after the volume, if any, the open if any; then low before high }
+    k := Ord(volume);
+    j := Ord(Length(order) - k >= 4);
+    order[k + j] := k + j + 1;
+    order[k + j + 1] := k + j;
+    SetLength(order, k + 3 + j);
   end;
 
   series := '';
@@ -142,12 +148,17 @@ begin
     i := order[j];
     color := Hex(data.Series[i].Color);
     asLine := (d.Kind in [ckLine, ckRadar]) or ((d.Kind = ckColumnLine) and (i = High(d.Series)) and (i > 0));
-    if asLine then
+    if asLine and d.Depth and ChartHasDepth(d.Kind) then
+      Style('chS' + IntToStr(i), 'chart:link-data-style-to-source="true"' + labels,
+        'draw:stroke="solid" svg:stroke-color="' + color + '" draw:fill="solid" draw:fill-color="' + color + '"')
+    else if asLine then
       Style('chS' + IntToStr(i), 'chart:link-data-style-to-source="true"' + labels,
         'draw:stroke="solid" svg:stroke-color="' + color + '" draw:fill="none" draw:fill-color="' + color + '" svg:stroke-width="0.06cm"')
     else if d.Kind = ckScatter then
       Style('chS' + IntToStr(i), 'chart:link-data-style-to-source="true"' + labels,
         'draw:stroke="none" svg:stroke-color="' + color + '" draw:fill-color="' + color + '"')
+    else if (d.Kind = ckStock) and volume and (i = 0) then
+      Style('chS0', 'chart:link-data-style-to-source="true"' + labels, 'draw:stroke="none" draw:fill="solid" draw:fill-color="#a9bedd"')
     else if d.Kind = ckStock then
       Style('chS' + IntToStr(i), 'chart:link-data-style-to-source="true"' + labels, 'draw:stroke="solid" svg:stroke-color="#555555"')
     else
@@ -157,7 +168,15 @@ begin
     if (d.Kind = ckColumnLine) and asLine then cls := 'chart:line';
     { the rings of a doughnut are circles to LibreOffice }
     if d.Kind = ckDoughnut then cls := 'chart:circle';
-    s := '<chart:series chart:style-name="chS' + IntToStr(i) + '" chart:class="' + cls + '"';
+    attach := '';
+    if volume then
+      if i = 0 then
+      begin
+        cls := 'chart:bar';
+        attach := ' chart:attached-axis="primary-y"';
+      end
+      else attach := ' chart:attached-axis="secondary-y"';
+    s := '<chart:series chart:style-name="chS' + IntToStr(i) + '" chart:class="' + cls + '"' + attach;
     { the values of a bubble series are its sizes; y and x are its domains }
     if d.Kind = ckBubble then s := s + RangeAttr('chart:values-cell-range-address', d.Series[i].Sizes)
     else s := s + RangeAttr('chart:values-cell-range-address', d.Series[i].Values);
@@ -204,7 +223,9 @@ begin
     '<chart:axis chart:dimension="x" chart:name="primary-x" chart:style-name="chCats">' + Title('chart:title', 'chText', d.XTitle);
   if d.Categories.R1 > 0 then Result := Result + '<chart:categories' + RangeAttr('table:cell-range-address', d.Categories) + '/>';
   Result := Result + '</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y" chart:style-name="chAxis">' +
-    Title('chart:title', 'chText', d.YTitle) + '<chart:grid chart:style-name="chGrid" chart:class="major"/></chart:axis>' +
+    Title('chart:title', 'chText', d.YTitle) + '<chart:grid chart:style-name="chGrid" chart:class="major"/></chart:axis>';
+  if volume then Result := Result + '<chart:axis chart:dimension="y" chart:name="secondary-y" chart:style-name="chAxis"/>';
+  Result := Result +
     series + markers + '<chart:wall chart:style-name="chWall"/></chart:plot-area>' + LocalTable + '</chart:chart></office:chart></office:body></office:document-content>'#10;
 end;
 

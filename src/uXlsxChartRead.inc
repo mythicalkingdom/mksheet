@@ -89,7 +89,7 @@ function ParseChartPart(book: TWorkbook; host: TSheet; doc: TXMLDocument; var d:
 var
   chart, area, plot, first, n: TDOMNode;
   tag, pos, v: string;
-  columns, lines: Boolean;
+  columns, lines, stocks: Boolean;
 
   function RefOf(node: TDOMNode): TChartRef;
   var
@@ -116,6 +116,7 @@ var
   begin
     v := KidVal(plot, 'grouping');
     if (d.Kind in [ckColumn, ckBar, ckArea, ckColumnLine]) and ((v = 'stacked') or (v = 'percentStacked')) then d.Stacked := True;
+    if ChartHasPercent(d.Kind) and (v = 'percentStacked') then d.Percent := True;
     if Flag(Kid(plot, 'dLbls')) then d.Labels := True;
     n := plot.FirstChild;
     while n <> nil do
@@ -173,6 +174,7 @@ begin
   first := nil;
   columns := False;
   lines := False;
+  stocks := False;
   plot := area.FirstChild;
   while plot <> nil do
   begin
@@ -184,13 +186,20 @@ begin
         if first = nil then first := plot;
         if ((tag = 'barChart') or (tag = 'bar3DChart')) and (KidVal(plot, 'barDir') <> 'bar') then columns := True;
         if tag = 'lineChart' then lines := True;
+        if tag = 'stockChart' then stocks := True;
       end;
     end;
     plot := plot.NextSibling;
   end;
   if first = nil then exit;
   tag := Local(first);
-  if columns and lines then
+  if stocks then
+  begin
+    { a stock chart, with columns for the volume if it has any }
+    d.Kind := ckStock;
+    d.Volume := columns;
+  end
+  else if columns and lines then
   begin
     d.Kind := ckColumnLine;
     tag := 'barChart';
@@ -206,13 +215,24 @@ begin
   else if tag = 'radarChart' then d.Kind := ckRadar
   else if tag = 'scatterChart' then d.Kind := ckScatter
   else if tag = 'bubbleChart' then d.Kind := ckBubble
-  else if tag = 'stockChart' then d.Kind := ckStock
   else exit;
+  tag := Local(first);
+  d.Depth := ChartHasDepth(d.Kind) and (System.Pos('3DChart', tag) > 0);
+  if d.Kind = ckStock then
+  begin
+    plot := area.FirstChild;
+    while plot <> nil do
+    begin
+      if (plot.NodeType = ELEMENT_NODE) and d.Volume and (Local(plot) = 'barChart') then ReadPlot(plot, False);
+      plot := plot.NextSibling;
+    end;
+  end;
   { columns first, so that the line stays the last series }
   plot := area.FirstChild;
   while plot <> nil do
   begin
-    if (plot.NodeType = ELEMENT_NODE) and ((plot = first) or (d.Kind = ckColumnLine)) then
+    if (plot.NodeType = ELEMENT_NODE) and (((plot = first) and (d.Kind <> ckStock)) or (d.Kind = ckColumnLine) or
+      ((d.Kind = ckStock) and (Local(plot) = 'stockChart'))) then
     begin
       tag := Local(plot);
       if (d.Kind <> ckColumnLine) or (tag = 'barChart') or (tag = 'bar3DChart') then ReadPlot(plot, False);
@@ -238,6 +258,11 @@ begin
     if (n.NodeType = ELEMENT_NODE) and ((Local(n) = 'catAx') or (Local(n) = 'valAx') or (Local(n) = 'dateAx')) then
     begin
       v := RunText(Kid(n, 'title/tx'));
+      if (d.Kind = ckStock) and d.Volume and ((KidVal(n, 'axId') = '3') or (KidVal(n, 'axId') = '4')) then
+      begin
+        n := n.NextSibling;
+        continue;
+      end;
       pos := KidVal(n, 'axPos');
       if (Local(n) <> 'valAx') or ((d.Kind in [ckScatter, ckBubble]) and ((pos = 'b') or (pos = 't'))) then d.XTitle := v
       else d.YTitle := v;

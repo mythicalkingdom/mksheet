@@ -86,6 +86,9 @@ function NewChart(kind: TChartKind): TChartDef;
 { host is the sheet the chart is on; book may be nil (then only its own cells can be read) }
 function ReadChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChartData;
 function ChartColor(i: Integer): Integer;
+{ which looks a kind of chart has }
+function ChartHasPercent(kind: TChartKind): Boolean;
+function ChartHasDepth(kind: TChartKind): Boolean;
 function LayoutChart(const data: TChartData; const d: TChartDef; w, h: Double; measure: TChartMeasure): TDrawList;
 
 implementation
@@ -98,6 +101,16 @@ const
 function ChartColor(i: Integer): Integer;
 begin
   Result := Palette[i mod Length(Palette)];
+end;
+
+function ChartHasPercent(kind: TChartKind): Boolean;
+begin
+  Result := kind in [ckColumn, ckBar, ckArea];
+end;
+
+function ChartHasDepth(kind: TChartKind): Boolean;
+begin
+  Result := kind in [ckColumn, ckBar, ckLine, ckArea, ckPie];
 end;
 
 function NewChart(kind: TChartKind): TChartDef;
@@ -512,9 +525,24 @@ begin
   Result.Y := y;
 end;
 
+{ a colour in shadow (f < 1) or in the light (f > 1) }
+function Shade(color: Integer; f: Double): Integer;
+var
+  n, v: Integer;
+begin
+  Result := 0;
+  for n := 2 downto 0 do
+  begin
+    v := color shr (n * 8) and $FF;
+    if f <= 1 then v := Round(v * f) else v := Round(v + (255 - v) * (f - 1));
+    Result := Result shl 8 or v;
+  end;
+end;
+
 const
   Rising = $5A9E46;                { candles of a stock chart }
   Falling = $C4433F;
+  VolumeColor = $A9BEDD;
   TitleSize = 15;
   AxisTitleSize = 12;
   LabelSize = 11;
@@ -600,6 +628,8 @@ var
     i, k, s, rings, steps: Integer;
     total, a0, a1, a, cx, cy, rad, inner, outer, v: Double;
     pts: array of TDrawPoint;
+    deep: Boolean;
+    squash, thick, b0, b1: Double;
 
     function Sum(s: Integer): Double;
     var
@@ -612,7 +642,7 @@ var
 
     function At(radius, angle: Double): TDrawPoint;
     begin
-      Result := P(cx + radius * Cos(angle), cy + radius * Sin(angle));
+      Result := P(cx + radius * Cos(angle), cy + radius * Sin(angle) * squash);
     end;
 
   begin
@@ -628,6 +658,39 @@ var
     begin
       lay.Text(cx, cy, 'No data', LabelSize, 0);
       exit;
+    end;
+    deep := d.Depth and (d.Kind = ckPie);
+    squash := 1;
+    if deep then
+    begin
+      { seen from above and in front: an ellipse, with a wall along the near edge }
+      squash := 0.6;
+      rad := Min((x1 - x0) / 2 - 2, (y1 - y0) / (2 * squash + 0.18) - 2);
+      thick := rad * 0.18;
+      cy := cy - thick / 2;
+      total := Sum(0);
+      a0 := -Pi / 2;
+      for i := 0 to High(data.Series[0].V) do
+      begin
+        if not data.Series[0].Has[i] or (data.Series[0].V[i] <= 0) then continue;
+        a1 := a0 + data.Series[0].V[i] / total * 2 * Pi;
+        { only the part of the edge between 0 and Pi faces the front }
+        b0 := Max(a0, 0);
+        b1 := Min(a1, Pi);
+        if b1 > b0 then
+        begin
+          steps := Max(1, Ceil((b1 - b0) / 0.05));
+          SetLength(pts, (steps + 1) * 2);
+          for k := 0 to steps do
+          begin
+            a := b0 + (b1 - b0) * k / steps;
+            pts[k] := At(rad, a);
+            pts[steps * 2 + 1 - k] := P(At(rad, a).X, At(rad, a).Y + thick);
+          end;
+          lay.Poly(pts, Shade(ChartColor(i), 0.7));
+        end;
+        a0 := a1;
+      end;
     end;
     for s := 0 to rings - 1 do
     begin
@@ -791,12 +854,47 @@ var
     lo, hi, xlo, xhi, pos, neg, v, t, px, py, band, bw, base, gx, gy, labW, catW, lastX, lastY: Double;
     vs, xsc: TScale;
     horizontal, stacked, scatter, bubble, stock, have, any: Boolean;
-    bars, ohlc: Integer;
+    bars, ohlc, v0, ci, si: Integer;
+    percent, deep: Boolean;
+    dx, dy, volHi, rx: Double;
+    totals: array of Double;
+    ps: TScale;
     maxSize, maxRad, rad: Double;
     sumPos, sumNeg: array of Double;
     pts: array of TDrawPoint;
     catTitle, valTitle, leftTitle, bottomTitle, txt: string;
     prevTop: array of TDrawPoint;
+
+    { the value as it is placed: its share of the category's total on a percent chart }
+    function V_(s, i: Integer): Double;
+    begin
+      Result := data.Series[s].V[i];
+      if percent then
+        if totals[i] > 0 then Result := Result / totals[i] * 100 else Result := 0;
+    end;
+
+    function PPos(val: Double): Double;       { a price, on the right hand axis of a stock chart with volume }
+    begin
+      if v0 = 0 then Result := y1 - (val - vs.Lo) / (vs.Hi - vs.Lo) * (y1 - y0)
+      else Result := y1 - (val - ps.Lo) / (ps.Hi - ps.Lo) * (y1 - y0);
+    end;
+
+    { a face of a solid: from (ax, ay) to (bx, by), swept back by the depth }
+    procedure Sweep(ax, ay, bx, by: Double; color: Integer);
+    begin
+      lay.Poly([P(ax, ay), P(bx, by), P(bx + dx, by - dy), P(ax + dx, ay - dy)], color);
+    end;
+
+    { a column or bar over the rectangle, a solid one in a 3D look }
+    procedure Block(ax, ay, bx, by: Double; color: Integer);
+    begin
+      if deep then
+      begin
+        Sweep(ax, ay, bx, ay, Shade(color, 1.25));
+        Sweep(bx, ay, bx, by, Shade(color, 0.7));
+      end;
+      lay.Add(dkRect, ax, ay, bx, by, color);
+    end;
 
     function VPos(val: Double): Double;       { along the value axis }
     begin
@@ -838,7 +936,19 @@ var
       lay.Text((x0 + x1) / 2, (y0 + y1) / 2, 'Needs high, low and close', LabelSize, 0);
       exit;
     end;
-    ohlc := Ord(stock and (Length(data.Series) >= 4));
+    v0 := Ord(stock and d.Volume and (Length(data.Series) >= 4));
+    ohlc := Ord(stock and (Length(data.Series) - v0 >= 4));
+    percent := stacked and d.Percent and ChartHasPercent(d.Kind);
+    deep := d.Depth and ChartHasDepth(d.Kind);
+    SetLength(totals, data.Points);
+    if percent then
+      for s := 0 to High(data.Series) do
+        for i := 0 to High(data.Series[s].V) do
+          if data.Series[s].Has[i] then totals[i] := totals[i] + Abs(data.Series[s].V[i]);
+    volHi := 0;
+    if v0 = 1 then
+      for i := 0 to High(data.Series[0].V) do
+        if data.Series[0].Has[i] then volHi := Max(volHi, data.Series[0].V[i]);
     n := data.Points;
     lo := 0; hi := 0; xlo := 0; xhi := 0;
     any := False;
@@ -847,8 +957,8 @@ var
     for s := 0 to High(data.Series) do
       for i := 0 to High(data.Series[s].V) do
       begin
-        if not data.Series[s].Has[i] then continue;
-        v := data.Series[s].V[i];
+        if not data.Series[s].Has[i] or (s < v0) then continue;
+        v := V_(s, i);
         if stacked and (s < bars) then
         begin
           if v >= 0 then sumPos[i] := sumPos[i] + v else sumNeg[i] := sumNeg[i] + v;
@@ -878,6 +988,8 @@ var
       t := (hi - lo) * 0.05;
       lo := lo - t;
       hi := hi + t;
+      { with volume, the prices keep to the upper part and leave the columns the lower }
+      if v0 = 1 then lo := lo - (hi - lo) * 0.7;
     end
     else if not scatter then begin lo := Min(lo, 0); hi := Max(hi, 0); end
     else
@@ -915,6 +1027,14 @@ var
     end;
     y0 := y0 + 4;
     y1 := y1 - LabelSize - 7;                  { the labels under the chart }
+    dx := 0; dy := 0;
+    if deep then
+    begin
+      dx := Max(5, Min(16, Min(x1 - x0, y1 - y0) * 0.06));
+      dy := dx * 0.7;
+      y0 := y0 + dy;
+      x1 := x1 - dx;
+    end;
 
     if horizontal then
     begin
@@ -930,7 +1050,21 @@ var
       vs := NiceScale(lo, hi, Min(8, Trunc((y1 - y0) / 28)));
       labW := 0;
       ticks := Round((vs.Hi - vs.Lo) / vs.Step);
-      for k := 0 to ticks do labW := Max(labW, lay.Width(NumText(vs.Lo + k * vs.Step, data.ValueFormat, vs.Step), LabelSize));
+      if percent then labW := lay.Width('-100%', LabelSize)
+      else for k := 0 to ticks do labW := Max(labW, lay.Width(NumText(vs.Lo + k * vs.Step, data.ValueFormat, vs.Step), LabelSize));
+      if v0 = 1 then
+      begin
+        { volume on the left, from nothing and only up to half way; prices on the right }
+        vs := NiceScale(0, volHi * 2.6, Min(8, Trunc((y1 - y0) / 28)));
+        ticks := Round((vs.Hi - vs.Lo) / vs.Step);
+        labW := 0;
+        for k := 0 to ticks do labW := Max(labW, lay.Width(NumText(vs.Lo + k * vs.Step, '', vs.Step), LabelSize));
+        ps := NiceScale(lo, hi, Min(8, Trunc((y1 - y0) / 28)));
+        rx := 0;
+        for k := 0 to Round((ps.Hi - ps.Lo) / ps.Step) do
+          rx := Max(rx, lay.Width(NumText(ps.Lo + k * ps.Step, data.ValueFormat, ps.Step), LabelSize));
+        x1 := x1 - rx - 6;
+      end;
       x0 := x0 + Min(labW, (x1 - x0) * 0.33) + 6;
     end;
     if (x1 - x0 < 20) or (y1 - y0 < 20) then exit;
@@ -940,20 +1074,31 @@ var
     for k := 0 to ticks do
     begin
       t := vs.Lo + k * vs.Step;
-      txt := NumText(t, data.ValueFormat, vs.Step);
+      if percent then txt := NumText(t, '', vs.Step) + '%'
+      else if v0 = 1 then txt := NumText(t, '', vs.Step)
+      else txt := NumText(t, data.ValueFormat, vs.Step);
       if horizontal then
       begin
         gx := VPos(t);
-        lay.Add(dkLine, gx, y0, gx, y1, ccGrid);
+        { in a 3D look the grid is on the back wall, and runs along the floor to it }
+        if deep then lay.Add(dkLine, gx, y1, gx + dx, y1 - dy, ccGrid);
+        lay.Add(dkLine, gx + dx, y0 - dy, gx + dx, y1 - dy, ccGrid);
         lay.Text(gx, y1 + 4 + LabelSize / 2, txt, LabelSize, 0);
       end
       else
       begin
         gy := VPos(t);
-        lay.Add(dkLine, x0, gy, x1, gy, ccGrid);
+        if deep then lay.Add(dkLine, x0, gy, x0 + dx, gy - dy, ccGrid);
+        lay.Add(dkLine, x0 + dx, gy - dy, x1 + dx, gy - dy, ccGrid);
         lay.Text(x0 - 5, gy, txt, LabelSize, 1);
       end;
     end;
+    if v0 = 1 then
+      for k := 0 to Round((ps.Hi - ps.Lo) / ps.Step) do
+      begin
+        t := ps.Lo + k * ps.Step;
+        lay.Text(x1 + 5, PPos(t), NumText(t, data.ValueFormat, ps.Step), LabelSize, -1);
+      end;
 
     { the other axis }
     band := 0;
@@ -996,13 +1141,16 @@ var
         begin
           k := Max(1, bars);
           if stacked then bw := band * 0.65 else bw := band * 0.75 / k;
-          for i := 0 to n - 1 do
+          for ci := 0 to n - 1 do
           begin
+            { solid bars are drawn from the bottom up, so that the upper one lies over the lower }
+            if deep and horizontal then i := n - 1 - ci else i := ci;
             pos := 0; neg := 0;
-            for s := 0 to bars - 1 do
+            for si := 0 to bars - 1 do
             begin
+              if deep and horizontal and not stacked then s := bars - 1 - si else s := si;
               if (i > High(data.Series[s].V)) or not data.Series[s].Has[i] then continue;
-              v := data.Series[s].V[i];
+              v := V_(s, i);
               if stacked then
               begin
                 if v >= 0 then begin t := pos; pos := pos + v; end else begin t := neg; neg := neg + v; end;
@@ -1014,12 +1162,12 @@ var
                 px := CatPos(i) - bw * k / 2 + s * bw;
               end;
               if horizontal then
-                lay.Add(dkRect, Min(VPos(t), VPos(t + v)), px, Max(VPos(t), VPos(t + v)), px + Max(1, bw - Ord(bw > 4)), data.Series[s].Color)
+                Block(Min(VPos(t), VPos(t + v)), px, Max(VPos(t), VPos(t + v)), px + Max(1, bw - Ord(bw > 4)), data.Series[s].Color)
               else
-                lay.Add(dkRect, px, Min(VPos(t), VPos(t + v)), px + Max(1, bw - Ord(bw > 4)), Max(VPos(t), VPos(t + v)), data.Series[s].Color);
+                Block(px, Min(VPos(t), VPos(t + v)), px + Max(1, bw - Ord(bw > 4)), Max(VPos(t), VPos(t + v)), data.Series[s].Color);
               if d.Labels then
               begin
-                txt := NumText(v, data.ValueFormat, 0);
+                txt := NumText(data.Series[s].V[i], data.ValueFormat, 0);
                 if stacked then
                 begin
                   if horizontal then
@@ -1036,7 +1184,7 @@ var
                   else lay.Text(VPos(v) - 3, px + bw / 2, txt, LabelSize, 1);
                 end
                 else
-                  lay.Text(px + bw / 2, VPos(v) + IfThen(v >= 0, -7, 8), txt, LabelSize, 0);
+                  lay.Text(px + bw / 2 + IfThen(v >= 0, dx / 2), VPos(v) + IfThen(v >= 0, -7 - dy, 8), txt, LabelSize, 0);
               end;
             end;
           end;
@@ -1046,18 +1194,23 @@ var
           SetLength(prevTop, n);
           for i := 0 to n - 1 do prevTop[i] := P(CatPos(i), base);
           for i := 0 to n - 1 do sumPos[i] := 0;
-          for s := 0 to High(data.Series) do
+          for si := 0 to High(data.Series) do
           begin
+            { solid areas one behind another: the last series first }
+            if deep and not stacked then s := High(data.Series) - si else s := si;
             SetLength(pts, n * 2);
             for i := 0 to n - 1 do
             begin
               v := 0;
-              if (i <= High(data.Series[s].V)) and data.Series[s].Has[i] then v := data.Series[s].V[i];
+              if (i <= High(data.Series[s].V)) and data.Series[s].Has[i] then v := V_(s, i);
               if stacked then begin sumPos[i] := sumPos[i] + v; v := sumPos[i]; end;
               pts[i] := P(CatPos(i), VPos(v));
               if stacked then pts[n * 2 - 1 - i] := prevTop[i] else pts[n * 2 - 1 - i] := P(CatPos(i), base);
             end;
-            if n > 1 then lay.Poly(pts, data.Series[s].Color, IfThen(stacked, 255, 150));
+            if deep then
+              for i := 0 to n - 2 do Sweep(pts[i].X, pts[i].Y, pts[i + 1].X, pts[i + 1].Y, Shade(data.Series[s].Color, 1.25));
+            if deep and (n > 1) then Sweep(pts[n - 1].X, pts[n - 1].Y, pts[n].X, pts[n].Y, Shade(data.Series[s].Color, 0.7));
+            if n > 1 then lay.Poly(pts, data.Series[s].Color, IfThen(stacked or deep, 255, 150));
             for i := 0 to n - 2 do
             begin
               k := lay.Add(dkLine, pts[i].X, pts[i].Y, pts[i + 1].X, pts[i + 1].Y, data.Series[s].Color);
@@ -1077,25 +1230,26 @@ var
         begin
           { high and low are the two after the open, or the first two; the close comes last }
           have := True;
-          for s := 0 to 2 + ohlc do
+          for s := 0 to v0 + 2 + ohlc do
             if (i > High(data.Series[s].V)) or not data.Series[s].Has[i] then have := False;
           if not have then continue;
           px := CatPos(i);
           bw := Max(2, Min(14, band * 0.55));
-          v := data.Series[2 + ohlc].V[i];
-          lay.Add(dkLine, px, VPos(data.Series[ohlc].V[i]), px, VPos(data.Series[ohlc + 1].V[i]), ccAxis);
+          if v0 = 1 then lay.Add(dkRect, px - bw / 2, VPos(data.Series[0].V[i]), px + bw / 2, VPos(0), VolumeColor);
+          v := data.Series[v0 + 2 + ohlc].V[i];
+          lay.Add(dkLine, px, PPos(data.Series[v0 + ohlc].V[i]), px, PPos(data.Series[v0 + ohlc + 1].V[i]), ccAxis);
           if ohlc = 1 then
           begin
-            t := data.Series[0].V[i];
+            t := data.Series[v0].V[i];
             if v >= t then k := Rising else k := Falling;
-            lay.Add(dkRect, px - bw / 2, VPos(Max(t, v)), px + bw / 2, Max(VPos(Min(t, v)), VPos(Max(t, v)) + 1), k);
+            lay.Add(dkRect, px - bw / 2, PPos(Max(t, v)), px + bw / 2, Max(PPos(Min(t, v)), PPos(Max(t, v)) + 1), k);
           end
           else
           begin
-            k := lay.Add(dkLine, px, VPos(v), px + bw / 2 + 1, VPos(v), ccText);
+            k := lay.Add(dkLine, px, PPos(v), px + bw / 2 + 1, PPos(v), ccText);
             lay.L[k].Width := 2;
           end;
-          if d.Labels then lay.Text(px, VPos(data.Series[ohlc].V[i]) - 8, NumText(v, data.ValueFormat, 0), LabelSize, 0);
+          if d.Labels then lay.Text(px, PPos(data.Series[v0 + ohlc].V[i]) - 8, NumText(v, data.ValueFormat, 0), LabelSize, 0);
         end;
       ckBubble:
         begin
@@ -1124,6 +1278,10 @@ var
           begin
             if not data.Series[s].Has[i] then begin have := False; continue; end;
             v := data.Series[s].V[i];
+            if deep and have then
+            begin
+              Sweep(lastX, lastY, CatPos(i), VPos(v), Shade(data.Series[s].Color, 1.2));
+            end;
             if scatter then px := XPos(data.Series[s].X[i]) else px := CatPos(i);
             py := VPos(v);
             { a line chart joins its points; a scatter shows them only }
@@ -1164,6 +1322,7 @@ var
     end;
 
     { the axis lines, over the marks }
+    if v0 = 1 then lay.Add(dkLine, x1, y0, x1, y1, ccAxis);
     if horizontal then
     begin
       lay.Add(dkLine, base, y0, base, y1, ccAxis);
@@ -1208,11 +1367,17 @@ begin
     end
     else if d.Kind = ckStock then
     begin
-      if Length(data.Series) >= 4 then
+      k := Ord(d.Volume and (Length(data.Series) >= 4));
+      if Length(data.Series) - k >= 4 then
       begin
         SetLength(names, 2); SetLength(colors, 2);
         names[0] := 'Rising'; colors[0] := Rising;
         names[1] := 'Falling'; colors[1] := Falling;
+      end;
+      if k = 1 then
+      begin
+        SetLength(names, Length(names) + 1); SetLength(colors, Length(names));
+        names[High(names)] := data.Series[0].Name; colors[High(colors)] := VolumeColor;
       end;
     end
     else

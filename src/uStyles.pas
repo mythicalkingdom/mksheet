@@ -140,6 +140,9 @@ type
     Name: string;                { its own on the sheet: 'Chart 1' }
     Kind: TChartKind;
     Stacked: Boolean;            { column, bar and area }
+    Percent: Boolean;            { stacked to 100 % (with Stacked) }
+    Depth: Boolean;              { a 3D look: column, bar, line, area and pie }
+    Volume: Boolean;             { stock: the first series is the volume traded }
     Categories: TChartRef;
     Series: TChartSeriesArray;
     Title, XTitle, YTitle: string;

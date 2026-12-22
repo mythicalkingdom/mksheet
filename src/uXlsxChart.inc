@@ -72,6 +72,8 @@ var
   i, bars: Integer;
   plot, ser, f, labels, axes, grid: string;
   kind: TChartKind;
+  deep, volume, percent: Boolean;
+  three, gone: string;
 
   function Val1(const tag, v: string): string;
   begin
@@ -93,11 +95,16 @@ var
   begin
     s := d.Series[i];
     if s.Color < 0 then color := ChartColor(i) else color := s.Color;
+    if volume and (i = 0) then color := $A9BEDD;
     Result := '<c:ser>' + Val1('idx', IntToStr(i)) + Val1('order', IntToStr(i));
     if s.NameRef.R1 > 0 then Result := Result + RefXml('tx', 'strRef', s.NameRef)
     else if s.NameText <> '' then Result := Result + '<c:tx><c:v>' + XmlEsc(s.NameText) + '</c:v></c:tx>';
     case as_ of
       ckLine, ckRadar:
+        if deep then
+          { a ribbon: filled, and no marks }
+          Result := Result + '<c:spPr>' + FillXml(color) + '<a:ln w="9525">' + FillXml(color) + '</a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>'
+        else
         Result := Result + '<c:spPr><a:ln w="22225">' + FillXml(color) + '</a:ln></c:spPr><c:marker><c:symbol val="circle"/>' +
           '<c:size val="5"/><c:spPr>' + FillXml(color) + '</c:spPr></c:marker>';
       ckScatter:
@@ -107,7 +114,7 @@ var
         begin
           { only the close, the last series, has a mark of its own: the tick }
           Result := Result + '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker>';
-          if i = Min(Length(d.Series), 4) - 1 then
+          if i = bars - 1 then
             Result := Result + '<c:symbol val="dash"/><c:size val="7"/><c:spPr>' + FillXml($333333) + '</c:spPr></c:marker>'
           else
             Result := Result + '<c:symbol val="none"/></c:marker>';
@@ -153,7 +160,7 @@ var
     if id = '1' then labelsAt := 'low' else labelsAt := 'nextTo';
     Result := '<c:' + tag + '>' + Val1('axId', id) + '<c:scaling>';
     if reversed then Result := Result + Val1('orientation', 'maxMin') else Result := Result + Val1('orientation', 'minMax');
-    Result := Result + '</c:scaling>' + Val1('delete', '0') + Val1('axPos', pos);
+    Result := Result + '</c:scaling>' + Val1('delete', gone) + Val1('axPos', pos);
     if (tag = 'valAx') and (id = '2') then Result := Result + grid;
     if title <> '' then Result := Result + RichXml(title, 1000);
     Result := Result + Val1('majorTickMark', 'out') + Val1('minorTickMark', 'none') + Val1('tickLblPos', labelsAt) +
@@ -169,33 +176,52 @@ begin
   { Excel wants three or four series for a stock chart }
   if (kind = ckStock) and (Length(d.Series) < 3) then kind := ckLine;
   if (kind = ckColumnLine) and (Length(d.Series) < 2) then kind := ckColumn;
+  volume := (kind = ckStock) and d.Volume and (Length(d.Series) >= 4);
+  percent := d.Stacked and d.Percent and ChartHasPercent(kind);
+  deep := d.Depth and ChartHasDepth(kind);
+  gone := '0';
   bars := Length(d.Series);
   if kind = ckColumnLine then Dec(bars);
-  if kind = ckStock then bars := Min(bars, 4);
+  if kind = ckStock then bars := Min(bars, 4 + Ord(volume));
   if kind = ckColumnLine then f := 'clustered' else f := 'standard';
   if kind in [ckColumn, ckBar] then f := 'clustered';
   if d.Stacked then f := 'stacked';
+  if percent then f := 'percentStacked';
   ser := '';
-  for i := 0 to bars - 1 do
+  for i := Ord(volume) to bars - 1 do
     if kind = ckColumnLine then ser := ser + SerXml(i, ckColumn) else ser := ser + SerXml(i, kind);
 
   case kind of
     ckColumn, ckBar, ckColumnLine:
       begin
         if kind = ckBar then plot := Val1('barDir', 'bar') else plot := Val1('barDir', 'col');
-        plot := '<c:barChart>' + plot + Val1('grouping', f) + Val1('varyColors', '0') + ser;
-        if d.Stacked then plot := plot + Val1('overlap', '100');
-        plot := plot + AxisIds + '</c:barChart>';
+        if deep then
+          plot := '<c:bar3DChart>' + plot + Val1('grouping', f) + Val1('varyColors', '0') + ser + Val1('shape', 'box') +
+            AxisIds + '</c:bar3DChart>'
+        else
+        begin
+          plot := '<c:barChart>' + plot + Val1('grouping', f) + Val1('varyColors', '0') + ser;
+          if d.Stacked then plot := plot + Val1('overlap', '100');
+          plot := plot + AxisIds + '</c:barChart>';
+        end;
         if kind = ckColumnLine then
           plot := plot + '<c:lineChart>' + Val1('grouping', 'standard') + Val1('varyColors', '0') + SerXml(bars, ckLine) +
             Val1('marker', '1') + AxisIds + '</c:lineChart>';
       end;
     ckLine:
-      plot := '<c:lineChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + Val1('marker', '1') + AxisIds + '</c:lineChart>';
+      if deep then
+        plot := '<c:line3DChart>' + Val1('grouping', 'standard') + Val1('varyColors', '0') + ser + AxisIds + Val1('axId', '3') +
+          '</c:line3DChart>'
+      else
+        plot := '<c:lineChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + Val1('marker', '1') + AxisIds + '</c:lineChart>';
     ckArea:
-      plot := '<c:areaChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + AxisIds + '</c:areaChart>';
+      if deep then
+        plot := '<c:area3DChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + AxisIds + '</c:area3DChart>'
+      else
+        plot := '<c:areaChart>' + Val1('grouping', f) + Val1('varyColors', '0') + ser + AxisIds + '</c:areaChart>';
     ckPie:
-      plot := '<c:pieChart>' + Val1('varyColors', '1') + ser + Val1('firstSliceAng', '0') + '</c:pieChart>';
+      if deep then plot := '<c:pie3DChart>' + Val1('varyColors', '1') + ser + '</c:pie3DChart>'
+      else plot := '<c:pieChart>' + Val1('varyColors', '1') + ser + Val1('firstSliceAng', '0') + '</c:pieChart>';
     ckDoughnut:
       plot := '<c:doughnutChart>' + Val1('varyColors', '1') + ser + Val1('firstSliceAng', '0') + Val1('holeSize', '50') +
         '</c:doughnutChart>';
@@ -209,10 +235,18 @@ begin
     ckStock:
       begin
         plot := '<c:stockChart>' + ser + '<c:hiLowLines><c:spPr><a:ln w="9525">' + FillXml($555555) + '</a:ln></c:spPr></c:hiLowLines>';
-        if bars = 4 then
+        if bars - Ord(volume) = 4 then
           plot := plot + '<c:upDownBars>' + Val1('gapWidth', '150') + '<c:upBars><c:spPr>' + FillXml($5A9E46) + '</c:spPr></c:upBars>' +
             '<c:downBars><c:spPr>' + FillXml($C4433F) + '</c:spPr></c:downBars></c:upDownBars>';
-        plot := plot + AxisIds + '</c:stockChart>';
+        if volume then
+        begin
+          { the volume as columns on the left axis, the prices on an axis of their own at the right }
+          plot := plot + Val1('axId', '3') + Val1('axId', '4') + '</c:stockChart>';
+          plot := '<c:barChart>' + Val1('barDir', 'col') + Val1('grouping', 'clustered') + Val1('varyColors', '0') +
+            SerXml(0, ckColumn) + AxisIds + '</c:barChart>' + plot;
+        end
+        else
+          plot := plot + AxisIds + '</c:stockChart>';
       end;
   end;
 
@@ -227,11 +261,26 @@ begin
   else
     axes := Axis('catAx', '1', '2', 'b', d.XTitle, '', False, 'autoZero') + Axis('valAx', '2', '1', 'l', d.YTitle, '', False, 'autoZero');
   end;
+  if volume then
+  begin
+    gone := '1';
+    axes := axes + Axis('catAx', '3', '4', 'b', '', '', False, 'autoZero');
+    gone := '0';
+    grid := '';
+    axes := axes + Axis('valAx', '4', '3', 'r', '', '', False, 'max');
+  end;
+  if deep and (kind = ckLine) then
+    axes := axes + '<c:serAx>' + Val1('axId', '3') + '<c:scaling>' + Val1('orientation', 'minMax') + '</c:scaling>' +
+      Val1('delete', '1') + Val1('axPos', 'b') + Val1('tickLblPos', 'nextTo') + Val1('crossAx', '2') + '</c:serAx>';
+  three := '';
+  if deep then
+    if kind = ckPie then three := '<c:view3D>' + Val1('rotX', '30') + Val1('rotY', '0') + Val1('rAngAx', '0') + '</c:view3D>'
+    else three := '<c:view3D>' + Val1('rotX', '15') + Val1('rotY', '20') + Val1('rAngAx', '1') + '</c:view3D>';
 
   Result := XmlHead + '<c:chartSpace xmlns:c="' + NsC + '" xmlns:a="' + NsA + '" xmlns:r="' + NsRel + '"><c:roundedCorners val="0"/><c:chart>';
   if d.Title <> '' then Result := Result + RichXml(d.Title, 1400) + Val1('autoTitleDeleted', '0')
   else Result := Result + Val1('autoTitleDeleted', '1');
-  Result := Result + '<c:plotArea><c:layout/>' + plot + axes + '</c:plotArea>';
+  Result := Result + three + '<c:plotArea><c:layout/>' + plot + axes + '</c:plotArea>';
   if (d.Legend <> lgNone) and (kind <> ckStock) then
   begin
     case d.Legend of

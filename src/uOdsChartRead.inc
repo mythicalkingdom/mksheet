@@ -96,6 +96,8 @@ begin
   else if cls = 'chart:stock' then d.Kind := ckStock
   else exit;                                      { a kind there is none of here }
   d.Stacked := (Prop(styleName, 'chart:stacked') = 'true') or (Prop(styleName, 'chart:percentage') = 'true');
+  d.Percent := ChartHasPercent(d.Kind) and (Prop(styleName, 'chart:percentage') = 'true');
+  d.Depth := ChartHasDepth(d.Kind) and (Prop(styleName, 'chart:three-dimensional') = 'true');
   labels := Prop(styleName, 'chart:data-label-number') = 'value';
   d.Title := TitleOf(chartNode);
   d.Legend := lgNone;
@@ -111,7 +113,8 @@ begin
   n := plot.FirstChild;
   while n <> nil do
   begin
-    if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'chart:axis') then
+    if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'chart:axis') and
+      (Copy(Attr(n, 'chart:name'), 1, 9) <> 'secondary') then
     begin
       dim := Attr(n, 'chart:dimension');
       if dim = 'x' then
@@ -126,6 +129,8 @@ begin
     begin
       s := Default(TChartSeries);
       asLine := (d.Kind = ckColumn) and (Attr(n, 'chart:class') = 'chart:line');
+      { columns in a stock chart are the volume traded }
+      if (d.Kind = ckStock) and (Attr(n, 'chart:class') = 'chart:bar') then d.Volume := True;
       s.Values := ParseOdsRange(book, host, Attr(n, 'chart:values-cell-range-address'));
       s.NameRef := ParseOdsRange(book, host, Attr(n, 'chart:label-cell-address'));
       k := ChildElement(n, 'chart:domain');
@@ -171,8 +176,9 @@ begin
   end;
   if (d.Kind = ckStock) and (Length(d.Series) >= 3) then
   begin
-    { open, low, high, close in the file: high comes before low here }
-    i := Ord(Length(d.Series) >= 4);
+    { (volume,) open, low, high, close in the file: high comes before low here }
+    i := Ord(d.Volume);
+    i := i + Ord(Length(d.Series) - i >= 4);
     s := d.Series[i];
     d.Series[i] := d.Series[i + 1];
     d.Series[i + 1] := s;
