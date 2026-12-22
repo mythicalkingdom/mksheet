@@ -59,7 +59,7 @@ begin
   d.Name := 'sales';
   d.Conn := 'shop';
   d.Kind := 'sqlite';
-  d.Database := '';
+  d.Database := 'shopdb';
   d.Sql := 'select a, "b" -- note <here> & there'#10'from t where a = :x';
   d.R := 5;
   d.C := 2;
@@ -82,7 +82,7 @@ begin
   if b2[0].Layout.QueryCount = 1 then
   begin
     e := b2[0].Layout.Query(0);
-    Check((e.Name = d.Name) and (e.Conn = d.Conn) and (e.Kind = d.Kind) and (e.Sql = d.Sql), 'text back: ' + e.Sql);
+    Check((e.Name = d.Name) and (e.Conn = d.Conn) and (e.Kind = d.Kind) and (e.Database = d.Database) and (e.Sql = d.Sql), 'text back: ' + e.Sql);
     Check((e.R = 5) and (e.C = 2) and (e.Rows = 4) and (e.Cols = 3) and (e.Used = d.Used), 'block back');
     Check((Length(e.Params) = 1) and (e.Params[0].Source = '$B$1') and e.Params[0].EmptyNull, 'parameter back');
     Check(not b2[0].Layout.AutoOn, 'not taken for an AutoFilter');

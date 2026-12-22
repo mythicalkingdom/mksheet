@@ -421,6 +421,7 @@ begin
   try
     o.Add('name', q.Name);
     o.Add('kind', q.Kind);
+    o.Add('database', q.Database);       { the name only, to set a connection up from }
     o.Add('rows', q.Rows);
     o.Add('columns', q.Cols);
     o.Add('incomplete', q.Incomplete);
@@ -458,6 +459,7 @@ begin
     o := TJSONObject(d);
     q.Name := o.Get('name', q.Name);
     q.Kind := o.Get('kind', '');
+    q.Database := o.Get('database', '');
     q.Rows := Max(0, Min(o.Get('rows', 0), MaxRow - q.R + 1));
     q.Cols := Max(0, Min(o.Get('columns', 0), MaxCol - q.C + 1));
     q.Incomplete := o.Get('incomplete', False);
