@@ -109,6 +109,9 @@ type
     R, C: Integer;
     ColNames: string;            { the range names made for the columns, separated by ';' }
     Params: array of TQueryParam;
+    { the query builder's choices (uQueryBuild's JSON) and the SQL they gave; '' never built.  With Sql no longer
+      that SQL, it has been edited by hand }
+    Built, BuiltSql: string;
     Rows, Cols: Integer;
     Incomplete: Boolean;          { rows were left out because of the row limit }
     Used: string;                 { the parameter values of the last run (to know when it is out of date) }

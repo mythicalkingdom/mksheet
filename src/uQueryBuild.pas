@@ -80,6 +80,18 @@ function BuildSql(dialect: TSqlDialect; const tables: TDbTables; const b: TQuery
 function BuildUnionSql(dialect: TSqlDialect; const tables: TDbTables; const u: TBuildUnion; out sql: string;
   out params: TQueryParams): string;
 
+{ the choices as text, to keep with a query: tables by their names, as the list may differ next time }
+function BuildToText(const tables: TDbTables; const u: TBuildUnion): string;
+
+{ the choices back, against the tables there are now; '' or why they no longer fit }
+function BuildFromText(const s: string; const tables: TDbTables; out u: TBuildUnion): string;
+
+{ cells chosen since for the builder's parameters (now, by name) go back into the filters they came from }
+procedure TakeCells(dialect: TSqlDialect; const tables: TDbTables; var u: TBuildUnion; const now: array of TQueryParam);
+
+{ whether sql is still what the builder gave: line ends and blanks at the end do not count }
+function SameSql(const sql, built: string): Boolean;
+
 { a copy that can be changed without changing b }
 function CopyBuild(const b: TQueryBuild): TQueryBuild;
 
@@ -91,7 +103,240 @@ procedure RemoveBuildTable(var b: TQueryBuild; i: Integer);
 
 implementation
 
-uses SysUtils;
+uses SysUtils, fpjson, jsonparser;
+
+function SameSql(const sql, built: string): Boolean;
+begin
+  Result := TrimRight(StringReplace(sql, #13, '', [rfReplaceAll])) = TrimRight(StringReplace(built, #13, '', [rfReplaceAll]));
+end;
+
+function BuildToText(const tables: TDbTables; const u: TBuildUnion): string;
+var
+  o, q, x: TJSONObject;
+  parts, list: TJSONArray;
+  i, k: Integer;
+  part: TQueryBuild;
+
+  function Names(const a: array of string): TJSONArray;
+  var
+    j: Integer;
+  begin
+    Result := TJSONArray.Create;
+    for j := 0 to High(a) do Result.Add(a[j]);
+  end;
+
+begin
+  o := TJSONObject.Create;
+  try
+    o.Add('keepSame', u.KeepSame);
+    parts := TJSONArray.Create;
+    o.Add('parts', parts);
+    for i := 0 to High(u.Parts) do
+      begin
+        part := u.Parts[i];
+        q := TJSONObject.Create;
+        parts.Add(q);
+        q.Add('countRows', part.CountRows);
+        list := TJSONArray.Create;
+        q.Add('tables', list);
+        for k := 0 to High(part.Tables) do
+        begin
+          x := TJSONObject.Create;
+          list.Add(x);
+          x.Add('schema', tables[part.Tables[k].Table].Schema);
+          x.Add('name', tables[part.Tables[k].Table].Name);
+          x.Add('parent', part.Tables[k].Parent);
+          x.Add('parentColumns', Names(part.Tables[k].ParentColumns));
+          x.Add('columns', Names(part.Tables[k].Columns));
+          x.Add('keep', part.Tables[k].Keep);
+        end;
+        list := TJSONArray.Create;
+        q.Add('columns', list);
+        for k := 0 to High(part.Columns) do
+        begin
+          x := TJSONObject.Create;
+          list.Add(x);
+          x.Add('table', part.Columns[k].T);
+          x.Add('name', part.Columns[k].Name);
+          x.Add('total', Ord(part.Columns[k].Total));
+          x.Add('sort', Ord(part.Columns[k].Sort));
+        end;
+        list := TJSONArray.Create;
+        q.Add('filters', list);
+        for k := 0 to High(part.Filters) do
+        begin
+          x := TJSONObject.Create;
+          list.Add(x);
+          x.Add('table', part.Filters[k].T);
+          x.Add('name', part.Filters[k].Name);
+          x.Add('op', Ord(part.Filters[k].Op));
+          x.Add('cell', part.Filters[k].FromCell);
+          x.Add('value', part.Filters[k].Value);
+          x.Add('skipEmpty', part.Filters[k].SkipEmpty);
+        end;
+      end;
+    Result := o.AsJSON;
+  finally
+    o.Free;
+  end;
+end;
+
+{ the text comes from a file: everything in it is checked before it is used as a number of anything }
+function BuildFromText(const s: string; const tables: TDbTables; out u: TBuildUnion): string;
+const
+  Damaged = 'The choices kept with the query cannot be read.';
+var
+  d: TJSONData;
+  o, q, x: TJSONObject;
+  parts, list: TJSONArray;
+  i, k: Integer;
+  why: string;
+
+  function Arr(from: TJSONObject; const name: string): TJSONArray;
+  begin
+    if from.Find(name) is TJSONArray then Result := TJSONArray(from.Find(name))
+    else raise Exception.Create(Damaged);
+  end;
+
+  function Obj(from: TJSONArray; n: Integer): TJSONObject;
+  begin
+    if from[n] is TJSONObject then Result := TJSONObject(from[n])
+    else raise Exception.Create(Damaged);
+  end;
+
+  function Within(n, top: Integer): Integer;
+  begin
+    if (n < 0) or (n > top) then raise Exception.Create(Damaged);
+    Result := n;
+  end;
+
+  function TableNamed(const schema, name: string): Integer;
+  var
+    j: Integer;
+  begin
+    for j := 0 to High(tables) do
+      if (tables[j].Schema = schema) and (tables[j].Name = name) then exit(j);
+    { the same table under another schema, where no schema has to be written for it }
+    for j := 0 to High(tables) do
+      if tables[j].Current and (tables[j].Name = name) then exit(j);
+    raise Exception.Create('There is no table "' + name + '" here.');
+  end;
+
+  { a column of table n of the part being read }
+  function Column(const b: TQueryBuild; n: Integer; const col: string): string;
+  var
+    j: Integer;
+  begin
+    with tables[b.Tables[n].Table] do
+      for j := 0 to High(Columns) do
+        if Columns[j].Name = col then exit(col);
+    raise Exception.Create('Table "' + tables[b.Tables[n].Table].Name + '" has no column "' + col + '" now.');
+  end;
+
+  procedure ReadPart(var b: TQueryBuild);
+  var
+    j, k, n: Integer;
+    own, theirs: TJSONArray;
+  begin
+    b.CountRows := q.Get('countRows', False);
+    list := Arr(q, 'tables');
+    SetLength(b.Tables, list.Count);
+    for k := 0 to list.Count - 1 do
+    begin
+      x := Obj(list, k);
+      b.Tables[k].Table := TableNamed(x.Get('schema', ''), x.Get('name', ''));
+      b.Tables[k].Keep := x.Get('keep', False);
+      n := x.Get('parent', -1);
+      if k = 0 then b.Tables[k].Parent := -1
+      else
+      begin
+        b.Tables[k].Parent := Within(n, k - 1);
+        own := Arr(x, 'columns');
+        theirs := Arr(x, 'parentColumns');
+        if (own.Count = 0) or (own.Count <> theirs.Count) then raise Exception.Create(Damaged);
+        SetLength(b.Tables[k].Columns, own.Count);
+        SetLength(b.Tables[k].ParentColumns, own.Count);
+        for j := 0 to own.Count - 1 do
+        begin
+          b.Tables[k].Columns[j] := Column(b, k, own.Strings[j]);
+          b.Tables[k].ParentColumns[j] := Column(b, n, theirs.Strings[j]);
+        end;
+      end;
+    end;
+    list := Arr(q, 'columns');
+    SetLength(b.Columns, list.Count);
+    for k := 0 to list.Count - 1 do
+    begin
+      x := Obj(list, k);
+      b.Columns[k].T := Within(x.Get('table', -1), High(b.Tables));
+      b.Columns[k].Name := Column(b, b.Columns[k].T, x.Get('name', ''));
+      b.Columns[k].Total := TBuildTotal(Within(x.Get('total', 0), Ord(High(TBuildTotal))));
+      b.Columns[k].Sort := TBuildSort(Within(x.Get('sort', 0), Ord(High(TBuildSort))));
+    end;
+    list := Arr(q, 'filters');
+    SetLength(b.Filters, list.Count);
+    for k := 0 to list.Count - 1 do
+    begin
+      x := Obj(list, k);
+      b.Filters[k].T := Within(x.Get('table', -1), High(b.Tables));
+      b.Filters[k].Name := Column(b, b.Filters[k].T, x.Get('name', ''));
+      b.Filters[k].Op := TBuildOp(Within(x.Get('op', 0), Ord(High(TBuildOp))));
+      b.Filters[k].FromCell := x.Get('cell', False);
+      b.Filters[k].Value := x.Get('value', '');
+      b.Filters[k].SkipEmpty := x.Get('skipEmpty', False);
+    end;
+  end;
+
+begin
+  u := Default(TBuildUnion);
+  Result := '';
+  d := nil;
+  try
+    try
+      d := GetJSON(s);
+      if not (d is TJSONObject) then exit(Damaged);
+      o := TJSONObject(d);
+      u.KeepSame := o.Get('keepSame', False);
+      parts := Arr(o, 'parts');
+      SetLength(u.Parts, parts.Count);
+      for i := 0 to parts.Count - 1 do
+      begin
+        q := Obj(parts, i);
+        ReadPart(u.Parts[i]);
+      end;
+    except
+      on e: Exception do
+      begin
+        why := e.Message;
+        if not ((Pos('There is no', why) = 1) or (Pos('Table "', why) = 1)) then why := Damaged;
+        u := Default(TBuildUnion);
+        Result := why;
+      end;
+    end;
+  finally
+    d.Free;
+  end;
+end;
+
+procedure TakeCells(dialect: TSqlDialect; const tables: TDbTables; var u: TBuildUnion; const now: array of TQueryParam);
+var
+  sql: string;
+  params: TQueryParams;
+  i, k, n, j: Integer;
+begin
+  if BuildUnionSql(dialect, tables, u, sql, params) <> '' then exit;
+  { the parameters are in the order of the filters that made them }
+  n := 0;
+  for i := 0 to High(u.Parts) do
+    for k := 0 to High(u.Parts[i].Filters) do
+      with u.Parts[i].Filters[k] do
+        if FromCell and not (Op in [boEmpty, boNotEmpty]) and (n <= High(params)) then
+        begin
+          for j := 0 to High(now) do
+            if SameText(now[j].Name, params[n].Name) and (Trim(now[j].Source) <> '') then Value := Trim(now[j].Source);
+          Inc(n);
+        end;
+end;
 
 function CopyBuild(const b: TQueryBuild): TQueryBuild;
 begin

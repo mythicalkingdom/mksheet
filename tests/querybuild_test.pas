@@ -237,6 +237,56 @@ begin
   Check(u.Parts[0].Columns[0].Name = 'id', 'a copy is its own');
 end;
 
+procedure Kept;
+var
+  u, v: TBuildUnion;
+  text, a, b, moved: string;
+  params: TQueryParams;
+  now: array of TQueryParam;
+  other: TDbTables;
+  i: Integer;
+begin
+  u := Default(TBuildUnion);
+  SetLength(u.Parts, 2);
+  for i := 0 to 1 do
+  begin
+    SetLength(u.Parts[i].Tables, 1);
+    u.Parts[i].Tables[0].Table := T('customers');
+    u.Parts[i].Tables[0].Parent := -1;
+    Join(u.Parts[i], 0, 'orders');
+    u.Parts[i].Tables[1].Keep := True;
+    Column(u.Parts[i], 0, 'name', qtNone, qsDown);
+    Column(u.Parts[i], 1, 'id', qtCount);
+    Filter(u.Parts[i], 0, 'region', boEqual, 'B' + IntToStr(i + 1), True, i = 1);
+  end;
+  u.KeepSame := True;
+  Check(BuildUnionSql(dialect, tables, u, a, params) = '', 'choices to keep');
+  text := BuildToText(tables, u);
+  Check((BuildFromText(text, tables, v) = '') and (BuildUnionSql(dialect, tables, v, b, params) = '') and (a = b),
+    'kept and read back, the same SQL');
+
+  { the list in another order }
+  other := Copy(tables);
+  other[0] := tables[High(tables)];
+  other[High(other)] := tables[0];
+  Check((BuildFromText(text, other, v) = '') and (BuildUnionSql(dialect, other, v, b, params) = '') and (a = b), 'tables are found by name');
+
+  SetLength(now, 1);
+  now[0].Name := 'region_2';
+  now[0].Source := 'D9';
+  TakeCells(dialect, tables, v, now);
+  BuildFromText(text, tables, v);
+  TakeCells(dialect, tables, v, now);
+  Check((v.Parts[0].Filters[0].Value = 'B1') and (v.Parts[1].Filters[0].Value = 'D9'), 'a cell changed since goes to its filter');
+
+  moved := StringReplace(text, '"region"', '"gone"', [rfReplaceAll]);
+  Check(Pos('no column "gone"', BuildFromText(moved, tables, v)) > 0, 'a column that went is said');
+  Check((Pos('There is no table', BuildFromText(text, nil, v)) = 1) and (Length(v.Parts) = 0), 'and a table');
+  Check(BuildFromText('{"parts":[{"tables":[],"columns":[{"table":7}],"filters":[]}]}', tables, v) <> '', 'a number out of range');
+  Check(BuildFromText('nonsense', tables, v) <> '', 'not choices at all');
+  Check(SameSql('select 1'#13#10'from x  '#10, 'select 1'#10'from x') and not SameSql('select 2', 'select 1'), 'the same SQL or edited');
+end;
+
 { the same questions of the sample data, whichever database holds it }
 procedure Questions;
 var
@@ -353,6 +403,7 @@ begin
   Check(res.Ok and (Length(res.Rows) = 40) and (Pos('left join', sql) > 0) and
     (Pos('left join', Copy(sql, Pos('left join', sql) + 5, MaxInt)) > 0), 'left join, and what hangs on it: ' + res.Error);
   Unions;
+  Kept;
 end;
 
 var

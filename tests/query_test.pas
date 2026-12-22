@@ -126,6 +126,8 @@ begin
   d.Params[0].Name := 'x';
   d.Params[0].Source := '$B$1';
   d.Params[0].EmptyNull := True;
+  d.Built := '{"parts":[],"keepSame":true}';
+  d.BuiltSql := 'select "a"'#10'from <t> & more';
   s.Layout.AddQuery(d);
   s.Put(5, 2, '''a');
 
@@ -141,6 +143,7 @@ begin
     Check((e.Name = d.Name) and (e.Conn = d.Conn) and (e.Kind = d.Kind) and (e.Database = d.Database) and (e.Sql = d.Sql), 'text back: ' + e.Sql);
     Check((e.R = 5) and (e.C = 2) and (e.Rows = 4) and (e.Cols = 3) and (e.Used = d.Used) and (e.ColNames = d.ColNames), 'block back');
     Check((Length(e.Params) = 1) and (e.Params[0].Source = '$B$1') and e.Params[0].EmptyNull, 'parameter back');
+    Check((e.Built = d.Built) and (e.BuiltSql = d.BuiltSql), 'the builder''s choices and SQL back');
     Check(not b2[0].Layout.AutoOn, 'not taken for an AutoFilter');
   end;
   b2.Free;

@@ -427,6 +427,11 @@ begin
     o.Add('incomplete', q.Incomplete);
     o.Add('used', q.Used);
     o.Add('names', q.ColNames);
+    if q.Built <> '' then
+    begin
+      o.Add('builder', q.Built);
+      o.Add('builderSql', q.BuiltSql);
+    end;
     a := TJSONArray.Create;
     for i := 0 to High(q.Params) do
     begin
@@ -466,6 +471,8 @@ begin
     q.Incomplete := o.Get('incomplete', False);
     q.Used := o.Get('used', '');
     q.ColNames := o.Get('names', '');
+    q.Built := o.Get('builder', '');
+    q.BuiltSql := o.Get('builderSql', '');
     a := o.Find('parameters');
     if a is TJSONArray then
       for i := 0 to TJSONArray(a).Count - 1 do
