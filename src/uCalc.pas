@@ -63,6 +63,8 @@ type
     procedure RecalcChanged;
     { the value of a formula in the context of this worksheet (for macros) }
     function EvalFormula(f: TFormula): TValue;
+    { the same for a formula that belongs to the given sheet }
+    function EvalFormulaOn(sheet: TSheet; f: TFormula): TValue;
     { a number, formula or quoted text typed by the user; False if it makes no sense }
     function EvalText(const text: string; out v: TValue): Boolean;
     { Called after a command: recalculates (automatic) or flags (manual). }
@@ -358,6 +360,19 @@ begin
     finally
       f.Free;
     end;
+  end;
+end;
+
+function TCalc.EvalFormulaOn(sheet: TSheet; f: TFormula): TValue;
+var
+  old: TSheet;
+begin
+  old := FSheet;
+  if sheet <> nil then FSheet := sheet;
+  try
+    Result := EvalFormula(f);
+  finally
+    FSheet := old;
   end;
 end;
 

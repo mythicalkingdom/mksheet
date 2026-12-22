@@ -336,6 +336,50 @@ begin
   else Result := '"' + StringReplace(v, '"', '""', [rfReplaceAll]) + '"';
 end;
 
+{ the formula of a rule in OpenFormula form, without its '=' ; '' when it does not compile }
+function CondFormulaToOds(const v: string): string;
+var
+  f: TFormula;
+  pos: Integer;
+  s: string;
+begin
+  Result := '';
+  s := Trim(v);
+  if s = '' then exit;
+  if s[1] <> '=' then s := '=' + s;
+  if not CompileFormula(s, f, pos) then exit;
+  Result := f.FileText;
+  if Copy(Result, 1, 1) = '=' then Delete(Result, 1, 1);
+  f.Free;
+end;
+
+{ the rules that look at the numbers of a range: colour scale, data bar, icon set }
+function CondVisualXml(const q: TCondRule): string;
+
+  function Stop(const tag, kind: string; value, color: Integer): string;
+  begin
+    Result := '<calcext:' + tag + ' calcext:value="' + IntToStr(value) + '" calcext:type="' + kind + '"';
+    if color >= 0 then Result := Result + ' calcext:color="' + ColorToText(color) + '"';
+    Result := Result + '/>';
+  end;
+
+begin
+  case q.Op of
+    coScale:
+      begin
+        Result := '<calcext:color-scale>' + Stop('color-scale-entry', 'minimum', 0, q.Low);
+        if q.Mid >= 0 then Result := Result + Stop('color-scale-entry', 'percent', 50, q.Mid);
+        Result := Result + Stop('color-scale-entry', 'maximum', 0, q.High) + '</calcext:color-scale>';
+      end;
+    coBar:
+      Result := '<calcext:data-bar calcext:positive-color="' + ColorToText(q.Low) + '" calcext:negative-color="#ff0000" calcext:axis-color="#000000">' +
+        Stop('formatting-entry', 'auto-minimum', 0, -1) + Stop('formatting-entry', 'auto-maximum', 0, -1) + '</calcext:data-bar>';
+  else
+    Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '">' + Stop('formatting-entry', 'percent', 0, -1) +
+      Stop('formatting-entry', 'percent', 33, -1) + Stop('formatting-entry', 'percent', 67, -1) + '</calcext:icon-set>';
+  end;
+end;
+
 function CondConditionText(const q: TCondRule; const base: string): string;
 
   function Esc(const v: string): string;
@@ -358,6 +402,7 @@ begin
     2: Result := 'contains-text("' + Esc(q.V1) + '")';
     3: Result := 'begins-with("' + Esc(q.V1) + '")';
     12: Result := 'ends-with("' + Esc(q.V1) + '")';
+    13: if CondFormulaToOds(q.V1) <> '' then Result := 'formula-is(' + CondFormulaToOds(q.V1) + ')' else Result := '';
   else
     Result := '';
   end;
@@ -380,6 +425,12 @@ begin
   for i := 0 to sh.Layout.CondCount - 1 do
   begin
     q := sh.Layout.Cond(i);
+    if q.Op >= coScale then
+    begin
+      Result := Result + '<calcext:conditional-format calcext:target-range-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) +
+        ':' + XmlEsc(sn) + '.' + ColName(q.C2) + IntToStr(q.R2) + '">' + CondVisualXml(q) + '</calcext:conditional-format>';
+      Continue;
+    end;
     cond := CondConditionText(q, ColName(q.C1) + IntToStr(q.R1));
     if cond = '' then Continue;
     Result := Result + '<calcext:conditional-format calcext:target-range-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) +
@@ -2330,6 +2381,7 @@ function ParseCondText(const s0: string; var q: TCondRule): Boolean;
 var
   s, a: string;
   k, p: Integer;
+  f: TFormula;
 
   function Unq(const v: string): string;
   begin
@@ -2366,10 +2418,20 @@ begin
   if Copy(s, 1, 11) = 'formula-is(' then
   begin
     a := UpperCase(Inner('formula-is('));
-    if Copy(a, 1, 8) = 'ISBLANK(' then begin q.Op := 8; exit(True); end;
-    if Copy(a, 1, 12) = 'NOT(ISBLANK(' then begin q.Op := 9; exit(True); end;
+    { our own "is empty": one cell and nothing else }
+    if (Copy(a, 1, 10) = 'ISBLANK([.') and (Pos('])', a) = Length(a) - 1) then begin q.Op := 8; exit(True); end;
+    if (Copy(a, 1, 14) = 'NOT(ISBLANK([.') and (Pos(']))', a) = Length(a) - 2) then begin q.Op := 9; exit(True); end;
     if (Copy(a, 1, 9) = 'LEN(TRIM(') and (Copy(a, Length(a) - 1, 2) = '=0') then begin q.Op := 8; exit(True); end;
     if (Copy(a, 1, 9) = 'LEN(TRIM(') and (Copy(a, Length(a) - 1, 2) = '>0') then begin q.Op := 9; exit(True); end;
+    { any other formula, in the form cells are saved in }
+    if CompileFormula('=' + Inner('formula-is('), f, p) then
+    begin
+      q.Op := 13;
+      q.V1 := f.Text;
+      if Copy(q.V1, 1, 1) <> '=' then q.V1 := '=' + q.V1;
+      f.Free;
+      exit(True);
+    end;
     exit;
   end;
   k := 0;
@@ -2442,12 +2504,66 @@ begin
   end;
 end;
 
+{ a colour scale, data bar or icon set element; False when it is something else }
+function ReadCondVisual(c: TDOMNode; var q: TCondRule): Boolean;
+var
+  e: TDOMNode;
+  name, typ: string;
+  i, n: Integer;
+  colors: array[0..2] of Integer;
+
+  function Color(const v: string): Integer;
+  begin
+    if (Length(v) = 7) and (v[1] = '#') then Result := StrToIntDef('$' + Copy(v, 2, 6), -1) else Result := -1;
+  end;
+
+begin
+  name := UTF8Encode(c.NodeName);
+  Result := True;
+  if name = 'calcext:color-scale' then
+  begin
+    n := 0;
+    e := c.FirstChild;
+    while e <> nil do
+    begin
+      if (e.NodeType = ELEMENT_NODE) and (n <= 2) then
+      begin
+        colors[n] := Color(Attr(e, 'calcext:color'));
+        if colors[n] >= 0 then Inc(n);
+      end;
+      e := e.NextSibling;
+    end;
+    if n < 2 then exit(False);
+    q.Op := coScale;
+    q.Low := colors[0];
+    q.High := colors[n - 1];
+    if n = 3 then q.Mid := colors[1] else q.Mid := -1;
+  end
+  else if name = 'calcext:data-bar' then
+  begin
+    q.Op := coBar;
+    i := Color(Attr(c, 'calcext:positive-color'));
+    if i >= 0 then q.Low := i else q.Low := $638EC6;
+  end
+  else if name = 'calcext:icon-set' then
+  begin
+    q.Op := coIcons;
+    typ := Attr(c, 'calcext:icon-set-type');
+    q.IconSet := 0;                       { a set we do not have is shown as arrows }
+    for i := 0 to High(CondIconSets) do
+      if typ = CondIconSets[i] then q.IconSet := i;
+  end
+  else
+    Result := False;
+end;
+
 { the conditional formats of a sheet }
 procedure ReadConds(sh: TSheet; tableNode: TDOMNode);
 var
   list, f, c: TDOMNode;
   addr, a, b, sa, sb, nm: string;
-  p, r1, c1, r2, c2, ri: Integer;
+  p, r1, c1, r2, c2: Integer;
+  quoted: Boolean;
   q: TCondRule;
   st: TCellStyle;
   si: Word;
@@ -2460,8 +2576,15 @@ begin
     if (f.NodeType = ELEMENT_NODE) and (UTF8Encode(f.NodeName) = 'calcext:conditional-format') then
     begin
       addr := Trim(Attr(f, 'calcext:target-range-address'));
-      p := Pos(' ', addr);
-      if p > 0 then addr := Copy(addr, 1, p - 1);
+      { several ranges are separated by spaces: the first one; a quoted sheet name may hold spaces itself }
+      quoted := False;
+      for p := 1 to Length(addr) do
+        if addr[p] = '''' then quoted := not quoted
+        else if (addr[p] = ' ') and not quoted then
+        begin
+          SetLength(addr, p - 1);
+          break;
+        end;
       p := Pos(':', addr);
       if p = 0 then begin a := addr; b := addr; end else begin a := Copy(addr, 1, p - 1); b := Copy(addr, p + 1, MaxInt); end;
       if ParseOdsAddr(a, sa, r1, c1) and ParseOdsAddr(b, sb, r2, c2) then
@@ -2469,6 +2592,8 @@ begin
         c := f.FirstChild;
         while c <> nil do
         begin
+          q := NewCondRule(NormRange(r1, c1, r2, c2), 0, '', '');
+          if (c.NodeType = ELEMENT_NODE) and ReadCondVisual(c, q) then sh.Layout.AddCond(q);
           if (c.NodeType = ELEMENT_NODE) and (UTF8Encode(c.NodeName) = 'calcext:condition') then
           begin
             q := NewCondRule(NormRange(r1, c1, r2, c2), 0, '', '');
@@ -2489,8 +2614,6 @@ begin
     end;
     f := f.NextSibling;
   end;
-  ri := 0;
-  if ri = 0 then ;
 end;
 
 procedure ReadFreezeIn(book: TWorkbook; x: TDOMNode);

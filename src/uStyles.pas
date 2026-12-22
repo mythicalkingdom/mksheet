@@ -65,13 +65,17 @@ type
 
   { a conditional format: the cells of a range that meet a condition look different.  Op: 0 equals, 1 does not equal, 2 contains,
     3 begins with, 4 is greater than, 5 is less than, 6 greater or equal, 7 less or equal, 8 is empty, 9 is not empty,
-    10 is between V1 and V2, 11 is not between, 12 ends with }
+    10 is between V1 and V2, 11 is not between, 12 ends with, 13 the formula V1 is true (written for the range's first cell);
+    14 colour scale, 15 data bar, 16 icon set: these look at the numbers of the whole range and have no condition }
   TCondRule = record
     R1, C1, R2, C2: Integer;
     Op: Integer;
     V1, V2: string;
     FontColor, BackColor: Integer;          { $RRGGBB, -1 unchanged }
     Bold, Italic, Underline, Strike: Boolean;
+    Low, Mid, High: Integer;                { colour scale: $RRGGBB of the lowest, middle and highest; Mid -1 two colours.
+                                              A data bar's colour is Low }
+    IconSet: Integer;                       { icon set: see CondIconSets in uCondFmt }
   end;
 
   { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length,

@@ -22,7 +22,7 @@ unit uEditOps;
 
 interface
 
-uses uLimits, uSheet;
+uses uLimits, uSheet, uStyles;
 
 const
   MaxEditCells = 300000;
@@ -47,6 +47,9 @@ function ReorderRows(sh: TSheet; const g: TRange; const order: array of Integer)
   Column widths of fully copied columns come along when copyWidths is set. }
 function CopyBetween(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer;
                      asValues, copyWidths: Boolean): string;
+
+{ a formula as it reads dr rows and dc columns further on: its relative references move with it }
+function OffsetFormula(const raw: string; dr, dc: Integer): string;
 
 implementation
 
@@ -97,6 +100,38 @@ begin
   if not absR then Inc(r, DR);
   if not absC then Inc(c, DC);
   Result := InBounds(r, c);
+end;
+
+function MappedRaw(const raw: string; m: TRefMapper): string; forward;
+
+function OffsetFormula(const raw: string; dr, dc: Integer): string;
+var
+  m: TCopyMapper;
+begin
+  m := TCopyMapper.Create;
+  try
+    m.DR := dr;
+    m.DC := dc;
+    Result := MappedRaw(raw, m);
+  finally
+    m.Free;
+  end;
+end;
+
+{ the formulas of conditional formats follow inserted and deleted lines, like those in cells }
+procedure ShiftCondFormulas(sh: TSheet; m: TRefMapper);
+var
+  i: Integer;
+  q: TCondRule;
+begin
+  for i := 0 to sh.Layout.CondCount - 1 do
+  begin
+    q := sh.Layout.Cond(i);
+    if (q.Op <> 13) or (q.V1 = '') then continue;
+    if q.V1[1] <> '=' then q.V1 := '=' + q.V1;
+    q.V1 := MappedRaw(q.V1, m);
+    sh.Layout.SetCond(i, q);
+  end;
 end;
 
 function InRect(const g: TRange; r, c: Integer): Boolean;
@@ -493,6 +528,7 @@ begin
     { cells vacated by the move are not "overwritten": only the destination
       cells that were not part of the source are }
     RewriteAll(sh, m);
+    ShiftCondFormulas(sh, m);
   finally
     m.Free;
   end;
@@ -695,6 +731,7 @@ begin
     m.At := at;
     m.Count := count;
     RewriteAll(sh, m);
+    ShiftCondFormulas(sh, m);
   finally
     m.Free;
   end;
@@ -727,6 +764,7 @@ begin
     m.At := at;
     m.Count := count;
     RewriteAll(sh, m);
+    ShiftCondFormulas(sh, m);
   finally
     m.Free;
   end;
@@ -754,6 +792,7 @@ begin
     m.First := r1;
     m.Last := r2;
     RewriteAll(sh, m);
+    ShiftCondFormulas(sh, m);
   finally
     m.Free;
   end;
@@ -789,6 +828,7 @@ begin
     m.First := c1;
     m.Last := c2;
     RewriteAll(sh, m);
+    ShiftCondFormulas(sh, m);
   finally
     m.Free;
   end;
