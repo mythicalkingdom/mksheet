@@ -1,7 +1,7 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 program chart_test;
 {$mode objfpc}{$H+}
-uses SysUtils, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uEditOps, uUndo, uChart;
+uses SysUtils, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uEditOps, uUndo, uChart, uOds;
 type
   TM = class
     function Measure(const s: string; size: Integer; bold: Boolean): Double;
@@ -71,6 +71,7 @@ var
   id, i: Integer;
   k: TChartKind;
   lg: TChartLegend;
+  fn: string;
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -189,6 +190,62 @@ begin
   Check(sh.Layout.NewChartName = 'Chart 2', 'a new name');
 
   u.Free;
+
+  { saved and read again: every kind and setting, data of another sheet, a sheet name with a quote }
+  while sh.Layout.ChartCount > 0 do sh.Layout.DeleteChart(0);
+  while s2.Layout.ChartCount > 0 do s2.Layout.DeleteChart(0);
+  book.Rename(sh, 'My ''data''');
+  for k := Low(TChartKind) to High(TChartKind) do
+  begin
+    d := NewChart(k);
+    ChartFromBlock(sh, NormRange(1, 1, 4, 3), False, True, True, d);
+    d.Name := 'C' + IntToStr(Ord(k));
+    d.Title := 'T & <' + IntToStr(Ord(k)) + '>';
+    d.XTitle := 'along';
+    d.YTitle := 'up';
+    d.Stacked := k in [ckBar, ckArea];
+    d.Labels := k in [ckColumn, ckPie];
+    d.Legend := TChartLegend(Ord(k) mod 4);
+    d.Row := 2 + Ord(k) * 15; d.Col := 2; d.DX := 4.5; d.DY := 3; d.W := 300; d.H := 180;
+    if k = ckLine then d.Series[1].Color := $112233;
+    s2.Layout.AddChart(d);
+  end;
+  s2.Put(2, 2, '''under a chart');
+  fn := GetTempDir + 'chart_test_' + IntToStr(Random(1000000)) + '.ods';
+  SaveOds(book, fn);
+  calc.Free;
+  book.Free;
+  book := TWorkbook.Create;
+  book.Add('x');
+  calc := TCalc.CreateBook(book);
+  LoadOds(book, fn);
+  calc.Recalc;
+  if ParamStr(1) = '' then DeleteFile(fn) else RenameFile(fn, ParamStr(1));
+  sh := book[0];
+  s2 := book[1];
+  Check((s2.Layout.ChartCount = 6) and (sh.Layout.ChartCount = 0), 'six charts read back: ' + IntToStr(s2.Layout.ChartCount));
+  if s2.Layout.ChartCount = 6 then
+    for i := 0 to 5 do
+    begin
+      d := s2.Layout.Chart(i);
+      k := TChartKind(i);
+      Check((d.Kind = k) and (d.Name = 'C' + IntToStr(i)) and (d.Title = 'T & <' + IntToStr(i) + '>'), ChartKindNames[k] + ': kind, name, title');
+      Check((d.XTitle = 'along') and (d.YTitle = 'up') and (d.Stacked = (k in [ckBar, ckArea])) and (d.Labels = (k in [ckColumn, ckPie])) and
+        (d.Legend = TChartLegend(i mod 4)), ChartKindNames[k] + ': settings');
+      Check((d.Row = 2 + i * 15) and (d.Col = 2) and (Abs(d.DX - 4.5) < 0.01) and (Abs(d.W - 300) < 0.01) and (Abs(d.H - 180) < 0.01),
+        ChartKindNames[k] + ': place and size');
+      if k = ckScatter then
+        Check((Length(d.Series) = 2) and (d.Series[1].XValues.C1 = 1) and (d.Series[1].XValues.SheetId = sh.SheetId) and (d.Series[1].Values.C1 = 3),
+          'scatter: series and x values')
+      else if k = ckPie then
+        Check((Length(d.Series) = 1) and (d.Categories.R1 = 2) and (d.Series[0].Values.SheetId = sh.SheetId), 'pie: its one series')
+      else
+        Check((Length(d.Series) = 2) and (d.Categories.R1 = 2) and (d.Categories.R2 = 4) and (d.Series[1].NameRef.C1 = 3) and
+          (d.Series[1].Values.SheetId = sh.SheetId) and (d.Series[0].Color = -1), ChartKindNames[k] + ': series');
+      if k = ckLine then Check(d.Series[1].Color = $112233, 'a chosen colour stays');
+    end;
+  Check((s2.Find(2, 2) <> nil) and (s2.Find(2, 2).Raw = '''under a chart'), 'the cell under a chart keeps its text');
+
   calc.Free;
   book.Free;
   m.Free;

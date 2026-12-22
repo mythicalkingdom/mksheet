@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, fpjson, jsonparser;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -767,7 +767,10 @@ begin
   Result := '<office:annotation>' + Result + '</office:annotation>';
 end;
 
-procedure WriteSheet(m: TStream; sh: TSheet; const name: string; names: TStyleNames; sheetNo: Integer);
+{$I uOdsChart.inc}
+
+{ objects gets the content of each chart's object, in the order of their numbers }
+procedure WriteSheet(m: TStream; book: TWorkbook; sh: TSheet; const name: string; names: TStyleNames; sheetNo: Integer; objects: TStringList);
 var
   cells: TList;
   items: TItems;
@@ -783,6 +786,8 @@ var
   vi, nj, cnt: Integer;
   vq: TValRule;
   extra: string;
+  frames: TStringList;                { 'row col' = the frames of the charts anchored there }
+  cd: TChartDef;
 
   procedure EmptyCells(cnt: Integer);
   begin
@@ -802,6 +807,7 @@ var
 begin
   lay := sh.Layout;
   cells := TList.Create;
+  frames := TStringList.Create;
   seen := TStringList.Create;
   seen.Sorted := True;
   seen.Duplicates := dupIgnore;
@@ -846,6 +852,18 @@ begin
         AddItem(lay.NoteItem(nj).R, lay.NoteItem(nj).C, nil, False, 1, 1);
         seen.Add(IntToHex((Int64(lay.NoteItem(nj).R) shl 16) or lay.NoteItem(nj).C, 12));
       end;
+    for nj := 0 to lay.ChartCount - 1 do
+    begin
+      cd := lay.Chart(nj);
+      extra := IntToStr(cd.Row) + ' ' + IntToStr(cd.Col);
+      objects.Add(ChartContentXml(book, sh, cd));
+      frames.Values[extra] := frames.Values[extra] + ChartFrameXml(book, cd, 'Object ' + IntToStr(objects.Count), nj);
+      if seen.IndexOf(IntToHex((Int64(cd.Row) shl 16) or cd.Col, 12)) < 0 then
+      begin
+        AddItem(cd.Row, cd.Col, nil, False, 1, 1);
+        seen.Add(IntToHex((Int64(cd.Row) shl 16) or cd.Col, 12));
+      end;
+    end;
     { merged cells: the first cell spans, the others are covered }
     for mi := 0 to lay.MergeCount - 1 do
     begin
@@ -927,7 +945,12 @@ begin
         if c > 0 then
         begin
           EmptyCells(c - lastCol - 1);
-          if items[i].Covered then st := '<table:covered-table-cell/>'
+          extra := frames.Values[IntToStr(items[i].R) + ' ' + IntToStr(c)];
+          if items[i].Covered then
+          begin
+            if extra = '' then st := '<table:covered-table-cell/>'
+            else st := '<table:covered-table-cell>' + extra + '</table:covered-table-cell>';
+          end
           else
           begin
             if items[i].Cell <> nil then st := CellXml(items[i].Cell) else st := '<table:table-cell/>';
@@ -950,6 +973,12 @@ begin
               if st[vi - 1] = '/' then st := Copy(st, 1, vi - 2) + '>' + extra + '</table:table-cell>'
               else Insert(extra, st, vi + 1);
             end;
+            extra := frames.Values[IntToStr(items[i].R) + ' ' + IntToStr(c)];
+            if extra <> '' then
+            begin
+              if Copy(st, Length(st) - 1, 2) = '/>' then st := Copy(st, 1, Length(st) - 2) + '>' + extra + '</table:table-cell>'
+              else Insert(extra, st, Length(st) - Length('</table:table-cell>') + 1);
+            end;
           end;
           row := row + st;
           lastCol := c;
@@ -970,6 +999,7 @@ begin
   finally
     seen.Free;
     cells.Free;
+    frames.Free;
   end;
 end;
 
@@ -981,6 +1011,9 @@ var
   names: TStyleNames;
   sett: string;
   mset: TMemoryStream;
+  objects: TStringList;          { the content of each chart }
+  streams: TList;
+  ms2: TMemoryStream;
 begin
   mset := TMemoryStream.Create;
   sett := '';
@@ -990,6 +1023,8 @@ begin
   ms := TMemoryStream.Create;
   z := TZipper.Create;
   names := TStyleNames.Create;
+  objects := TStringList.Create;
+  streams := TList.Create;
   try
     CollectStyles(book, names);
     PutString(mmime, Mime);
@@ -1004,11 +1039,14 @@ begin
       ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
       ' xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"' +
       ' xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"' +
+      ' xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"' +
+      ' xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"' +
+      ' xmlns:xlink="http://www.w3.org/1999/xlink"' +
       ' office:version="1.2">'#10);
     PutString(mc, AutomaticStylesXml(book, names));
     PutString(mc, '<office:body><office:spreadsheet>'#10);
     PutString(mc, ValidationsXml(book));
-    for i := 0 to book.Count - 1 do WriteSheet(mc, book[i], book.Names[i], names, i);
+    for i := 0 to book.Count - 1 do WriteSheet(mc, book, book[i], book.Names[i], names, i, objects);
     PutString(mc, DatabaseRangesXml(book));
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,
@@ -1020,6 +1058,9 @@ begin
       PutString(mset, SettingsXml(book));
       sett := ' <manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/>'#10;
     end;
+    for i := 1 to objects.Count do
+      sett := sett + ' <manifest:file-entry manifest:full-path="Object ' + IntToStr(i) + '/" manifest:media-type="application/vnd.oasis.opendocument.chart"/>'#10 +
+        ' <manifest:file-entry manifest:full-path="Object ' + IntToStr(i) + '/content.xml" manifest:media-type="text/xml"/>'#10;
     PutString(mm,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
       '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'#10 +
@@ -1040,11 +1081,22 @@ begin
       mset.Position := 0;
       z.Entries.AddFileEntry(mset, 'settings.xml');
     end;
+    for i := 0 to objects.Count - 1 do
+    begin
+      ms2 := TMemoryStream.Create;
+      streams.Add(ms2);
+      PutString(ms2, objects[i]);
+      ms2.Position := 0;
+      z.Entries.AddFileEntry(ms2, 'Object ' + IntToStr(i + 1) + '/content.xml');
+    end;
     if FileExists(fileName) then DeleteFile(fileName);
     z.SaveToFile(fileName);
   finally
     names.Free;
     z.Free;
+    for i := 0 to streams.Count - 1 do TObject(streams[i]).Free;
+    streams.Free;
+    objects.Free;
     mc.Free;
     mm.Free;
     mmime.Free;
@@ -2232,6 +2284,8 @@ begin
   end;
 end;
 
+{$I uOdsChartRead.inc}
+
 procedure LoadOds(book: TWorkbook; const fileName: string);
 var
   sink: TZipSink;
@@ -2315,6 +2369,7 @@ begin
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));
     for i := 0 to tables.Count - 1 do ReadConds(book[i], TDOMNode(tables[i]));
     ReadDatabaseRanges(book, ss);
+    for i := 0 to tables.Count - 1 do ReadCharts(book, book[i], TDOMNode(tables[i]), sink);
     ReadNames(book, nil, ss.FindNode('table:named-expressions'));
     if sink.Get('settings.xml') <> nil then
     begin

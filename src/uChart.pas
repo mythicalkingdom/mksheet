@@ -306,6 +306,7 @@ var
   s, i, n, r, c: Integer;
   sh, xsh, nsh: TSheet;
   num: Double;
+  anyX: Boolean;
 begin
   Result := Default(TChartData);
   SetLength(Result.Series, Length(d.Series));
@@ -326,6 +327,7 @@ begin
       SetLength(V, n);
       SetLength(Has, n);
       SetLength(X, n);
+      anyX := False;
       for i := 0 to n - 1 do
       begin
         At(d.Series[s].Values, i, r, c);
@@ -340,6 +342,7 @@ begin
             At(d.Series[s].XValues, i, r, c);
             if CellNum(xsh, r, c, num) then
             begin
+              anyX := True;
               X[i] := num;
               if Result.XFormat = '' then Result.XFormat := xsh.Layout.StyleOf(r, c).NumFmt;
             end
@@ -348,6 +351,14 @@ begin
           else Has[i] := False;
         end;
       end;
+      { x values that are all text (or missing) count 1, 2, 3 ... }
+      if (d.Kind = ckScatter) and (xsh <> nil) and not anyX then
+        for i := 0 to n - 1 do
+        begin
+          At(d.Series[s].Values, i, r, c);
+          Has[i] := CellNum(sh, r, c, num);
+          X[i] := i + 1;
+        end;
       Result.Points := Max(Result.Points, n);
     end;
   SetLength(Result.Cats, Result.Points);
