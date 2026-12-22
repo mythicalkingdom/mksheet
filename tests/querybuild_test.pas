@@ -105,7 +105,7 @@ begin
   Check(False, 'no key to ' + target);
 end;
 
-procedure Column(var b: TQueryBuild; t_: Integer; const name: string; total_: TBuildTotal = btNone; sort: TBuildSort = bsNone);
+procedure Column(var b: TQueryBuild; t_: Integer; const name: string; total_: TBuildTotal = qtNone; sort: TBuildSort = qsNone);
 var
   n: Integer;
 begin
@@ -156,7 +156,7 @@ begin
   SetLength(b.Tables, 1);
   b.Tables[0].Table := T('orders');
   b.Tables[0].Parent := -1;
-  Column(b, 0, 'id', btNone, bsDown);
+  Column(b, 0, 'id', qtNone, qsDown);
   res := Go(b, [], sql);
   Check(res.Ok and (Length(res.Rows) = 400) and (Str(res.Rows[0][0]) = '400') and (Pos('.id', sql) = 0), 'one table: ' + res.Error);
 
@@ -164,9 +164,9 @@ begin
   Join(b, 0, 'order_items');
   Join(b, 2, 'products');
   b.Columns := nil;
-  Column(b, 1, 'name', btNone, bsUp);
+  Column(b, 1, 'name', qtNone, qsUp);
   Column(b, 3, 'name');
-  Column(b, 2, 'quantity', btSum);
+  Column(b, 2, 'quantity', qtSum);
   Filter(b, 1, 'region', boEqual, 'north');
   res := Go(b, [], sql);
   Check(res.Ok and (Length(res.Rows) > 0) and (res.Columns[0] = prefix + 'customers_name') and
@@ -175,7 +175,7 @@ begin
   b.Columns := nil;
   b.Filters := nil;
   b.CountRows := True;
-  Column(b, 1, 'region', btNone, bsUp);
+  Column(b, 1, 'region', qtNone, qsUp);
   res := Go(b, [], sql);
   Check(res.Ok and (Length(res.Rows) = 4) and (res.Columns[1] = 'row_count'), 'rows counted by group: ' + res.Error);
 
@@ -237,8 +237,8 @@ begin
   Join(b, 0, 'orders');
   b.Tables[1].Keep := True;
   Join(b, 1, 'order_items');
-  Column(b, 1, 'id', btCount);
-  Column(b, 2, 'quantity', btMax);
+  Column(b, 1, 'id', qtCount);
+  Column(b, 2, 'quantity', qtMax);
   res := Go(b, [], sql);
   Check(res.Ok and (Length(res.Rows) = 40) and (Pos('left join', sql) > 0) and
     (Pos('left join', Copy(sql, Pos('left join', sql) + 5, MaxInt)) > 0), 'left join, and what hangs on it: ' + res.Error);

@@ -24,8 +24,8 @@ interface
 uses uQuery, uCatalog, uStyles;
 
 type
-  TBuildTotal = (btNone, btSum, btCount, btAverage, btMin, btMax);
-  TBuildSort = (bsNone, bsUp, bsDown);
+  TBuildTotal = (qtNone, qtSum, qtCount, qtAverage, qtMin, qtMax);
+  TBuildSort = (qsNone, qsUp, qsDown);
   TBuildOp = (boEqual, boNotEqual, boLess, boAtMost, boMore, boAtLeast, boContains, boStarts, boEmpty, boNotEmpty);
 
   TBuildTable = record
@@ -275,7 +275,7 @@ var
     Fn: array[TBuildTotal] of string = ('', 'sum', 'count', 'avg', 'min', 'max');
   begin
     Result := Col(c.T, c.Name);
-    if c.Total <> btNone then Result := Fn[c.Total] + '(' + Result + ')';
+    if c.Total <> qtNone then Result := Fn[c.Total] + '(' + Result + ')';
   end;
 
   function Condition(const f: TBuildFilter): string;
@@ -357,21 +357,21 @@ begin
   MakeOutputNames;
   totals := b.CountRows;
   for i := 0 to High(b.Columns) do
-    if b.Columns[i].Total <> btNone then totals := True;
+    if b.Columns[i].Total <> qtNone then totals := True;
   list := '';
   group := '';
   order := '';
   for i := 0 to High(b.Columns) do
   begin
     one := Aggregate(b.Columns[i]);
-    if (b.Columns[i].Total <> btNone) or not SameText(output[i], b.Columns[i].Name) then
+    if (b.Columns[i].Total <> qtNone) or not SameText(output[i], b.Columns[i].Name) then
       one := one + ' as ' + SqlName(dialect, output[i]);
     Add(list, one, ', ');
-    if totals and (b.Columns[i].Total = btNone) then Add(group, Col(b.Columns[i].T, b.Columns[i].Name), ', ');
-    if b.Columns[i].Sort <> bsNone then
+    if totals and (b.Columns[i].Total = qtNone) then Add(group, Col(b.Columns[i].T, b.Columns[i].Name), ', ');
+    if b.Columns[i].Sort <> qsNone then
     begin
       one := Aggregate(b.Columns[i]);
-      if b.Columns[i].Sort = bsDown then one := one + ' desc';
+      if b.Columns[i].Sort = qsDown then one := one + ' desc';
       Add(order, one, ', ');
     end;
   end;
