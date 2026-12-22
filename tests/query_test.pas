@@ -175,6 +175,14 @@ begin
     Check(QueryOverwrites(sh, q, res) = 0, 'one column wider, free');
     sh.Put(3, 5, '9');
     Check(QueryOverwrites(sh, q, res) = 1, 'counts a filled cell outside the block');
+    res := Run('select ''a rather long piece of text'' as t, id from o where id = 2');
+    Check((PutQueryResult(sh, q, res) = '') and (sh.Layout.ColWidth(2) > 150), 'a column widens to its text');
+    sh.Layout.SetColWidth(2, 20);
+    PutQueryResult(sh, q, res);
+    Check(sh.Layout.ColWidth(2) = 20, 'a width that was set stays for text');
+    res := Run('select 123456789012 as n');
+    PutQueryResult(sh, q, res);
+    Check(sh.Layout.ColWidth(2) > 70, 'but a number is not cut off');
     res := Run('select id from o where id = 2');
     Check(PutQueryResult(sh, q, res) = '', 'put smaller');
     Check((q.Rows = 2) and (Raw(5, 2) = '') and (Raw(4, 3) = '') and (Raw(4, 6) = '1'), 'old cells cleared');

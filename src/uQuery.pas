@@ -62,7 +62,7 @@ function PutQueryResult(sh: TSheet; var q: TQueryDef; const res: TQueryResult): 
 
 implementation
 
-uses uLimits, uFormula, uCsv, uDates, uNumFmt;
+uses Math, uLimits, uFormula, uCsv, uDates, uNumFmt;
 
 function IsNameStart(c: Char): Boolean; inline;
 begin
@@ -364,6 +364,47 @@ begin
       if ((i >= q.Rows) or (j >= q.Cols)) and Filled(sh, q.R + i, q.C + j) then Inc(Result);
 end;
 
+{ how wide a column has to be, in points, for a text of its cells to show }
+function TextPoints(const s: string): Double;
+var
+  i, n: Integer;
+begin
+  n := 0;
+  for i := 1 to Length(s) do
+    if (Ord(s[i]) and $C0) <> $80 then Inc(n);          { characters, not bytes of UTF-8 }
+  Result := n * 6 + 8;
+end;
+
+{ columns are widened to what was filled, never narrowed.  A width somebody has set stays for texts, but not
+  where it would cut off a number or a date: the rest of one reads as another value. }
+procedure WidenColumns(sh: TSheet; const q: TQueryDef; const res: TQueryResult);
+const
+  Widest = 240;
+var
+  i, j, c: Integer;
+  text, numbers, need: Double;
+  v: THelperValue;
+begin
+  for j := 0 to High(res.Columns) do
+  begin
+    c := q.C + j;
+    text := TextPoints(res.Columns[j]);
+    numbers := 0;
+    for i := 0 to High(res.Rows) do
+    begin
+      if j >= Length(res.Rows[i]) then continue;
+      v := res.Rows[i][j];
+      if v.Kind = hvText then text := Max(text, TextPoints(v.Text))
+      else if v.Kind = hvNumber then
+        if (j < Length(res.ColFormats)) and (res.ColFormats[j] <> '') then numbers := Max(numbers, TextPoints(res.ColFormats[j]))
+        else numbers := Max(numbers, TextPoints(NumToRaw(v.Num)));
+    end;
+    if sh.Layout.ColWidthIsSet(c) then need := numbers else need := Max(text, numbers);
+    need := Min(need, Widest);
+    if need > sh.Layout.ColWidth(c) then sh.Layout.SetColWidth(c, need);
+  end;
+end;
+
 function PutQueryResult(sh: TSheet; var q: TQueryDef; const res: TQueryResult): string;
 var
   i, j, h, w: Integer;
@@ -408,6 +449,7 @@ begin
   q.Rows := h;
   q.Cols := w;
   q.Incomplete := res.Truncated;
+  WidenColumns(sh, q, res);
 end;
 
 end.
