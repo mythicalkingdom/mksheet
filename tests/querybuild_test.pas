@@ -208,6 +208,7 @@ begin
   Filter(b, 0, 'id', boMore, '3');
   res := Go(b, [], sql);
   Check(res.Ok and (Length(res.Rows) > 0) and (Length(res.Rows) < 40), 'fixed date and number: ' + res.Error);
+  Check((Pos('id > 3', sql) > 0) and (Pos('since >= ''2024-01-01''', sql) > 0), 'a number as it is, a date in quotes: ' + sql);
   b.Filters := nil;
   Filter(b, 0, 'name', boContains, 'BIRCH');
   res := Go(b, [], sql);
@@ -231,6 +232,15 @@ begin
   Filter(b, 0, 'id', boNotEqual, '1');
   res := Go(b, [], sql);
   Check(res.Ok and (Length(res.Rows) = 39), 'not empty, is not: ' + res.Error);
+
+  if dialect <> sdSqlite then
+  begin
+    c := b;
+    c.Columns := nil;
+    Column(c, 0, 'name', qtSum);
+    res := Go(c, [], sql);
+    Check(not res.Ok and (Pos('not a number', res.Error) > 0), 'no sum of a text: ' + res.Error);
+  end;
 
   { customers without any order stay with a left join: none here, but it has to run }
   b.Filters := nil;

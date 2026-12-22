@@ -69,6 +69,9 @@ const
 function BuildSql(dialect: TSqlDialect; const tables: TDbTables; const b: TQueryBuild; out sql: string;
   out params: TQueryParams): string;
 
+{ whether a column of this type can be added up.  SQLite holds anything in any column, so there it always can }
+function CanAdd(dialect: TSqlDialect; const typeName: string): Boolean;
+
 { takes table i out of the query, with the tables joined through it and everything chosen from them }
 procedure RemoveBuildTable(var b: TQueryBuild; i: Integer);
 
@@ -130,6 +133,12 @@ begin
   for w in words do
     if Pos(w, LowerCase(typeName)) = 1 then exit(True);
   Result := False;
+end;
+
+function CanAdd(dialect: TSqlDialect; const typeName: string): Boolean;
+begin
+  Result := (dialect = sdSqlite) or (TypeHas(typeName, ['int', 'smallint', 'bigint', 'numeric', 'decimal', 'real', 'double',
+    'float', 'tinyint', 'mediumint', 'money']) and not TypeHas(typeName, ['interval']));
 end;
 
 { a fixed value as SQL, for a column of this type }
@@ -227,14 +236,14 @@ var
     if Length(b.Tables) > 1 then Result := alias[t] + '.' + Result;
   end;
 
-  function TypeOf(t: Integer; const name: string): string;
+  function TypeOf(t: Integer; const column: string): string;
   var
-    j: Integer;
+    j, k: Integer;
   begin
     Result := '';
-    with tables[b.Tables[t].Table] do
-      for j := 0 to High(Columns) do
-        if Columns[j].Name = name then exit(Columns[j].TypeName);
+    k := b.Tables[t].Table;
+    for j := 0 to High(tables[k].Columns) do
+      if tables[k].Columns[j].Name = column then exit(tables[k].Columns[j].TypeName);
   end;
 
   { the headings of the result: the column's name, with its table's when two are alike }
@@ -353,6 +362,9 @@ begin
     if not (b.Filters[i].Op in [boEmpty, boNotEmpty]) and (Trim(b.Filters[i].Value) = '') then
       if b.Filters[i].FromCell then exit('A filter on ' + b.Filters[i].Name + ' needs a cell.')
       else if b.Filters[i].Op in [boContains, boStarts] then exit('A filter on ' + b.Filters[i].Name + ' needs a value.');
+  for i := 0 to High(b.Columns) do
+    if (b.Columns[i].Total in [qtSum, qtAverage]) and not CanAdd(dialect, TypeOf(b.Columns[i].T, b.Columns[i].Name)) then
+      exit(b.Columns[i].Name + ' is not a number: it can be counted, but not added up or averaged.');
   MakeAliases;
   MakeOutputNames;
   totals := b.CountRows;
