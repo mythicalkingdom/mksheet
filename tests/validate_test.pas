@@ -1,7 +1,7 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 program validate_test;
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uValidate;
+uses SysUtils, Classes, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uValidate, uOds, uCsv;
 var
   Fails, Total: Integer;
 
@@ -18,7 +18,22 @@ var
   q: TValRule;
   msg: string;
   items: TStringList;
+  f: string;
+  i: Integer;
+
+procedure Reload;
 begin
+  calc.Free;
+  book.Free;
+  book := TWorkbook.Create;
+  book.Add('x');
+  LoadOds(book, f);
+  sh := book[0];
+  calc := TCalc.CreateBook(book);
+end;
+
+begin
+  f := GetTempDir + 'mksheet_validate_test.ods';
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
   MaxRow := HardMaxRow;
@@ -61,6 +76,50 @@ begin
   Check((sh.Layout.NoteAt(6, 2) = '') and (sh.Layout.NoteAt(9, 3) = 'later'), 'deleting rows drops the notes in them and moves the others');
   sh.Layout.SetNote(9, 3, '');
   Check(sh.Layout.NoteCount = 0, 'an empty text removes the note');
+  Check(EntryToRaw('2026-02-30', True, False, msg) = '''2026-02-30', 'a date there is none of is typed as text');
+
+  { dates, and a message alone }
+  q := NewValRule(NormRange(1, 7, 5, 7), 4, 0, '2026-01-01', '2026-12-31');
+  Check(ValAllows(sh, q, '2026-06-15', msg) and ValAllows(sh, q, '2026-12-31 18:00', msg), 'a date between');
+  Check(not ValAllows(sh, q, '2027-01-01', msg) and (Pos('2026-12-31', msg) > 0), 'a later one is refused: ' + msg);
+  Check(not ValAllows(sh, q, '46000', msg) and not ValAllows(sh, q, '2026-02-30', msg) and not ValAllows(sh, q, 'June', msg), 'only real dates');
+  q := NewValRule(NormRange(1, 8, 5, 8), 5, 0, '', '');
+  Check(ValAllows(sh, q, 'anything', msg) and ValAllows(sh, q, '', msg), 'any value');
+
+  { saved and read back }
+  while sh.Layout.ValCount > 0 do sh.Layout.DeleteVal(0);
+  q := NewValRule(NormRange(1, 1, 5, 1), 4, 4, '2026-03-01', '');
+  q.InTitle := 'When'; q.InMsg := 'A date after March <1st> & on'#10'two lines';
+  q.Title := 'No'; q.Msg := 'Too early';
+  sh.Layout.AddVal(q);
+  q := NewValRule(NormRange(1, 2, 5, 2), 5, 0, '', '');
+  q.InMsg := 'Say anything';
+  sh.Layout.AddVal(q);
+  q := NewValRule(NormRange(1, 3, 5, 3), 4, 0, '2026-01-01', '2026-02-01');
+  sh.Layout.AddVal(q);
+  SaveOds(book, f);
+  Reload;
+  Check(sh.Layout.ValCount = 3, 'three rules back: ' + IntToStr(sh.Layout.ValCount));
+  i := sh.Layout.ValAt(2, 1);
+  Check((i >= 0) and (sh.Layout.Val(i).Kind = 4) and (sh.Layout.Val(i).Op = 4) and (sh.Layout.Val(i).V1 = '2026-03-01') and
+    (sh.Layout.Val(i).InTitle = 'When') and (sh.Layout.Val(i).InMsg = 'A date after March <1st> & on'#10'two lines') and
+    (sh.Layout.Val(i).Msg = 'Too early'), 'a date rule with both messages');
+  i := sh.Layout.ValAt(2, 2);
+  Check((i >= 0) and (sh.Layout.Val(i).Kind = 5) and (sh.Layout.Val(i).InMsg = 'Say anything'), 'a message alone');
+  i := sh.Layout.ValAt(2, 3);
+  Check((i >= 0) and (sh.Layout.Val(i).V2 = '2026-02-01'), 'between two dates');
+
+  { more cells than are written one by one }
+  while sh.Layout.ValCount > 0 do sh.Layout.DeleteVal(0);
+  q := NewValRule(NormRange(1, 1, 100000, 1), 0, 4, '0', '');
+  sh.Layout.AddVal(q);
+  sh.Layout.AddVal(NewValRule(NormRange(1, 2, 3, 2), 2, 0, 'a,b', ''));
+  SaveOds(book, f);
+  Reload;
+  Check((sh.Layout.ValCount = 2) and (sh.Layout.ValAt(100000, 1) >= 0) and (sh.Layout.ValAt(100001, 1) < 0) and
+    (sh.Layout.ValAt(2, 2) >= 0), 'a large rule reaches all its cells');
+  DeleteFile(f);
+
   calc.Free;
   book.Free;
   FormulaDialect := fdClassic;

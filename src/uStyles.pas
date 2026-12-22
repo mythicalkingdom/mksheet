@@ -74,7 +74,8 @@ type
     Bold, Italic, Underline, Strike: Boolean;
   end;
 
-  { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length;
+  { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length,
+    4 date (V1 and V2 written 2026-12-31), 5 any value (only a message when the cell is selected);
     Op (not for a list) 0 between V1 and V2, 1 not between, 2 equal, 3 not equal, 4 greater than, 5 less than,
     6 greater or equal, 7 less or equal.  A list is V1: the items written with commas, or a range like A1:A9.
     Style of the message when the entry is refused: 0 stop (not accepted), 1 warning (may go on), 2 information. }
@@ -85,6 +86,7 @@ type
     AllowBlank: Boolean;
     Style: Integer;
     Title, Msg: string;
+    InTitle, InMsg: string;       { shown while the cell is selected; both '' nothing }
   end;
 
   { a note (comment) of one cell }

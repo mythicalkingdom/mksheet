@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -492,6 +492,103 @@ begin
   end;
 end;
 
+const
+  ValCellLimit = 20000;            { a rule over more cells than this does not reach them all in the standard's form }
+
+{ all rules of a sheet as they are, when one of them is too large for the cells }
+function ValidationsJson(sh: TSheet): string;
+var
+  a: TJSONArray;
+  o: TJSONObject;
+  q: TValRule;
+  i: Integer;
+  large: Boolean;
+begin
+  Result := '';
+  large := False;
+  for i := 0 to sh.Layout.ValCount - 1 do
+  begin
+    q := sh.Layout.Val(i);
+    if Int64(q.R2 - q.R1 + 1) * (q.C2 - q.C1 + 1) > ValCellLimit then large := True;
+  end;
+  if not large then exit;
+  a := TJSONArray.Create;
+  try
+    for i := 0 to sh.Layout.ValCount - 1 do
+    begin
+      q := sh.Layout.Val(i);
+      o := TJSONObject.Create;
+      a.Add(o);
+      o.Add('area', TJSONArray.Create([q.R1, q.C1, q.R2, q.C2]));
+      o.Add('kind', q.Kind);
+      o.Add('op', q.Op);
+      o.Add('v1', q.V1);
+      o.Add('v2', q.V2);
+      o.Add('blank', q.AllowBlank);
+      o.Add('style', q.Style);
+      o.Add('title', q.Title);
+      o.Add('message', q.Msg);
+      o.Add('inTitle', q.InTitle);
+      o.Add('inMessage', q.InMsg);
+    end;
+    Result := a.AsJSON;
+  finally
+    a.Free;
+  end;
+end;
+
+{ takes the place of the rules read from the cells }
+procedure ReadValidationsJson(sh: TSheet; const s: string);
+var
+  d, x: TJSONData;
+  o: TJSONObject;
+  q: TValRule;
+  i, k: Integer;
+  list: array of TValRule;
+  n: array[0..3] of Integer;
+begin
+  if s = '' then exit;
+  list := nil;
+  d := nil;
+  try
+    try
+      d := GetJSON(s);
+      if not (d is TJSONArray) then exit;
+      for i := 0 to TJSONArray(d).Count - 1 do
+      begin
+        if not (TJSONArray(d)[i] is TJSONObject) then exit;
+        o := TJSONObject(TJSONArray(d)[i]);
+        x := o.Find('area');
+        if not (x is TJSONArray) or (TJSONArray(x).Count <> 4) then exit;
+        for k := 0 to 3 do n[k] := TJSONArray(x).Integers[k];
+        q := Default(TValRule);
+        q.R1 := n[0]; q.C1 := n[1]; q.R2 := n[2]; q.C2 := n[3];
+        q.Kind := o.Get('kind', -1);
+        q.Op := o.Get('op', 0);
+        q.Style := o.Get('style', 0);
+        if (q.R1 < 1) or (q.C1 < 1) or (q.R2 < q.R1) or (q.C2 < q.C1) or (q.R2 > MaxRow) or (q.C2 > MaxCol) or
+           (q.Kind < 0) or (q.Kind > 5) or (q.Op < 0) or (q.Op > 7) or (q.Style < 0) or (q.Style > 2) then exit;
+        q.V1 := o.Get('v1', '');
+        q.V2 := o.Get('v2', '');
+        q.AllowBlank := o.Get('blank', True);
+        q.Title := o.Get('title', '');
+        q.Msg := o.Get('message', '');
+        q.InTitle := o.Get('inTitle', '');
+        q.InMsg := o.Get('inMessage', '');
+        SetLength(list, Length(list) + 1);
+        list[High(list)] := q;
+      end;
+    except
+      exit;                        { damaged: what the cells said stays }
+    end;
+  finally
+    d.Free;
+  end;
+  if Length(list) = 0 then exit;
+  while sh.Layout.ValCount > 0 do sh.Layout.DeleteVal(0);
+  for i := 0 to High(list) do sh.Layout.AddVal(list[i]);
+end;
+
 { the blocks helper programs filled, in an attribute of our own on the table }
 function HelperRunsJson(sh: TSheet): string;
 var
@@ -746,7 +843,17 @@ function ValCondText(const q: TValRule): string;
 var
   items: TStringList;
   i: Integer;
-  pre, body, a, b: string;
+  pre, body, a, v1, v2: string;
+
+  function DateArg(const s: string): string;
+  var
+    day: Double;
+    y, m, d: Integer;
+  begin
+    if ValDate(s, day) and SerialToDate(Trunc(day), y, m, d) then
+      Result := 'DATE(' + IntToStr(y) + ';' + IntToStr(m) + ';' + IntToStr(d) + ')'
+    else Result := s;
+  end;
 
   function Qt(const s: string): string;
   begin
@@ -754,6 +861,10 @@ var
   end;
 
 begin
+  if q.Kind = 5 then exit('');
+  v1 := q.V1;
+  v2 := q.V2;
+  if q.Kind = 4 then begin v1 := DateArg(v1); v2 := DateArg(v2); end;
   if q.Kind = 2 then
   begin
     if (Pos(',', q.V1) = 0) and (Length(q.V1) > 0) and (q.V1[1] in ['A'..'Z', 'a'..'z']) and (Pos(':', q.V1) > 0) then
@@ -781,34 +892,47 @@ begin
   case q.Kind of
     0: pre := 'of:cell-content-is-whole-number() and ';
     1: pre := 'of:cell-content-is-decimal-number() and ';
+    4: pre := 'of:cell-content-is-date() and ';
   else
     pre := 'of:';
   end;
   a := 'cell-content';
   if q.Kind = 3 then a := 'cell-content-text-length';
   case q.Op of
-    0: body := a + '-is-between(' + q.V1 + ',' + q.V2 + ')';
-    1: body := a + '-is-not-between(' + q.V1 + ',' + q.V2 + ')';
-    2: body := a + '()=' + q.V1;
-    3: body := a + '()!=' + q.V1;
-    4: body := a + '()>' + q.V1;
-    5: body := a + '()<' + q.V1;
-    6: body := a + '()>=' + q.V1;
+    0: body := a + '-is-between(' + v1 + ',' + v2 + ')';
+    1: body := a + '-is-not-between(' + v1 + ',' + v2 + ')';
+    2: body := a + '()=' + v1;
+    3: body := a + '()!=' + v1;
+    4: body := a + '()>' + v1;
+    5: body := a + '()<' + v1;
+    6: body := a + '()>=' + v1;
   else
-    body := a + '()<=' + q.V1;
+    body := a + '()<=' + v1;
   end;
-  if (q.Kind = 3) and (q.Op in [0, 1]) then ;
-  b := '';
-  Result := pre + body + b;
+  Result := pre + body;
 end;
 
 function ValidationsXml(book: TWorkbook): string;
 var
   i, j: Integer;
   q: TValRule;
-  mt, sn, msg: string;
+  mt, sn: string;
   lines: TStringList;
-  k: Integer;
+
+  function Paragraphs(const text: string): string;
+  var
+    n: Integer;
+  begin
+    Result := '';
+    lines := TStringList.Create;
+    try
+      lines.Text := text;
+      for n := 0 to lines.Count - 1 do Result := Result + '<text:p>' + XmlEsc(lines[n]) + '</text:p>';
+    finally
+      lines.Free;
+    end;
+  end;
+
 begin
   Result := '';
   for i := 0 to book.Count - 1 do
@@ -822,20 +946,18 @@ begin
       else
         mt := 'stop';
       end;
-      Result := Result + '<table:content-validation table:name="val_' + IntToStr(i) + '_' + IntToStr(j) + '" table:condition="' +
-        XmlEsc(ValCondText(q)) + '" table:allow-empty-cell="' + LowerCase(BoolToStr(q.AllowBlank, True)) + '"';
+      Result := Result + '<table:content-validation table:name="val_' + IntToStr(i) + '_' + IntToStr(j) + '"';
+      if q.Kind <> 5 then Result := Result + ' table:condition="' + XmlEsc(ValCondText(q)) + '"';
+      Result := Result + ' table:allow-empty-cell="' + LowerCase(BoolToStr(q.AllowBlank, True)) + '"';
       if q.Kind = 2 then Result := Result + ' table:display-list="unsorted"';
       Result := Result + ' table:base-cell-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) + '">';
-      msg := '';
-      lines := TStringList.Create;
-      try
-        lines.Text := q.Msg;
-        for k := 0 to lines.Count - 1 do msg := msg + '<text:p>' + XmlEsc(lines[k]) + '</text:p>';
-      finally
-        lines.Free;
-      end;
-      Result := Result + '<table:error-message table:message-type="' + mt + '" table:title="' + XmlEsc(q.Title) +
-        '" table:display="true">' + msg + '</table:error-message></table:content-validation>';
+      if (q.InTitle <> '') or (q.InMsg <> '') then
+        Result := Result + '<table:help-message table:title="' + XmlEsc(q.InTitle) + '" table:display="true">' +
+          Paragraphs(q.InMsg) + '</table:help-message>';
+      if q.Kind <> 5 then
+        Result := Result + '<table:error-message table:message-type="' + mt + '" table:title="' + XmlEsc(q.Title) +
+          '" table:display="true">' + Paragraphs(q.Msg) + '</table:error-message>';
+      Result := Result + '</table:content-validation>';
     end;
   if Result <> '' then Result := '<table:content-validations>' + Result + '</table:content-validations>'#10;
 end;
@@ -933,7 +1055,7 @@ begin
           end;
           Inc(cnt);
         end;
-        if cnt >= 20000 then break;
+        if cnt >= ValCellLimit then break;
       end;
     end;
     for nj := 0 to lay.NoteCount - 1 do
@@ -999,6 +1121,7 @@ begin
     if lay.LastHiddenCol > maxc then maxc := lay.LastHiddenCol;
     extra := HelperRunsJson(sh);
     if extra <> '' then extra := ' mk:helpers="' + XmlEsc(extra) + '"';
+    if ValidationsJson(sh) <> '' then extra := extra + ' mk:validations="' + XmlEsc(ValidationsJson(sh)) + '"';
     PutString(m, '<table:table table:name="' + XmlEsc(name) + '"' + extra + '>'#10);
     { columns: runs of the same width }
     c := 1;
@@ -1723,6 +1846,26 @@ var
       Result := StringReplace(Copy(Result, 2, Length(Result) - 2), '""', '"', [rfReplaceAll]);
   end;
 
+  { DATE(2026;12;31) or a day number, as 2026-12-31 }
+  function IsoDay(var v: string): Boolean;
+  var
+    a_: TStringArray;
+    y, m, d, serial: Integer;
+    z: string;
+  begin
+    z := UpperCase(StringReplace(v, ' ', '', [rfReplaceAll]));
+    serial := 0;
+    if (Copy(z, 1, 5) = 'DATE(') and (z[Length(z)] = ')') then
+    begin
+      a_ := Copy(z, 6, Length(z) - 6).Split([';', ',']);
+      if (Length(a_) = 3) and TryStrToInt(a_[0], y) and TryStrToInt(a_[1], m) and TryStrToInt(a_[2], d) then
+        serial := DateToSerial(y, m, d);
+    end
+    else serial := StrToIntDef(z, 0);
+    Result := (serial > 0) and SerialToDate(serial, y, m, d);
+    if Result then v := Format('%.4d-%.2d-%.2d', [y, m, d]);
+  end;
+
   function Compare(const c: string; const pre: string): Boolean;
   var
     z: string;
@@ -1789,6 +1932,14 @@ begin
     end;
     exit(True);
   end;
+  if Copy(s, 1, 27) = 'cell-content-is-date() and ' then
+  begin
+    q.Kind := 4;
+    if not Compare(Copy(s, 28, MaxInt), 'cell-content') then exit;
+    Result := IsoDay(q.V1);
+    if Result and (q.Op in [0, 1]) then Result := IsoDay(q.V2);
+    exit;
+  end;
   if Copy(s, 1, 35) = 'cell-content-is-whole-number() and ' then begin q.Kind := 0; rest := Copy(s, 36, MaxInt); end
   else if Copy(s, 1, 37) = 'cell-content-is-decimal-number() and ' then begin q.Kind := 1; rest := Copy(s, 38, MaxInt); end
   else if Copy(s, 1, 22) = 'cell-content-text-leng' then begin q.Kind := 3; rest := s; end
@@ -1814,11 +1965,28 @@ begin
     begin
       q := Default(TValRule);
       q.AllowBlank := Attr(d, 'table:allow-empty-cell') <> 'false';
-      if ParseValCond(Attr(d, 'table:condition'), q) then
+      if (Attr(d, 'table:condition') = '') and (d.FindNode('table:help-message') <> nil) then q.Kind := 5;
+      if (q.Kind = 5) or ParseValCond(Attr(d, 'table:condition'), q) then
       begin
         e := d.FirstChild;
         while e <> nil do
         begin
+          if (e.NodeType = ELEMENT_NODE) and (UTF8Encode(e.NodeName) = 'table:help-message') and
+             (Attr(e, 'table:display') <> 'false') then
+          begin
+            q.InTitle := Attr(e, 'table:title');
+            q.InMsg := '';
+            pp := e.FirstChild;
+            while pp <> nil do
+            begin
+              if (pp.NodeType = ELEMENT_NODE) and (UTF8Encode(pp.NodeName) = 'text:p') then
+              begin
+                if q.InMsg <> '' then q.InMsg := q.InMsg + #10;
+                q.InMsg := q.InMsg + UTF8Encode(pp.TextContent);
+              end;
+              pp := pp.NextSibling;
+            end;
+          end;
           if (e.NodeType = ELEMENT_NODE) and (UTF8Encode(e.NodeName) = 'table:error-message') then
           begin
             mt := Attr(e, 'table:message-type');
@@ -2462,6 +2630,7 @@ begin
     for i := 0 to tables.Count - 1 do begin
         ReadConds(book[i], TDOMNode(tables[i]));
         ReadHelperRuns(book[i], Attr(TDOMNode(tables[i]), 'mk:helpers'));
+        ReadValidationsJson(book[i], Attr(TDOMNode(tables[i]), 'mk:validations'));
       end;
     ReadDatabaseRanges(book, ss);
     for i := 0 to tables.Count - 1 do ReadCharts(book, book[i], TDOMNode(tables[i]), sink);

@@ -24,7 +24,7 @@ interface
 uses Classes, uSheet, uStyles;
 
 const
-  ValKindNames: array[0..3] of string = ('Whole number', 'Decimal number', 'List', 'Text length');
+  ValKindNames: array[0..5] of string = ('Whole number', 'Decimal number', 'List', 'Text length', 'Date', 'Any value');
   ValOpNames: array[0..7] of string = (
     'between', 'not between', 'equal to', 'not equal to', 'greater than', 'less than',
     'greater than or equal to', 'less than or equal to');
@@ -39,12 +39,15 @@ procedure ValListItems(sh: TSheet; const rule: TValRule; list: TStrings);
   msg is then the text to show (the rule's own, or one made up) }
 function ValAllows(sh: TSheet; const rule: TValRule; const text: string; out msg: string): Boolean;
 
+{ a date written 2026-12-31 as its day number; False for anything else }
+function ValDate(const s: string; out day: Double): Boolean;
+
 { how a rule reads, as a short sentence for a list }
 function ValRuleText(const rule: TValRule): string;
 
 implementation
 
-uses SysUtils, uFormula, uLimits, uFilter;
+uses SysUtils, uFormula, uLimits, uFilter, uCsv;
 
 function NewValRule(const g: TRange; kind, op: Integer; const v1, v2: string): TValRule;
 begin
@@ -95,6 +98,22 @@ begin
   Result := IsNumberLiteral(Trim(s), v);
 end;
 
+function ValDate(const s: string; out day: Double): Boolean;
+var
+  hasDate, hasTime: Boolean;
+begin
+  Result := IsoToSerial(Trim(s), day, hasDate, hasTime) and hasDate;
+  if Result then day := Int(day);
+end;
+
+{ a date of a rule as the number Compare takes }
+function DayText(const s: string): string;
+var
+  day: Double;
+begin
+  if ValDate(s, day) then Result := IntToStr(Trunc(day)) else Result := '';
+end;
+
 function Compare(op: Integer; x: Double; const v1, v2: string): Boolean;
 var
   a, b: Double;
@@ -120,6 +139,7 @@ end;
 function ValRuleText(const rule: TValRule): string;
 begin
   Result := ValKindNames[rule.Kind];
+  if rule.Kind = 5 then exit;
   if rule.Kind = 2 then Result := Result + ': ' + rule.V1
   else
   begin
@@ -138,6 +158,7 @@ begin
   msg := rule.Msg;
   Result := True;
   t := text;
+  if rule.Kind = 5 then exit;
   if t = '' then exit(rule.AllowBlank);
   if (t[1] = '=') and (rule.Kind <> 3) then exit;      { a formula is not judged }
   case rule.Kind of
@@ -166,6 +187,17 @@ begin
           items.Free;
         end;
         if (not Result) and (msg = '') then msg := 'Choose one of the values of the list.';
+      end;
+    4:
+      begin
+        Result := ValDate(t, x);
+        if Result then Result := Compare(rule.Op, x, DayText(rule.V1), DayText(rule.V2));
+        if (not Result) and (msg = '') then
+        begin
+          msg := 'Enter a date (like 2026-12-31) ' + ValOpNames[rule.Op] + ' ' + rule.V1;
+          if rule.Op in [0, 1] then msg := msg + ' and ' + rule.V2;
+          msg := msg + '.';
+        end;
       end;
     3:
       begin

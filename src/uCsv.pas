@@ -50,6 +50,9 @@ procedure ParseCsv(const text: string; delim, quote: Char; rows: TList);
   (+44 20 7946, - item), it stays as typed.  The classic @SUM(A1..A3) is =SUM(A1:A3). }
 function TypedEntry(const text: string): string;
 
+{ 2026-12-31, with 18:00[:00] behind it or a time alone, as a day number }
+function IsoToSerial(const s: string; out v: Double; out hasDate, hasTime: Boolean): Boolean;
+
 function EntryToRaw(const text: string; detect, formulas: Boolean; out numFmt: string): string;
 
 { put the text into the sheet from cell (r0, c0); returns the number of cells written }
@@ -222,6 +225,7 @@ function IsoToSerial(const s: string; out v: Double; out hasDate, hasTime: Boole
 var
   y, m, d, hh, mi, ss, p: Integer;
   t: string;
+  day: TDateTime;
 begin
   Result := False;
   hasDate := False;
@@ -231,8 +235,8 @@ begin
   if (Length(t) >= 10) and IsInt(t, 1, 4) and (t[5] = '-') and IsInt(t, 6, 2) and (t[8] = '-') and IsInt(t, 9, 2) then
   begin
     y := StrToInt(Copy(t, 1, 4)); m := StrToInt(Copy(t, 6, 2)); d := StrToInt(Copy(t, 9, 2));
-    if (m < 1) or (m > 12) or (d < 1) or (d > 31) then exit;
-    v := EncodeDate(y, m, d) - EncodeDate(1899, 12, 30);
+    if not TryEncodeDate(y, m, d, day) then exit;          { no 30th of February }
+    v := day - EncodeDate(1899, 12, 30);
     hasDate := True;
     t := Copy(t, 11, MaxInt);
     if (t <> '') and (t[1] in [' ', 'T']) then t := Copy(t, 2, MaxInt) else if t <> '' then exit;
