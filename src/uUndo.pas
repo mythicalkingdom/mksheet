@@ -18,8 +18,11 @@
 
   Before a change the program remembers the block of cells the change can touch (Remember), or the
   whole sheet when rows or columns come in or go out, or things move (RememberAll).  Undo puts the
-  block back and keeps what was there for Redo.  Sheets that are added, deleted or renamed are not
-  undone: the program calls Clear then.  After Undo or Redo the program recalculates. }
+  block back and keeps what was there for Redo.  A change to a sheet's settings (hidden rows, filter,
+  rules, notes, names) is taken with LayoutSnap before it and given to Keep when something did change.
+  Sheets are added, deleted and renamed through AddedSheet, DeleteSheet and RenamedSheet; after an
+  Undo or Redo with SheetsChanged the program sets up its sheets again.  After Undo or Redo the
+  program recalculates. }
 unit uUndo;
 {$mode objfpc}{$H+}
 
@@ -53,10 +56,13 @@ type
     FNotes: array of TNote;
     FCharts: TChartDefArray;
     FChartsOnly: Boolean;
+    FLayoutOnly: Boolean;
     FQueries: TQueryDefArray;      { the sizes of the blocks go with the cells }
     FColNames: array of record Name: string; Rng: TRange; end;   { and the range names of their columns }
     procedure SaveColumnNames(sh: TSheet);
     procedure DropColumnNames(sh: TSheet);
+    procedure SaveSettings(sh: TSheet);
+    procedure RestoreSettings(sh: TSheet);
   public
     { the cells and styles inside g }
     constructor Take(sh: TSheet; const g: TRange);
@@ -64,6 +70,10 @@ type
     constructor TakeAll(sh: TSheet);
     { only the charts }
     constructor TakeCharts(sh: TSheet);
+    { only the settings: hidden rows and columns, AutoFilter, rules, notes, range names }
+    constructor TakeLayout(sh: TSheet);
+    { whether the sheet now hides other rows or columns, or filters otherwise, than when this was taken }
+    function ViewDiffers(sh: TSheet): Boolean;
     { only the widths of columns and the heights of rows }
     constructor TakeSizes(sh: TSheet);
     procedure Restore(sh: TSheet);
@@ -71,10 +81,27 @@ type
     property Full: Boolean read FFull;
     property Sizes: Boolean read FSizes;
     property ChartsOnly: Boolean read FChartsOnly;
+    property LayoutOnly: Boolean read FLayoutOnly;
     property Area: TRange read FArea;
   end;
 
+  { a sheet step: the sheet came in, went out, or was called something else }
+  TUndoKind = (ukCells, ukAdded, ukRemoved, ukRenamed);
+
+  { a formula of another sheet that a deletion turned into an error }
+  TUndoFormula = record
+    SheetId, R, C: Integer;
+    Raw: string;
+  end;
+
   TUndoEntry = class
+    Kind: TUndoKind;
+    Held: TSheet;         { ukRemoved: the sheet that is out of the book, freed with this entry if Owned }
+    Owned: Boolean;
+    Index: Integer;       { where it was }
+    Name: string;         { its name (ukRemoved), or the one to give back (ukRenamed) }
+    Formulas: array of TUndoFormula;
+    Cells: Integer;       { of the held sheet, for the memory budget }
     What: string;
     SheetId: Integer;
     Snap: TSheetSnap;
@@ -87,6 +114,9 @@ type
     FBook: TWorkbook;
     FUndo, FRedo: TList;
     FMaxEntries, FMaxCells: Integer;
+    FSheetsChanged: Boolean;
+    function TakeOut(sh: TSheet): TUndoEntry;
+    function NewEntry(const what: string; sh: TSheet; kind: TUndoKind): TUndoEntry;
     procedure Trim;
     procedure FreeList(l: TList);
     function CellsHeld: Integer;
@@ -103,6 +133,18 @@ type
     procedure RememberSizes(const what: string; sh: TSheet);
     { like Remember, for a second place that the same action changed (a cut to another sheet): Undo and Redo handle both }
     procedure RememberAlso(const what: string; sh: TSheet; const g: TRange);
+    { before a change of a sheet's settings; then give it to Keep, or free it when nothing changed }
+    function LayoutSnap(sh: TSheet): TSheetSnap;
+    { takes the snapshot over; more: one action with the step before it }
+    procedure Keep(const what: string; sh: TSheet; snap: TSheetSnap; more: Boolean = False);
+    { a sheet has just been added }
+    procedure AddedSheet(const what: string; sh: TSheet);
+    { deletes the sheet, keeping it for Undo (not the only sheet of a book) }
+    procedure DeleteSheet(const what: string; sh: TSheet);
+    { a sheet has just been renamed }
+    procedure RenamedSheet(const what: string; sh: TSheet; const oldName: string);
+    { the last Undo or Redo added, removed or renamed a sheet }
+    property SheetsChanged: Boolean read FSheetsChanged;
     procedure Clear;
     function CanUndo: Boolean;
     function CanRedo: Boolean;
@@ -116,6 +158,11 @@ type
 implementation
 
 uses uLimits;
+
+procedure GatherFormula(cell: TCell; data: Pointer);
+begin
+  if cell.Formula <> nil then TList(data).Add(cell);
+end;
 
 type
   TGather = record
@@ -195,28 +242,14 @@ begin
   end;
 end;
 
-constructor TSheetSnap.TakeAll(sh: TSheet);
+procedure TSheetSnap.SaveSettings(sh: TSheet);
 var
   g: TRange;
   i, n: Integer;
-  cols, rows: TIntArray;
   names: TStringList;
   lay: TSheetLayout;
 begin
-  g.R1 := 1; g.C1 := 1; g.R2 := MaxRow; g.C2 := MaxCol;
-  Take(sh, g);
-  FFull := True;
   lay := sh.Layout;
-  cols := lay.ColsSet;
-  SetLength(FColW, Length(cols));
-  for i := 0 to High(cols) do begin FColW[i].C := cols[i]; FColW[i].W := lay.ColWidth(cols[i]); end;
-  rows := lay.RowsSet;
-  SetLength(FRowH, Length(rows));
-  for i := 0 to High(rows) do begin FRowH[i].R := rows[i]; FRowH[i].H := lay.RowHeight(rows[i]); end;
-  SetLength(FMerges, lay.MergeCount);
-  for i := 0 to lay.MergeCount - 1 do FMerges[i] := lay.Merge(i);
-  FFreezeRows := lay.FreezeRows;
-  FFreezeCols := lay.FreezeCols;
   FHidRows := lay.HiddenRows;
   n := 0;
   SetLength(FHidCols, lay.LastHiddenCol);
@@ -250,6 +283,95 @@ begin
   finally
     names.Free;
   end;
+end;
+
+{ onto a sheet that has none of them any more, or over the ones it has }
+procedure TSheetSnap.RestoreSettings(sh: TSheet);
+var
+  i: Integer;
+  rows: TIntArray;
+  lay: TSheetLayout;
+  note: TNote;
+begin
+  lay := sh.Layout;
+  rows := lay.HiddenRows;
+  for i := 0 to High(rows) do lay.SetRowHidden(rows[i], False);
+  for i := lay.LastHiddenCol downto 1 do lay.SetColHidden(i, False);
+  for i := 0 to High(FHidRows) do lay.SetRowHidden(FHidRows[i], True);
+  for i := 0 to High(FHidCols) do lay.SetColHidden(FHidCols[i], True);
+  lay.AutoR1 := FAutoR1; lay.AutoC1 := FAutoC1; lay.AutoR2 := FAutoR2; lay.AutoC2 := FAutoC2;
+  SetLength(lay.AutoCols, Length(FAutoCols));
+  for i := 0 to High(FAutoCols) do lay.AutoCols[i] := FAutoCols[i];
+  SetLength(lay.AutoVals, Length(FAutoVals));
+  for i := 0 to High(FAutoVals) do lay.AutoVals[i] := FAutoVals[i];
+  lay.ClearConds;
+  for i := 0 to High(FConds) do lay.AddCond(FConds[i]);
+  while lay.ValCount > 0 do lay.DeleteVal(lay.ValCount - 1);
+  for i := 0 to High(FVals) do lay.AddVal(FVals[i]);
+  while lay.NoteCount > 0 do
+  begin
+    note := lay.NoteItem(lay.NoteCount - 1);
+    lay.SetNote(note.R, note.C, '');
+  end;
+  for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
+  sh.ClearNames;
+  for i := 0 to High(FNames) do sh.SetName(FNames[i].Name, FNames[i].Rng);
+end;
+
+constructor TSheetSnap.TakeLayout(sh: TSheet);
+begin
+  inherited Create;
+  FLayoutOnly := True;
+  FArea.R1 := 1; FArea.C1 := 1; FArea.R2 := 0; FArea.C2 := 0;
+  SaveSettings(sh);
+end;
+
+function TSheetSnap.ViewDiffers(sh: TSheet): Boolean;
+var
+  i, n: Integer;
+  rows: TIntArray;
+  lay: TSheetLayout;
+begin
+  lay := sh.Layout;
+  rows := lay.HiddenRows;
+  if (Length(rows) <> Length(FHidRows)) or (lay.AutoR1 <> FAutoR1) or (lay.AutoC1 <> FAutoC1) or (lay.AutoR2 <> FAutoR2) or
+    (lay.AutoC2 <> FAutoC2) or (Length(lay.AutoCols) <> Length(FAutoCols)) then exit(True);
+  for i := 0 to High(rows) do
+    if rows[i] <> FHidRows[i] then exit(True);
+  for i := 0 to High(FAutoCols) do
+    if (lay.AutoCols[i] <> FAutoCols[i]) or (lay.AutoVals[i] <> FAutoVals[i]) then exit(True);
+  n := 0;
+  for i := 1 to lay.LastHiddenCol do
+    if lay.ColHidden(i) then
+    begin
+      if (n > High(FHidCols)) or (FHidCols[n] <> i) then exit(True);
+      Inc(n);
+    end;
+  Result := n <> Length(FHidCols);
+end;
+
+constructor TSheetSnap.TakeAll(sh: TSheet);
+var
+  g: TRange;
+  i: Integer;
+  cols, rows: TIntArray;
+  lay: TSheetLayout;
+begin
+  g.R1 := 1; g.C1 := 1; g.R2 := MaxRow; g.C2 := MaxCol;
+  Take(sh, g);
+  FFull := True;
+  lay := sh.Layout;
+  cols := lay.ColsSet;
+  SetLength(FColW, Length(cols));
+  for i := 0 to High(cols) do begin FColW[i].C := cols[i]; FColW[i].W := lay.ColWidth(cols[i]); end;
+  rows := lay.RowsSet;
+  SetLength(FRowH, Length(rows));
+  for i := 0 to High(rows) do begin FRowH[i].R := rows[i]; FRowH[i].H := lay.RowHeight(rows[i]); end;
+  SetLength(FMerges, lay.MergeCount);
+  for i := 0 to lay.MergeCount - 1 do FMerges[i] := lay.Merge(i);
+  FFreezeRows := lay.FreezeRows;
+  FFreezeCols := lay.FreezeCols;
+  SaveSettings(sh);
 end;
 
 constructor TSheetSnap.TakeCharts(sh: TSheet);
@@ -333,6 +455,11 @@ var
   rs, cs: array of Integer;
 begin
   lay := sh.Layout;
+  if FLayoutOnly then
+  begin
+    RestoreSettings(sh);
+    Exit;
+  end;
   if FChartsOnly then
   begin
     lay.SetChartList(FCharts);
@@ -369,23 +496,13 @@ begin
     lay.Clear;
     sh.ClearNames;
     lay.SetQueryList(FQueries);
-    for i := 0 to High(FHidRows) do lay.SetRowHidden(FHidRows[i], True);
-    for i := 0 to High(FHidCols) do lay.SetColHidden(FHidCols[i], True);
-    lay.AutoR1 := FAutoR1; lay.AutoC1 := FAutoC1; lay.AutoR2 := FAutoR2; lay.AutoC2 := FAutoC2;
-    SetLength(lay.AutoCols, Length(FAutoCols));
-    for i := 0 to High(FAutoCols) do lay.AutoCols[i] := FAutoCols[i];
-    SetLength(lay.AutoVals, Length(FAutoVals));
-    for i := 0 to High(FAutoVals) do lay.AutoVals[i] := FAutoVals[i];
-    for i := 0 to High(FConds) do lay.AddCond(FConds[i]);
-    for i := 0 to High(FVals) do lay.AddVal(FVals[i]);
-    for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
+    RestoreSettings(sh);
     lay.SetChartList(FCharts);
     for i := 0 to High(FColW) do lay.SetColWidth(FColW[i].C, FColW[i].W);
     for i := 0 to High(FRowH) do lay.SetRowHeight(FRowH[i].R, FRowH[i].H);
     for i := 0 to High(FMerges) do lay.AddMerge(FMerges[i].R1, FMerges[i].C1, FMerges[i].R2, FMerges[i].C2);
     lay.FreezeRows := FFreezeRows;
     lay.FreezeCols := FFreezeCols;
-    for i := 0 to High(FNames) do sh.SetName(FNames[i].Name, FNames[i].Rng);
   end
   else
   begin
@@ -435,6 +552,7 @@ end;
 
 destructor TUndoEntry.Destroy;
 begin
+  if Owned then Held.Free;
   Snap.Free;
   inherited Destroy;
 end;
@@ -477,8 +595,12 @@ var
   i: Integer;
 begin
   Result := 0;
-  for i := 0 to FUndo.Count - 1 do Inc(Result, TUndoEntry(FUndo[i]).Snap.Size);
-  for i := 0 to FRedo.Count - 1 do Inc(Result, TUndoEntry(FRedo[i]).Snap.Size);
+  for i := 0 to FUndo.Count - 1 do
+    with TUndoEntry(FUndo[i]) do
+      if Snap <> nil then Inc(Result, Snap.Size) else Inc(Result, Cells + 1);
+  for i := 0 to FRedo.Count - 1 do
+    with TUndoEntry(FRedo[i]) do
+      if Snap <> nil then Inc(Result, Snap.Size) else Inc(Result, Cells + 1);
 end;
 
 procedure TUndoStack.Trim;
@@ -561,6 +683,120 @@ begin
   Trim;
 end;
 
+function TUndoStack.LayoutSnap(sh: TSheet): TSheetSnap;
+begin
+  Result := TSheetSnap.TakeLayout(sh);
+end;
+
+function TUndoStack.NewEntry(const what: string; sh: TSheet; kind: TUndoKind): TUndoEntry;
+begin
+  Result := TUndoEntry.Create;
+  Result.Kind := kind;
+  Result.What := what;
+  Result.SheetId := sh.SheetId;
+end;
+
+procedure TUndoStack.Keep(const what: string; sh: TSheet; snap: TSheetSnap; more: Boolean);
+var
+  e: TUndoEntry;
+begin
+  FreeList(FRedo);
+  e := NewEntry(what, sh, ukCells);
+  e.Snap := snap;
+  e.More := more and (FUndo.Count > 0);
+  FUndo.Add(e);
+  Trim;
+end;
+
+procedure CountCell(cell: TCell; data: Pointer);
+begin
+  Inc(PInteger(data)^);
+end;
+
+{ takes the sheet out of the book into an entry that can put it back }
+function TUndoStack.TakeOut(sh: TSheet): TUndoEntry;
+var
+  i, k, n: Integer;
+  list: TList;
+  other: TSheet;
+  cell: TCell;
+begin
+  Result := NewEntry('', sh, ukRemoved);
+  Result.Index := FBook.IndexOf(sh);
+  Result.Name := FBook.Names[Result.Index];
+  n := 0;
+  sh.EachCell(@CountCell, @n);
+  Result.Cells := n;
+  { the formulas of the other sheets as they are now: those that name this one are about to become errors }
+  n := 0;
+  list := TList.Create;
+  try
+    for i := 0 to FBook.Count - 1 do
+    begin
+      other := FBook[i];
+      if other = sh then continue;
+      list.Clear;
+      other.EachCell(@GatherFormula, list);
+      for k := 0 to list.Count - 1 do
+      begin
+        cell := TCell(list[k]);
+        if n >= Length(Result.Formulas) then SetLength(Result.Formulas, n * 2 + 16);
+        Result.Formulas[n].SheetId := other.SheetId;
+        Result.Formulas[n].R := cell.Row;
+        Result.Formulas[n].C := cell.Col;
+        Result.Formulas[n].Raw := cell.Raw;
+        Inc(n);
+      end;
+    end;
+  finally
+    list.Free;
+  end;
+  if not FBook.Detach(sh, Result.Owned) then begin Result.Free; exit(nil); end;
+  Result.Held := sh;
+  { only the changed ones are worth keeping }
+  k := 0;
+  for i := 0 to n - 1 do
+  begin
+    cell := FBook.ById(Result.Formulas[i].SheetId).Find(Result.Formulas[i].R, Result.Formulas[i].C);
+    if (cell <> nil) and (cell.Raw <> Result.Formulas[i].Raw) then
+    begin
+      Result.Formulas[k] := Result.Formulas[i];
+      Inc(k);
+    end;
+  end;
+  SetLength(Result.Formulas, k);
+end;
+
+procedure TUndoStack.AddedSheet(const what: string; sh: TSheet);
+begin
+  FreeList(FRedo);
+  FUndo.Add(NewEntry(what, sh, ukAdded));
+  Trim;
+end;
+
+procedure TUndoStack.DeleteSheet(const what: string; sh: TSheet);
+var
+  e: TUndoEntry;
+begin
+  if (FBook.Count <= 1) or (FBook.IndexOf(sh) < 0) then exit;
+  FreeList(FRedo);
+  e := TakeOut(sh);
+  e.What := what;
+  FUndo.Add(e);
+  Trim;
+end;
+
+procedure TUndoStack.RenamedSheet(const what: string; sh: TSheet; const oldName: string);
+var
+  e: TUndoEntry;
+begin
+  FreeList(FRedo);
+  e := NewEntry(what, sh, ukRenamed);
+  e.Name := oldName;
+  FUndo.Add(e);
+  Trim;
+end;
+
 function TUndoStack.CanUndo: Boolean;
 begin
   Result := FUndo.Count > 0;
@@ -584,19 +820,61 @@ end;
 function TUndoStack.SwapOne(from, to_: TList; out sh: TSheet): Boolean;
 var
   e, o: TUndoEntry;
+  other: TSheet;
+  i: Integer;
 begin
   Result := False;
   sh := nil;
   if from.Count = 0 then Exit;
   e := TUndoEntry(from[from.Count - 1]);
   from.Delete(from.Count - 1);
+  if e.Kind = ukRemoved then
+  begin
+    { the sheet comes back, then the formulas that named it }
+    sh := e.Held;
+    FBook.Attach(sh, e.Name, e.Index, e.Owned);
+    e.Held := nil;
+    e.Owned := False;
+    for i := 0 to High(e.Formulas) do
+    begin
+      other := FBook.ById(e.Formulas[i].SheetId);
+      if other <> nil then other.Put(e.Formulas[i].R, e.Formulas[i].C, e.Formulas[i].Raw);
+    end;
+    to_.Add(NewEntry(e.What, sh, ukAdded));
+    e.Free;
+    FSheetsChanged := True;
+    exit(True);
+  end;
   sh := FBook.ById(e.SheetId);
   if sh = nil then begin e.Free; Exit; end;
+  if e.Kind = ukAdded then
+  begin
+    o := TakeOut(sh);
+    if o = nil then begin e.Free; sh := nil; exit; end;
+    o.What := e.What;
+    to_.Add(o);
+    { the program shows the sheet that took its place }
+    if o.Index < FBook.Count then sh := FBook[o.Index] else sh := FBook[FBook.Count - 1];
+    e.Free;
+    FSheetsChanged := True;
+    exit(True);
+  end;
+  if e.Kind = ukRenamed then
+  begin
+    o := NewEntry(e.What, sh, ukRenamed);
+    o.Name := FBook.Names[FBook.IndexOf(sh)];
+    FBook.Rename(sh, e.Name);
+    to_.Add(o);
+    e.Free;
+    FSheetsChanged := True;
+    exit(True);
+  end;
   { what is there now is what the other direction puts back }
   o := TUndoEntry.Create;
   o.What := e.What;
   o.SheetId := e.SheetId;
-  if e.Snap.ChartsOnly then o.Snap := TSheetSnap.TakeCharts(sh)
+  if e.Snap.LayoutOnly then o.Snap := TSheetSnap.TakeLayout(sh)
+  else if e.Snap.ChartsOnly then o.Snap := TSheetSnap.TakeCharts(sh)
   else if e.Snap.Sizes then o.Snap := TSheetSnap.TakeSizes(sh)
   else if e.Snap.Full then o.Snap := TSheetSnap.TakeAll(sh) else o.Snap := TSheetSnap.Take(sh, e.Snap.Area);
   e.Snap.Restore(sh);
@@ -611,6 +889,7 @@ var
 begin
   Result := False;
   sh := nil;
+  FSheetsChanged := False;
   if from.Count = 0 then Exit;
   n := 1;
   k := from.Count - 1;

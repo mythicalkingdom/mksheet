@@ -33,6 +33,8 @@ var
   cr: TCondRule;
   vr: TValRule;
   q: TQueryDef;
+  before: TSheetSnap;
+  keep: string;
 begin
   FormulaDialect := fdOpen;
   MaxCol := HardMaxCol;
@@ -178,6 +180,67 @@ begin
   Check((sh.Layout.ValCount = 1) and (sh.Layout.Val(0).R1 = 3), 'the validation rule is back');
   Check((sh.Layout.QueryCount = 1) and (sh.Layout.Query(0).R = 12), 'the query is back');
   Check((sh.Layout.AutoR1 = 2) and (sh.Layout.AutoR2 = 8), 'the AutoFilter is back');
+
+  { a sheet's settings: taken before, kept when something changed }
+  u.Clear;
+  sh.Put(1, 1, '7');
+  before := u.LayoutSnap(sh);
+  Check(not before.ViewDiffers(sh), 'nothing differs yet');
+  sh.Layout.SetRowHidden(20, True);
+  sh.Layout.SetColHidden(9, True);
+  Check(before.ViewDiffers(sh), 'hiding differs');
+  sh.Layout.SetNote(2, 2, 'second');
+  sh.Layout.DeleteCond(0);
+  sh.Layout.DeleteVal(0);
+  sh.SetName('total', NormRange(1, 1, 2, 1));
+  sh.Layout.AutoR1 := 0;
+  u.Keep('Settings', sh, before);
+  Check(u.Undo(back) and (back = sh) and not u.SheetsChanged, 'undo of settings');
+  Check(not sh.Layout.RowHidden(20) and not sh.Layout.ColHidden(9) and sh.Layout.RowHidden(9) and sh.Layout.ColHidden(7), 'hidden as before');
+  Check((sh.Layout.NoteAt(2, 2) = '') and (sh.Layout.NoteAt(5, 1) = 'a note'), 'notes as before');
+  Check((sh.Layout.CondCount = 1) and (sh.Layout.ValCount = 1) and (sh.Layout.AutoR1 = 2) and not sh.FindName('total', g), 'rules, filter and names as before');
+  Check(Raw(sh, 1, 1) = '7', 'the cells are left alone');
+  Check(u.Redo(back), 'redo of settings');
+  Check(sh.Layout.RowHidden(20) and (sh.Layout.NoteAt(2, 2) = 'second') and (sh.Layout.CondCount = 0) and (sh.Layout.ValCount = 0) and
+    sh.FindName('total', g) and (sh.Layout.AutoR1 = 0), 'and they are changed again');
+
+  { sheets: delete, with formulas of another that name the deleted one }
+  u.Clear;
+  s2.Put(1, 1, '=A.A1+1');
+  s2.Put(2, 1, '=2*3');
+  calc.Free;
+  calc := TCalc.CreateBook(book);
+  calc.Recalc;
+  keep := Raw(s2, 1, 1);
+  u.Remember('Edit cell', sh, NormRange(1, 1, 1, 1));
+  sh.Put(1, 1, '9');
+  u.DeleteSheet('Delete sheet', sh);
+  Check((book.Count = 1) and (book[0] = s2) and (Raw(s2, 1, 1) <> keep), 'the sheet is gone and the formula is broken');
+  Check(u.Undo(back) and (back = sh) and u.SheetsChanged, 'undo of a delete');
+  Check((book.Count = 2) and (book[0] = sh) and (book.Names[0] = 'A') and (Raw(sh, 1, 1) = '9'), 'the sheet is back at its place');
+  calc.Free;
+  calc := TCalc.CreateBook(book);
+  calc.Recalc;
+  Check((Raw(s2, 1, 1) = keep) and (Val(s2, 1, 1) = 10), 'and the formula works again');
+  Check(u.Undo(back) and (Raw(sh, 1, 1) = '7'), 'earlier steps are still there');
+  Check(u.Redo(back) and u.Redo(back) and (book.Count = 1) and u.SheetsChanged, 'redo deletes it again');
+  Check(u.Undo(back) and (book.Count = 2), 'and it comes back again');
+
+  { rename and add }
+  u.Clear;
+  Check(book.Rename(sh, 'Renamed'), 'rename');
+  u.RenamedSheet('Rename sheet', sh, 'A');
+  Check(u.Undo(back) and (book.Names[0] = 'A') and (Raw(s2, 1, 1) = keep), 'undo of a rename');
+  Check(u.Redo(back) and (book.Names[0] = 'Renamed') and (Raw(s2, 1, 1) <> keep), 'redo of a rename');
+  u.Undo(back);
+  back := book.Add('C');
+  u.AddedSheet('Insert sheet', back);
+  back.Put(1, 1, '4');
+  i := back.SheetId;
+  Check(u.Undo(back) and (book.Count = 2) and (book.Find('C') = nil), 'undo of a new sheet');
+  Check(u.Redo(back) and (book.Count = 3) and (book.Names[2] = 'C') and (back.SheetId = i) and (Raw(back, 1, 1) = '4'), 'redo brings it back');
+  { a step that holds a deleted sheet frees it when the history is dropped }
+  u.DeleteSheet('Delete sheet', back);
   u.Free;
   calc.Free;
   book.Free;

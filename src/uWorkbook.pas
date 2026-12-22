@@ -58,6 +58,10 @@ type
     function Rename(sheet: TSheet; const newName: string): Boolean;
     { the formulas that refer to the sheet become @ERR }
     procedure Delete(sheet: TSheet);
+    { like Delete, but the sheet lives on with the caller, who may Attach it again; owned: the book was to free it }
+    function Detach(sheet: TSheet; out owned: Boolean): Boolean;
+    { puts a detached sheet back at its place, with its number }
+    procedure Attach(sheet: TSheet; const name: string; at: Integer; owned: Boolean);
     procedure Move(from, to_: Integer);
     function UsableName(const name: string): Boolean;
     property Count: Integer read GetCount;
@@ -250,17 +254,40 @@ begin
   Retext;
 end;
 
-procedure TWorkbook.Delete(sheet: TSheet);
+function TWorkbook.Detach(sheet: TSheet; out owned: Boolean): Boolean;
 var
   i: Integer;
 begin
+  owned := False;
   i := IndexOf(sheet);
-  if (i < 0) or (FSheets.Count = 1) then exit;
-  if FOwned[i] then sheet.Free;
+  Result := (i >= 0) and (FSheets.Count > 1);
+  if not Result then exit;
+  owned := FOwned[i];
   FSheets.Delete(i);
   FNames.Delete(i);
   System.Move(FOwned[i + 1], FOwned[i], (FSheets.Count - i) * SizeOf(Boolean));
   SetLength(FOwned, FSheets.Count);
+  Inc(Version);
+  Retext;
+end;
+
+procedure TWorkbook.Delete(sheet: TSheet);
+var
+  owned: Boolean;
+begin
+  if Detach(sheet, owned) and owned then sheet.Free;
+end;
+
+procedure TWorkbook.Attach(sheet: TSheet; const name: string; at: Integer; owned: Boolean);
+var
+  i: Integer;
+begin
+  if (at < 0) or (at > FSheets.Count) then at := FSheets.Count;
+  FSheets.Insert(at, sheet);
+  FNames.Insert(at, name);
+  SetLength(FOwned, FSheets.Count);
+  for i := FSheets.Count - 1 downto at + 1 do FOwned[i] := FOwned[i - 1];
+  FOwned[at] := owned;
   Inc(Version);
   Retext;
 end;
