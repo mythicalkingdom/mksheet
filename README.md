@@ -18,6 +18,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uHelper | the helper interface: a session that answers JSON requests (open, save, get, set, range, set_range, csv ...); `make helper` builds `mksheet-helper`, which speaks it over standard input and output |
 | uCellHelper | helper programs: run a small program that returns a value or a block of values for the cells (the protocol of mkwrite, with "value" and "values") |
 | `uQuery`, `uQuerySqlite` | database queries: `:name` parameters from cells, filling a block, SQLite, PostgreSQL and MariaDB/MySQL (read only) |
+| uChart | charts: made from a block of cells, their data, and their layout as shapes and text for screen and printer |
 | `uCatalog` | the tables, columns and foreign keys of a database, and how their names are written in SQL |
 | `uQueryBuild` | a query from choices (joins, columns, totals, filters, order) to SQL, one way |
 | uUndo | undo and redo of what cells hold and how they look: a block before a change, or the whole sheet when rows or columns come in or go out |

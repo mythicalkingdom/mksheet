@@ -50,7 +50,7 @@ function CopyBetween(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Intege
 
 implementation
 
-uses Classes, SysUtils, uFormula, uCellFmt;
+uses Classes, SysUtils, uFormula, uCellFmt, uWorkbook;
 
 type
   TSnap = record
@@ -581,6 +581,19 @@ end;
 
 { ---------------------------------------------------------------- insert, delete }
 
+{ the data of the charts follows, on whatever sheet the chart is }
+procedure ShiftCharts(sh: TSheet; isRow: Boolean; at, lines: Integer; del: Boolean);
+var
+  i: Integer;
+  book: TWorkbook;
+begin
+  book := nil;
+  if (SheetDirectory is TWorkbook) and (TWorkbook(SheetDirectory).IndexOf(sh) >= 0) then book := TWorkbook(SheetDirectory);
+  if book = nil then sh.Layout.ShiftChartData(sh.SheetId, isRow, at, lines, del)
+  else
+    for i := 0 to book.Count - 1 do book[i].Layout.ShiftChartData(sh.SheetId, isRow, at, lines, del);
+end;
+
 procedure AdjustTitles(sh: TSheet; isRow: Boolean; at, count: Integer);
 begin
   { count > 0: insert before 'at'; count < 0: delete -count lines starting at 'at' }
@@ -687,6 +700,7 @@ begin
   end;
   AdjustTitles(sh, True, at, count);
   sh.Layout.InsertLines(True, at, count);
+  ShiftCharts(sh, True, at, count, False);
 end;
 
 function InsertCols(sh: TSheet; at, count: Integer): string;
@@ -718,6 +732,7 @@ begin
   end;
   AdjustTitles(sh, False, at, count);
   sh.Layout.InsertLines(False, at, count);
+  ShiftCharts(sh, False, at, count, False);
 end;
 
 function DeleteRows(sh: TSheet; r1, r2: Integer): string;
@@ -744,6 +759,7 @@ begin
   end;
   AdjustTitles(sh, True, r1, -n);
   sh.Layout.DeleteLines(True, r1, r2);
+  ShiftCharts(sh, True, r1, n, True);
 end;
 
 function DeleteCols(sh: TSheet; c1, c2: Integer): string;
@@ -778,6 +794,7 @@ begin
   end;
   AdjustTitles(sh, False, c1, -n);
   sh.Layout.DeleteLines(False, c1, c2);
+  ShiftCharts(sh, False, c1, n, True);
 end;
 
 end.

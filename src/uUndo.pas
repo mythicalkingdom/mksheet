@@ -51,6 +51,8 @@ type
     FConds: array of TCondRule;
     FVals: array of TValRule;
     FNotes: array of TNote;
+    FCharts: TChartDefArray;
+    FChartsOnly: Boolean;
     FQueries: TQueryDefArray;      { the sizes of the blocks go with the cells }
     FColNames: array of record Name: string; Rng: TRange; end;   { and the range names of their columns }
     procedure SaveColumnNames(sh: TSheet);
@@ -60,12 +62,15 @@ type
     constructor Take(sh: TSheet; const g: TRange);
     { everything of the sheet: cells, styles, sizes, merged cells, names, frozen panes }
     constructor TakeAll(sh: TSheet);
+    { only the charts }
+    constructor TakeCharts(sh: TSheet);
     { only the widths of columns and the heights of rows }
     constructor TakeSizes(sh: TSheet);
     procedure Restore(sh: TSheet);
     function Size: Integer;                       { cells held, for the memory budget }
     property Full: Boolean read FFull;
     property Sizes: Boolean read FSizes;
+    property ChartsOnly: Boolean read FChartsOnly;
     property Area: TRange read FArea;
   end;
 
@@ -92,6 +97,8 @@ type
     destructor Destroy; override;
     procedure Remember(const what: string; sh: TSheet; const g: TRange);
     procedure RememberAll(const what: string; sh: TSheet);
+    { the charts of a sheet only: before one is added, changed, moved or taken away }
+    procedure RememberCharts(const what: string; sh: TSheet);
     { the column widths and row heights only (dragging a border): cheap, whatever the size of the sheet }
     procedure RememberSizes(const what: string; sh: TSheet);
     { like Remember, for a second place that the same action changed (a cut to another sheet): Undo and Redo handle both }
@@ -151,6 +158,7 @@ begin
   FArea := g;
   lay := sh.Layout;
   FQueries := lay.QueryList;
+  FCharts := lay.ChartList;
   SaveColumnNames(sh);
   n := 0;
   if (Int64(g.R2 - g.R1 + 1) * (g.C2 - g.C1 + 1)) <= 4000 then
@@ -244,6 +252,14 @@ begin
   end;
 end;
 
+constructor TSheetSnap.TakeCharts(sh: TSheet);
+begin
+  inherited Create;
+  FChartsOnly := True;
+  FArea.R1 := 1; FArea.C1 := 1; FArea.R2 := 0; FArea.C2 := 0;
+  FCharts := sh.Layout.ChartList;
+end;
+
 constructor TSheetSnap.TakeSizes(sh: TSheet);
 var
   i: Integer;
@@ -317,6 +333,11 @@ var
   rs, cs: array of Integer;
 begin
   lay := sh.Layout;
+  if FChartsOnly then
+  begin
+    lay.SetChartList(FCharts);
+    Exit;
+  end;
   if not FSizes then
   begin
     DropColumnNames(sh);           { those of the queries as they are now }
@@ -358,6 +379,7 @@ begin
     for i := 0 to High(FConds) do lay.AddCond(FConds[i]);
     for i := 0 to High(FVals) do lay.AddVal(FVals[i]);
     for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
+    lay.SetChartList(FCharts);
     for i := 0 to High(FColW) do lay.SetColWidth(FColW[i].C, FColW[i].W);
     for i := 0 to High(FRowH) do lay.SetRowHeight(FRowH[i].R, FRowH[i].H);
     for i := 0 to High(FMerges) do lay.AddMerge(FMerges[i].R1, FMerges[i].C1, FMerges[i].R2, FMerges[i].C2);
@@ -482,6 +504,19 @@ begin
   Trim;
 end;
 
+procedure TUndoStack.RememberCharts(const what: string; sh: TSheet);
+var
+  e: TUndoEntry;
+begin
+  FreeList(FRedo);
+  e := TUndoEntry.Create;
+  e.What := what;
+  e.SheetId := sh.SheetId;
+  e.Snap := TSheetSnap.TakeCharts(sh);
+  FUndo.Add(e);
+  Trim;
+end;
+
 procedure TUndoStack.RememberSizes(const what: string; sh: TSheet);
 var
   e: TUndoEntry;
@@ -504,6 +539,7 @@ end;
 procedure TUndoStack.RememberAll(const what: string; sh: TSheet);
 var
   e: TUndoEntry;
+  i: Integer;
 begin
   FreeList(FRedo);
   e := TUndoEntry.Create;
@@ -511,6 +547,17 @@ begin
   e.SheetId := sh.SheetId;
   e.Snap := TSheetSnap.TakeAll(sh);
   FUndo.Add(e);
+  { charts of other sheets that show this one move with it }
+  for i := 0 to FBook.Count - 1 do
+    if (FBook[i] <> sh) and FBook[i].Layout.ChartsUse(sh.SheetId) then
+    begin
+      e := TUndoEntry.Create;
+      e.What := what;
+      e.SheetId := FBook[i].SheetId;
+      e.Snap := TSheetSnap.TakeCharts(FBook[i]);
+      e.More := True;
+      FUndo.Add(e);
+    end;
   Trim;
 end;
 
@@ -549,7 +596,8 @@ begin
   o := TUndoEntry.Create;
   o.What := e.What;
   o.SheetId := e.SheetId;
-  if e.Snap.Sizes then o.Snap := TSheetSnap.TakeSizes(sh)
+  if e.Snap.ChartsOnly then o.Snap := TSheetSnap.TakeCharts(sh)
+  else if e.Snap.Sizes then o.Snap := TSheetSnap.TakeSizes(sh)
   else if e.Snap.Full then o.Snap := TSheetSnap.TakeAll(sh) else o.Snap := TSheetSnap.Take(sh, e.Snap.Area);
   e.Snap.Restore(sh);
   e.Free;

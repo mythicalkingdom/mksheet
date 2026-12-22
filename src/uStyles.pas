@@ -116,6 +116,39 @@ type
 
   TQueryDefArray = array of TQueryDef;
 
+  TChartKind = (ckColumn, ckBar, ckLine, ckArea, ckPie, ckScatter);
+  TChartLegend = (lgNone, lgRight, lgBottom, lgTop);
+
+  { cells a chart takes its data from: of the sheet with the number SheetId.  R1 = 0: none }
+  TChartRef = record
+    SheetId: Integer;
+    R1, C1, R2, C2: Integer;
+  end;
+
+  TChartSeries = record
+    NameRef: TChartRef;          { the cell that names the series ... }
+    NameText: string;            { ... or a name of its own when there is no cell ('' : "Series n") }
+    Values: TChartRef;           { one row or one column }
+    XValues: TChartRef;          { scatter only: the x of each value }
+    Color: Integer;              { $RRGGBB, -1: the next of the palette }
+  end;
+  TChartSeriesArray = array of TChartSeries;
+
+  { a chart that floats on a sheet: its top left corner is DX, DY points inside cell (Row, Col) }
+  TChartDef = record
+    Name: string;                { its own on the sheet: 'Chart 1' }
+    Kind: TChartKind;
+    Stacked: Boolean;            { column, bar and area }
+    Categories: TChartRef;
+    Series: TChartSeriesArray;
+    Title, XTitle, YTitle: string;
+    Legend: TChartLegend;
+    Labels: Boolean;             { each value written by its mark }
+    Row, Col: Integer;
+    DX, DY, W, H: Double;        { points }
+  end;
+  TChartDefArray = array of TChartDef;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;
@@ -133,12 +166,14 @@ type
     FVals: array of TValRule;
     FNotes: array of TNote;
     FQueries: array of TQueryDef;
+    FCharts: array of TChartDef;
     FOwnTable: Boolean;
     procedure RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapConds(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapValsNotes(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapAnchors(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
   public
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
@@ -201,6 +236,20 @@ type
     procedure SetQuery(i: Integer; const q: TQueryDef);
     procedure DeleteQuery(i: Integer);
     function QueryAt(r, c: Integer): Integer;               { the query whose block holds the cell, or -1 }
+    { charts of this sheet, in drawing order (the last on top); their corner cells move with rows and columns.  Every chart
+      given out or taken in is a copy of its own }
+    function ChartCount: Integer;
+    function Chart(i: Integer): TChartDef;
+    function ChartList: TChartDefArray;
+    procedure SetChartList(const list: TChartDefArray);
+    procedure AddChart(const d: TChartDef);
+    procedure SetChart(i: Integer; const d: TChartDef);
+    procedure DeleteChart(i: Integer);
+    function NewChartName: string;
+    { rows or columns have gone into or out of the sheet SheetId: the data of the charts of this sheet follows }
+    procedure ShiftChartData(sheetId: Integer; isRow: Boolean; at, count: Integer; del: Boolean);
+    { True when a chart of this sheet takes data from that sheet }
+    function ChartsUse(sheetId: Integer): Boolean;
     function MergeCount: Integer;
     function Merge(i: Integer): TMerge;
     function AddMerge(r1, c1, r2, c2: Integer): Boolean;   { False when it overlaps another or is a single cell }
@@ -216,6 +265,9 @@ type
   end;
 
 function DefaultCellStyle: TCellStyle;
+function ChartRef(sheetId, r1, c1, r2, c2: Integer): TChartRef;
+function NoChartRef: TChartRef;
+function CopyChart(const d: TChartDef): TChartDef;
 function SameStyle(const a, b: TCellStyle): Boolean;
 function ColorToText(c: Integer): string;           { #rrggbb or '' }
 function TextToColor(const s: string): Integer;     { -1 when it is no colour }
@@ -232,6 +284,23 @@ begin
   Result.FontColor := -1;
   Result.BackColor := -1;
   for i := 0 to 3 do Result.Borders[i].Color := -1;
+end;
+
+function ChartRef(sheetId, r1, c1, r2, c2: Integer): TChartRef;
+begin
+  Result.SheetId := sheetId;
+  Result.R1 := r1; Result.C1 := c1; Result.R2 := r2; Result.C2 := c2;
+end;
+
+function NoChartRef: TChartRef;
+begin
+  Result := ChartRef(0, 0, 0, 0, 0);
+end;
+
+function CopyChart(const d: TChartDef): TChartDef;
+begin
+  Result := d;
+  SetLength(Result.Series, Length(Result.Series));          { a copy of its own }
 end;
 
 function SameStyle(const a, b: TCellStyle): Boolean;
@@ -349,6 +418,7 @@ begin
   SetLength(FVals, 0);
   SetLength(FNotes, 0);
   SetLength(FQueries, 0);
+  SetLength(FCharts, 0);
   FreezeRows := 0;
   FreezeCols := 0;
 end;
@@ -694,6 +764,136 @@ begin
   SetLength(FQueries, n);
 end;
 
+procedure TSheetLayout.RemapAnchors(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, v: Integer;
+begin
+  for i := 0 to High(FCharts) do
+  begin
+    if isRow then v := FCharts[i].Row else v := FCharts[i].Col;
+    if not del then
+    begin
+      if v >= at then Inc(v, count);
+    end
+    else if v > last then Dec(v, count)
+    else if v >= at then v := at;                          { the chart stays, at the place of what went }
+    if isRow then FCharts[i].Row := v else FCharts[i].Col := v;
+  end;
+end;
+
+function TSheetLayout.ChartCount: Integer;
+begin
+  Result := Length(FCharts);
+end;
+
+function TSheetLayout.Chart(i: Integer): TChartDef;
+begin
+  Result := CopyChart(FCharts[i]);
+end;
+
+function TSheetLayout.ChartList: TChartDefArray;
+var
+  i: Integer;
+begin
+  SetLength(Result, Length(FCharts));
+  for i := 0 to High(FCharts) do Result[i] := CopyChart(FCharts[i]);
+end;
+
+procedure TSheetLayout.SetChartList(const list: TChartDefArray);
+var
+  i: Integer;
+begin
+  SetLength(FCharts, Length(list));
+  for i := 0 to High(list) do FCharts[i] := CopyChart(list[i]);
+end;
+
+procedure TSheetLayout.AddChart(const d: TChartDef);
+begin
+  SetLength(FCharts, Length(FCharts) + 1);
+  FCharts[High(FCharts)] := CopyChart(d);
+end;
+
+procedure TSheetLayout.SetChart(i: Integer; const d: TChartDef);
+begin
+  FCharts[i] := CopyChart(d);
+end;
+
+procedure TSheetLayout.DeleteChart(i: Integer);
+var
+  k: Integer;
+begin
+  for k := i to High(FCharts) - 1 do FCharts[k] := FCharts[k + 1];
+  SetLength(FCharts, Length(FCharts) - 1);
+end;
+
+function TSheetLayout.NewChartName: string;
+var
+  n, i: Integer;
+  taken: Boolean;
+begin
+  n := 0;
+  repeat
+    Inc(n);
+    Result := 'Chart ' + IntToStr(n);
+    taken := False;
+    for i := 0 to High(FCharts) do
+      if SameText(FCharts[i].Name, Result) then taken := True;
+  until not taken;
+end;
+
+procedure TSheetLayout.ShiftChartData(sheetId: Integer; isRow: Boolean; at, count: Integer; del: Boolean);
+
+  procedure Shift(var ref: TChartRef);
+  var
+    a, b, last: Integer;
+  begin
+    if (ref.R1 = 0) or (ref.SheetId <> sheetId) then exit;
+    if isRow then begin a := ref.R1; b := ref.R2; end else begin a := ref.C1; b := ref.C2; end;
+    last := at + count - 1;
+    if not del then
+    begin
+      if a >= at then Inc(a, count);
+      if b >= at then Inc(b, count);
+    end
+    else
+    begin
+      if (a >= at) and (a <= last) then a := at else if a > last then Dec(a, count);
+      if (b >= at) and (b <= last) then b := at - 1 else if b > last then Dec(b, count);
+      if b < a then begin ref := NoChartRef; exit; end;
+    end;
+    if isRow then begin ref.R1 := a; ref.R2 := b; end else begin ref.C1 := a; ref.C2 := b; end;
+  end;
+
+var
+  i, j: Integer;
+begin
+  for i := 0 to High(FCharts) do
+  begin
+    Shift(FCharts[i].Categories);
+    for j := 0 to High(FCharts[i].Series) do
+    begin
+      Shift(FCharts[i].Series[j].NameRef);
+      Shift(FCharts[i].Series[j].Values);
+      Shift(FCharts[i].Series[j].XValues);
+    end;
+  end;
+end;
+
+function TSheetLayout.ChartsUse(sheetId: Integer): Boolean;
+var
+  i, j: Integer;
+begin
+  Result := False;
+  for i := 0 to High(FCharts) do
+  begin
+    if (FCharts[i].Categories.R1 > 0) and (FCharts[i].Categories.SheetId = sheetId) then exit(True);
+    for j := 0 to High(FCharts[i].Series) do
+      with FCharts[i].Series[j] do
+        if ((Values.R1 > 0) and (Values.SheetId = sheetId)) or ((NameRef.R1 > 0) and (NameRef.SheetId = sheetId)) or
+          ((XValues.R1 > 0) and (XValues.SheetId = sheetId)) then exit(True);
+  end;
+end;
+
 function TSheetLayout.QueryCount: Integer;
 begin
   Result := Length(FQueries);
@@ -1017,6 +1217,7 @@ begin
   RemapConds(isRow, at, count, False, 0);
   RemapValsNotes(isRow, at, count, False, 0);
   RemapQueries(isRow, at, count, False, 0);
+  RemapAnchors(isRow, at, count, False, 0);
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
   if AutoOn then
     if isRow then
@@ -1047,6 +1248,7 @@ begin
   RemapConds(isRow, first, n, True, last);
   RemapValsNotes(isRow, first, n, True, last);
   RemapQueries(isRow, first, n, True, last);
+  RemapAnchors(isRow, first, n, True, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
   if AutoOn then
   begin
