@@ -17,7 +17,7 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 | uXlsx | Excel workbooks (.xlsx) read and written: sheets, values, formulas (shared formulas too), styles, widths, heights, merges, frozen panes |
 | uHelper | the helper interface: a session that answers JSON requests (open, save, get, set, range, set_range, csv ...); `make helper` builds `mksheet-helper`, which speaks it over standard input and output |
 | uCellHelper | helper programs: run a small program that returns a value or a block of values for the cells (the protocol of mkwrite, with "value" and "values") |
-| `uQuery`, `uQuerySqlite` | database queries: `:name` parameters from cells, filling a block, SQLite and PostgreSQL (read only) |
+| `uQuery`, `uQuerySqlite` | database queries: `:name` parameters from cells, filling a block, SQLite, PostgreSQL and MariaDB/MySQL (read only) |
 | uUndo | undo and redo of what cells hold and how they look: a block before a change, or the whole sheet when rows or columns come in or go out |
 | uPointing | entering a formula by pointing, the text side: where an address may go, the reference at the caret, the text of a block, F4 (A1 / $A$1 / A$1 / $A1), the references of a formula |
 | uAutoSum | the SUM formulas that AutoSum puts for a selection |

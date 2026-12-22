@@ -28,9 +28,11 @@ uses Classes, SysUtils, uSheet, uWorkbook, uStyles, uCellHelper;
 
 const
   DefaultRowLimit = 5000;
+  ParamMark = #1;
 
 type
-  TSqlDialect = (sdSqlite, sdPostgres);
+  TSqlDialect = (sdSqlite, sdPostgres, sdMysql);
+  { for MySQL a parameter's place in the SQL is this character, its number, and this character again }
   TQueryValues = array of THelperValue;         { hvEmpty is NULL }
 
   TQueryResult = record
@@ -60,9 +62,50 @@ function QueryOverwrites(sh: TSheet; const q: TQueryDef; const res: TQueryResult
 { clears the last block, writes the header and the rows, and updates q; '' or why it could not }
 function PutQueryResult(sh: TSheet; var q: TQueryDef; const res: TQueryResult): string;
 
+{ a database's 'YYYY-MM-DD', with ' HH:MM:SS' behind it, as a day number; False for anything else }
+function DateNumber(const s: string; out x: Double; out hasTime: Boolean): Boolean;
+{ significant digits of a number: with more than a cell holds it stays a text }
+function Digits(const s: string): Integer;
+
 implementation
 
 uses Math, uLimits, uFormula, uCsv, uDates, uNumFmt;
+
+{ 'YYYY-MM-DD', with ' HH:MM:SS' and more behind it, as a day number; False for anything else }
+function DateNumber(const s: string; out x: Double; out hasTime: Boolean): Boolean;
+var
+  y, m, d, h, n, sec, serial: Integer;
+begin
+  Result := False;
+  hasTime := False;
+  if (Length(s) < 10) or (s[5] <> '-') or (s[8] <> '-') then exit;
+  if not (TryStrToInt(Copy(s, 1, 4), y) and TryStrToInt(Copy(s, 6, 2), m) and TryStrToInt(Copy(s, 9, 2), d)) then exit;
+  serial := DateToSerial(y, m, d);
+  if serial <= 0 then exit;
+  x := serial;
+  if Length(s) = 10 then exit(True);
+  if (Length(s) < 19) or (s[11] <> ' ') or not (TryStrToInt(Copy(s, 12, 2), h) and TryStrToInt(Copy(s, 15, 2), n) and
+     TryStrToInt(Copy(s, 18, 2), sec)) then exit;
+  x := x + (h * 3600 + n * 60 + sec) / 86400;
+  hasTime := True;
+  Result := True;
+end;
+
+{ more digits than a cell's number holds: the value stays a text }
+function Digits(const s: string): Integer;
+var
+  i: Integer;
+  lead: Boolean;
+begin
+  Result := 0;
+  lead := True;
+  for i := 1 to Length(s) do
+  begin
+    if s[i] in ['e', 'E'] then break;
+    if s[i] in ['1'..'9'] then lead := False;
+    if (s[i] in ['0'..'9']) and not lead then Inc(Result);
+  end;
+end;
 
 function IsNameStart(c: Char): Boolean; inline;
 begin
@@ -106,13 +149,21 @@ begin
   err := '';
   names.Clear;
   n := Length(sql);
+  if Pos(ParamMark, sql) > 0 then begin err := 'The SQL holds a control character.'; exit; end;
   i := 1;
   ended := False;
   any := False;
   while i <= n do
   begin
     c := sql[i];
-    if (c = '-') and (At(i + 1) = '-') then
+    { MySQL runs what is in /*! */ and /*M! */ although it looks like a comment }
+    if (dialect = sdMysql) and (c = '/') and (At(i + 1) = '*') and ((At(i + 2) = '!') or ((UpCase(At(i + 2)) = 'M') and (At(i + 3) = '!'))) then
+    begin
+      err := 'Comments that MySQL runs (/*! ... */) are not allowed.';
+      exit;
+    end;
+    { '--' starts a comment in MySQL only with a space behind it; '#' starts one too }
+    if ((c = '-') and (At(i + 1) = '-') and ((dialect <> sdMysql) or (At(i + 2) <= ' '))) or ((dialect = sdMysql) and (c = '#')) then
     begin
       j := i;
       while (j <= n) and (sql[j] <> #10) do Inc(j);
@@ -143,12 +194,12 @@ begin
         err := 'Only one statement can be run.';
         exit;
       end;
-      if (c in ['''', '"']) or ((dialect = sdSqlite) and (c in ['`', '['])) then
+      if (c in ['''', '"']) or ((dialect = sdSqlite) and (c in ['`', '['])) or ((dialect = sdMysql) and (c = '`')) then
       begin
         if c = '[' then q := ']' else q := c;
         { E'...' in PostgreSQL takes \' as a quote }
-        backslash := (dialect = sdPostgres) and (c = '''') and (i > 1) and (UpCase(sql[i - 1]) = 'E') and
-                     ((i = 2) or not IsNameChar(sql[i - 2]));
+        backslash := ((dialect = sdPostgres) and (c = '''') and (i > 1) and (UpCase(sql[i - 1]) = 'E') and
+                      ((i = 2) or not IsNameChar(sql[i - 2]))) or ((dialect = sdMysql) and (c <> '`'));
         j := i + 1;
         while j <= n do
           if backslash and (sql[j] = '\') then Inc(j, 2)
@@ -175,7 +226,7 @@ begin
         if k = 0 then begin err := 'A ' + tag + ' quote is not closed.'; exit; end;
         Keep(k + Length(tag) - 1);
       end
-      else if (dialect = sdSqlite) and (c in ['?', '$', '@']) then
+      else if ((dialect = sdSqlite) and (c in ['?', '$', '@'])) or ((dialect = sdMysql) and (c = '?')) then
       begin
         err := 'Write parameters as :name.';
         exit;
@@ -188,8 +239,11 @@ begin
         name := LowerCase(Copy(sql, i + 1, j - i - 1));
         k := names.IndexOf(name);
         if k < 0 then k := names.Add(name);
-        if dialect = sdPostgres then native := native + '$' + IntToStr(k + 1)
-        else native := native + '?' + IntToStr(k + 1);
+        case dialect of
+          sdPostgres: native := native + '$' + IntToStr(k + 1);
+          sdSqlite: native := native + '?' + IntToStr(k + 1);
+          sdMysql: native := native + ParamMark + IntToStr(k + 1) + ParamMark;
+        end;
         i := j;
       end
       else if IsNameChar(c) then

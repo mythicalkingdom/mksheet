@@ -144,42 +144,6 @@ procedure Quiet(arg: Pointer; msg: PAnsiChar); cdecl;
 begin
 end;
 
-{ 'YYYY-MM-DD', with ' HH:MM:SS' and more behind it, as a day number; False for anything else }
-function DateNumber(const s: string; out x: Double; out hasTime: Boolean): Boolean;
-var
-  y, m, d, h, n, sec, serial: Integer;
-begin
-  Result := False;
-  hasTime := False;
-  if (Length(s) < 10) or (s[5] <> '-') or (s[8] <> '-') then exit;
-  if not (TryStrToInt(Copy(s, 1, 4), y) and TryStrToInt(Copy(s, 6, 2), m) and TryStrToInt(Copy(s, 9, 2), d)) then exit;
-  serial := DateToSerial(y, m, d);
-  if serial <= 0 then exit;
-  x := serial;
-  if Length(s) = 10 then exit(True);
-  if (Length(s) < 19) or (s[11] <> ' ') or not (TryStrToInt(Copy(s, 12, 2), h) and TryStrToInt(Copy(s, 15, 2), n) and
-     TryStrToInt(Copy(s, 18, 2), sec)) then exit;
-  x := x + (h * 3600 + n * 60 + sec) / 86400;
-  hasTime := True;
-  Result := True;
-end;
-
-{ more digits than a cell's number holds: the value stays a text }
-function Digits(const s: string): Integer;
-var
-  i: Integer;
-  lead: Boolean;
-begin
-  Result := 0;
-  lead := True;
-  for i := 1 to Length(s) do
-  begin
-    if s[i] in ['e', 'E'] then break;
-    if s[i] in ['1'..'9'] then lead := False;
-    if (s[i] in ['0'..'9']) and not lead then Inc(Result);
-  end;
-end;
-
 function Value(r: PRes; row, col: Integer; kind: LongWord; var fmt: string): THelperValue;
 var
   s: string;
