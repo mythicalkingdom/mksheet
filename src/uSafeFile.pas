@@ -65,8 +65,17 @@ var
   st: Stat;
   h: cint;
 begin
-  { the permissions of the file that goes }
-  if FpStat(path, st) = 0 then FpChmod(temp, st.st_mode and &7777);
+  if FpStat(path, st) = 0 then
+  begin
+    { a file that may not be written is not to be swapped for another either }
+    if FpAccess(path, W_OK) <> 0 then
+    begin
+      DeleteFile(temp);
+      raise EInOutError.Create('The file is read-only');
+    end;
+    { the permissions of the file that goes }
+    FpChmod(temp, st.st_mode and &7777);
+  end;
   { on the disk before it takes the old one's place }
   h := FpOpen(temp, O_RDONLY);
   if h >= 0 then
@@ -79,7 +88,9 @@ begin
 end;
 {$else}
 begin
-  if not MoveFileEx(PChar(temp), PChar(path), MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+  { the wide call: a name with letters outside the system's code page is still found }
+  if not MoveFileExW(PWideChar(UnicodeString(temp)), PWideChar(UnicodeString(path)),
+    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
     raise EInOutError.Create('The file could not be replaced: ' + SysErrorMessage(GetLastError));
 end;
 {$endif}

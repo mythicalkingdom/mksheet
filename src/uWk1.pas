@@ -55,7 +55,7 @@ function ByteToFormat(b: Byte): TCellFormat;
 
 implementation
 
-uses uCharsets, uCellFmt, Math, uFuncLib;
+uses uSafeFile, uCharsets, uCellFmt, Math, uFuncLib;
 
 { ------------------------------------------------------------------ bytes }
 
@@ -950,6 +950,7 @@ end;
 function SaveWorksheet(const fn: string; sh: TSheet; wks: Boolean; const info: TFileInfo;
                        warnings: TStrings): string;
 var
+  path, temp: string;
   w: TWriter;
   items: TCellRefs;
   ctx: TCollectCtx;
@@ -1237,15 +1238,23 @@ begin
     if lost > 0 then Warn(IntToStr(lost) + ' formula(s) could not be written and were saved as values');
     w.Rec0(1);
 
+    { beside the old file first: a full disk or a lost folder leaves that one as it was }
+    path := SaveTarget(fn);
+    temp := TempBeside(path);
     try
-      fs := TFileStream.Create(fn, fmCreate);
+      fs := TFileStream.Create(temp, fmCreate);
+      try
+        if Length(w.Out) > 0 then fs.WriteBuffer(w.Out[0], Length(w.Out));
+      finally
+        fs.Free;
+      end;
+      PutInPlace(temp, path);
     except
-      on E: Exception do exit('Cannot write ' + ExtractFileName(fn));
-    end;
-    try
-      if Length(w.Out) > 0 then fs.WriteBuffer(w.Out[0], Length(w.Out));
-    finally
-      fs.Free;
+      on E: Exception do
+      begin
+        DeleteFile(temp);
+        exit('Cannot write ' + ExtractFileName(fn));
+      end;
     end;
   finally
     names.Free;

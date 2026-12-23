@@ -1,7 +1,7 @@
 program safefile_test;
 { a save that fails leaves the old file }
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, {$ifdef unix} BaseUnix, {$endif} uSheet, uWorkbook, uCalc, uFormula, uLimits, uXlsx, uOds, uSafeFile;
+uses SysUtils, Classes, {$ifdef unix} BaseUnix, {$endif} uSheet, uWorkbook, uCalc, uFormula, uLimits, uXlsx, uOds, uWk1, uSafeFile;
 
 var
   total, bad: Integer;
@@ -33,9 +33,23 @@ var
   failed: Boolean;
   {$ifdef unix} st: Stat; {$endif}
 
+  { the .wk1 writer answers with a message where the others raise }
   procedure Save;
+  var
+    info: TFileInfo;
+    warn: TStringList;
+    err: string;
   begin
-    if ExtractFileExt(fn) = '.ods' then SaveOds(b, fn) else SaveXlsx(b, fn);
+    if ExtractFileExt(fn) = '.ods' then SaveOds(b, fn)
+    else if ExtractFileExt(fn) = '.xlsx' then SaveXlsx(b, fn)
+    else
+    begin
+      FillChar(info, SizeOf(info), 0);
+      warn := TStringList.Create;
+      err := SaveWorksheet(fn, b[0], False, info, warn);
+      warn.Free;
+      if err <> '' then raise Exception.Create(err);
+    end;
   end;
 
 begin
@@ -43,7 +57,22 @@ begin
   b := TWorkbook.Create;
   b.Add('Sheet1').Put(1, 1, '1');
   Save;
-  {$ifdef unix} FpChmod(fn, &600); {$endif}
+  {$ifdef unix}
+  if FpGetUid <> 0 then
+  begin
+    FpChmod(fn, &400);
+    old := Contents(fn);
+    b[0].Put(1, 1, '3');
+    failed := False;
+    try
+      Save;
+    except
+      failed := True;
+    end;
+    Check(failed and (Contents(fn) = old), name + ': a read-only file is left alone');
+  end;
+  FpChmod(fn, &600);
+  {$endif}
   old := Contents(fn);
   b[0].Put(1, 1, '2');
   { something in the way of the file written beside it }
@@ -83,6 +112,7 @@ begin
   ForceDirectories(dir);
   Saving('a.xlsx');
   Saving('a.ods');
+  Saving('a.wk1');
   RemoveDir(dir);
   WriteLn(total - bad, '/', total, ' checks passed');
   if bad > 0 then Halt(1);
