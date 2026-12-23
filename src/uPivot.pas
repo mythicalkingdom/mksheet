@@ -1,0 +1,541 @@
+{ SPDX-License-Identifier: GPL-3.0-or-later }
+{ Pivot tables (no GUI): the totals of a block of data by the items of some of its columns, as cells. }
+unit uPivot;
+{$mode objfpc}{$H+}
+
+interface
+
+uses Classes, SysUtils, uSheet, uWorkbook, uStyles;
+
+const
+  PivotFuncNames: array[TPivotFunc] of string = ('Sum', 'Count', 'Average', 'Min', 'Max');
+  MaxPivotCells = 200000;
+
+type
+  TPivotCellKind = (pcEmpty, pcText, pcNumber);
+  TPivotCell = record
+    Kind: TPivotCellKind;
+    Text, NumFmt: string;
+    Num: Double;
+    Bold: Boolean;
+  end;
+  TPivotGrid = array of array of TPivotCell;
+
+{ the headings of a block: an empty one is named by its column }
+function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
+{ the different items of a field, in the order a pivot table shows them }
+procedure PivotItems(sh: TSheet; const def: TPivotDef; const field: string; list: TStrings);
+{ the table of def as cells; '' or why it cannot be made }
+function PivotCompute(book: TWorkbook; const def: TPivotDef; out grid: TPivotGrid): string;
+{ how many filled cells outside the table's own last block it would write over }
+function PivotOverwrites(sh: TSheet; const def: TPivotDef; const grid: TPivotGrid): Integer;
+{ clears the last block, writes the grid at (R, C) and updates def.Rows and def.Cols; '' or why it could not }
+function PivotWrite(sh: TSheet; var def: TPivotDef; const grid: TPivotGrid): string;
+{ empties the table's cells }
+procedure PivotClear(sh: TSheet; const def: TPivotDef);
+
+implementation
+
+uses Math, uLimits, uFilter, uCellFmt, uFormula;
+
+function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
+var
+  c, i, n: Integer;
+  s, base: string;
+begin
+  Result := nil;
+  if (sh = nil) or (r1 < 1) then exit;
+  SetLength(Result, c2 - c1 + 1);
+  for c := c1 to c2 do
+  begin
+    base := Trim(AutoText(sh, r1, c));
+    if base = '' then base := 'Column ' + ColName(c);
+    { two columns of one heading are told apart }
+    s := base;
+    n := 1;
+    i := 0;
+    while i < c - c1 do
+      if SameText(Result[i], s) then begin Inc(n); s := base + ' ' + IntToStr(n); i := 0; end
+      else Inc(i);
+    Result[c - c1] := s;
+  end;
+end;
+
+function FieldColumn(const names: TStringArray; const def: TPivotDef; const field: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(names) do
+    if SameText(names[i], field) then exit(def.SC1 + i);
+  Result := 0;
+end;
+
+{ numbers first and as numbers, then texts without regard to case, empty last }
+function CompareItems(const a, b: string): Integer;
+var
+  x, y: Double;
+  na, nb: Boolean;
+  fs: TFormatSettings;
+begin
+  if (a = '') or (b = '') then exit(Ord(a = '') - Ord(b = ''));
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  na := TryStrToFloat(a, x, fs);
+  nb := TryStrToFloat(b, y, fs);
+  if na and nb then
+  begin
+    if x < y then exit(-1) else if x > y then exit(1) else exit(0);
+  end;
+  if na <> nb then exit(Ord(nb) - Ord(na));
+  Result := AnsiCompareText(a, b);
+end;
+
+function ListCompare(list: TStringList; i, j: Integer): Integer;
+begin
+  Result := CompareItems(list[i], list[j]);
+end;
+
+procedure AddItem(list: TStringList; const s: string);
+var
+  i: Integer;
+begin
+  for i := 0 to list.Count - 1 do
+    if AnsiSameText(list[i], s) then exit;
+  list.Add(s);
+end;
+
+procedure PivotItems(sh: TSheet; const def: TPivotDef; const field: string; list: TStrings);
+var
+  names: TStringArray;
+  items: TStringList;
+  r, c: Integer;
+begin
+  list.Clear;
+  names := PivotFieldNames(sh, def.SR1, def.SC1, def.SR2, def.SC2);
+  c := FieldColumn(names, def, field);
+  if c = 0 then exit;
+  items := TStringList.Create;
+  try
+    for r := def.SR1 + 1 to def.SR2 do AddItem(items, AutoText(sh, r, c));
+    items.CustomSort(@ListCompare);
+    list.Assign(items);
+  finally
+    items.Free;
+  end;
+end;
+
+type
+  { the figures of one value over some rows }
+  TFigures = record
+    Sum, Low, High: Double;
+    Numbers, Filled: Integer;
+  end;
+
+  { one group of rows or columns: the items of its levels }
+  TGroup = class
+    Items: array of string;
+  end;
+
+function CompareGroups(a, b: Pointer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(TGroup(a).Items) do
+  begin
+    Result := CompareItems(TGroup(a).Items[i], TGroup(b).Items[i]);
+    if Result <> 0 then exit;
+  end;
+  Result := 0;
+end;
+
+function GroupKey(const items: array of string; levels: Integer): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to levels - 1 do Result := Result + AnsiLowerCase(items[i]) + #1;
+end;
+
+function PivotCompute(book: TWorkbook; const def: TPivotDef; out grid: TPivotGrid): string;
+var
+  src: TSheet;
+  names: TStringArray;
+  rowCols, colCols, valCols, filterCols: array of Integer;
+  hidden: array of TStringList;
+  rowGroups, colGroups: TList;
+  rowSeen, colSeen, sums: TStringList;
+  figures: array of TFigures;
+  nr, nc, nv, headRows, labelCols, dataCols, totalRows, i, j, k, r, at, level, line: Integer;
+  g: TGroup;
+  cell: TCell;
+  d: Double;
+  keep: Boolean;
+  items: array of string;
+
+  procedure Column(var cols: array of Integer; k: Integer; const field: string);
+  begin
+    cols[k] := FieldColumn(names, def, field);
+    if (cols[k] = 0) and (Result = '') then Result := 'The source has no column "' + field + '".';
+  end;
+
+  procedure Group(const cols: array of Integer; r: Integer; seen: TStringList; groups: TList; out found: TGroup);
+  var
+    i, p: Integer;
+    key: string;
+  begin
+    found := TGroup.Create;
+    SetLength(found.Items, Length(cols));
+    for i := 0 to High(cols) do found.Items[i] := AutoText(src, r, cols[i]);
+    key := GroupKey(found.Items, Length(cols));
+    if seen.Find(key, p) then
+    begin
+      found.Free;
+      found := TGroup(seen.Objects[p]);
+    end
+    else
+    begin
+      seen.AddObject(key, found);
+      groups.Add(found);
+    end;
+  end;
+
+  { the figures of the rows of a group (the first rowLevels of the row items) in a column group ('*' all of them) }
+  procedure Add(const rowKey, colKey: string; v: Integer; cell: TCell);
+  var
+    key: string;
+    p, at: Integer;
+    d: Double;
+  begin
+    if (cell = nil) or (cell.Raw = '') then exit;
+    key := rowKey + #2 + colKey + #2 + IntToStr(v);
+    if sums.Find(key, p) then at := PtrInt(sums.Objects[p])
+    else
+    begin
+      at := Length(figures);
+      SetLength(figures, at + 1);
+      figures[at] := Default(TFigures);
+      sums.AddObject(key, TObject(PtrInt(at)));
+    end;
+    Inc(figures[at].Filled);
+    if not CellNumber(cell, d) then exit;
+    if (figures[at].Numbers = 0) or (d < figures[at].Low) then figures[at].Low := d;
+    if (figures[at].Numbers = 0) or (d > figures[at].High) then figures[at].High := d;
+    figures[at].Sum := figures[at].Sum + d;
+    Inc(figures[at].Numbers);
+  end;
+
+  procedure PutText(r, c: Integer; const s: string; bold: Boolean);
+  begin
+    grid[r][c].Kind := pcText;
+    grid[r][c].Text := s;
+    grid[r][c].Bold := bold;
+  end;
+
+  { an item as a label: a number stays a number }
+  procedure PutItem(r, c: Integer; const s: string; col: Integer; bold: Boolean);
+  var
+    x: Double;
+    fs: TFormatSettings;
+  begin
+    fs := DefaultFormatSettings;
+    fs.DecimalSeparator := '.';
+    if s = '' then PutText(r, c, '(blank)', bold)
+    else if TryStrToFloat(s, x, fs) then
+    begin
+      grid[r][c].Kind := pcNumber;
+      grid[r][c].Num := x;
+      grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, col).NumFmt;
+      grid[r][c].Bold := bold;
+    end
+    else PutText(r, c, s, bold);
+  end;
+
+  procedure PutFigure(r, c: Integer; const rowKey, colKey: string; v: Integer; bold: Boolean);
+  var
+    p: Integer;
+    f: TFigures;
+    func: TPivotFunc;
+    x: Double;
+  begin
+    grid[r][c].Bold := bold;
+    if not sums.Find(rowKey + #2 + colKey + #2 + IntToStr(v), p) then exit;
+    f := figures[PtrInt(sums.Objects[p])];
+    func := def.Values[v].Func;
+    if (func in [pfAverage, pfMin, pfMax]) and (f.Numbers = 0) then exit;
+    case func of
+      pfSum: x := f.Sum;
+      pfCount: x := f.Filled;
+      pfAverage: x := f.Sum / f.Numbers;
+      pfMin: x := f.Low;
+    else
+      x := f.High;
+    end;
+    grid[r][c].Kind := pcNumber;
+    grid[r][c].Num := x;
+    if func <> pfCount then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, valCols[v]).NumFmt;
+  end;
+
+  function ValueTitle(v: Integer): string;
+  begin
+    Result := PivotFuncNames[def.Values[v].Func] + ' of ' + def.Values[v].Field;
+  end;
+
+  { the figures of row r of the grid, for the row group key }
+  procedure FigureRow(r: Integer; const rowKey: string; bold: Boolean);
+  var
+    c, v: Integer;
+  begin
+    if nc = 0 then
+    begin
+      for v := 0 to nv - 1 do PutFigure(r, labelCols + v, rowKey, '*', v, bold);
+      exit;
+    end;
+    for c := 0 to colGroups.Count - 1 do
+      for v := 0 to nv - 1 do
+        PutFigure(r, labelCols + c * nv + v, rowKey, GroupKey(TGroup(colGroups[c]).Items, nc), v, bold);
+    for v := 0 to nv - 1 do PutFigure(r, labelCols + colGroups.Count * nv + v, rowKey, '*', v, True);
+  end;
+
+  { how many items of the group at i are those of the one before it }
+  function SameAs(groups: TList; i, levels: Integer): Integer;
+  begin
+    Result := 0;
+    if i = 0 then exit;
+    while (Result < levels) and AnsiSameText(TGroup(groups[i]).Items[Result], TGroup(groups[i - 1]).Items[Result]) do Inc(Result);
+  end;
+
+begin
+  Result := '';
+  grid := nil;
+  src := book.ById(def.SourceSheet);
+  if src = nil then exit('The data of this pivot table is gone.');
+  if def.SR2 <= def.SR1 then exit('The source needs a row of headings and data below it.');
+  names := PivotFieldNames(src, def.SR1, def.SC1, def.SR2, def.SC2);
+  nr := Length(def.RowFields);
+  nc := Length(def.ColFields);
+  nv := Length(def.Values);
+  if nv = 0 then exit('Choose at least one value to total.');
+  SetLength(rowCols, nr);
+  SetLength(colCols, nc);
+  SetLength(valCols, nv);
+  SetLength(filterCols, Length(def.Filters));
+  for i := 0 to nr - 1 do Column(rowCols, i, def.RowFields[i]);
+  for i := 0 to nc - 1 do Column(colCols, i, def.ColFields[i]);
+  for i := 0 to nv - 1 do Column(valCols, i, def.Values[i].Field);
+  for i := 0 to High(def.Filters) do Column(filterCols, i, def.Filters[i].Field);
+  if Result <> '' then exit;
+  figures := nil;
+  rowGroups := TList.Create;
+  colGroups := TList.Create;
+  rowSeen := TStringList.Create;
+  colSeen := TStringList.Create;
+  sums := TStringList.Create;
+  SetLength(hidden, Length(def.Filters));
+  try
+    rowSeen.Sorted := True; rowSeen.CaseSensitive := True;
+    colSeen.Sorted := True; colSeen.CaseSensitive := True;
+    sums.Sorted := True; sums.CaseSensitive := True;
+    for i := 0 to High(def.Filters) do
+    begin
+      hidden[i] := TStringList.Create;
+      hidden[i].StrictDelimiter := True;
+      hidden[i].Delimiter := #10;
+      hidden[i].QuoteChar := #0;
+      hidden[i].DelimitedText := def.Filters[i].Hidden;
+      if def.Filters[i].Hidden = '' then hidden[i].Add('');
+    end;
+    for r := def.SR1 + 1 to def.SR2 do
+    begin
+      { a row with nothing in it is no data }
+      keep := False;
+      for j := def.SC1 to def.SC2 do
+      begin
+        cell := src.Find(r, j);
+        if (cell <> nil) and (cell.Raw <> '') then keep := True;
+      end;
+      for i := 0 to High(def.Filters) do
+        for k := 0 to hidden[i].Count - 1 do
+          if AnsiSameText(hidden[i][k], AutoText(src, r, filterCols[i])) then keep := False;
+      if not keep then Continue;
+      items := nil;
+      if nr > 0 then begin Group(rowCols, r, rowSeen, rowGroups, g); items := g.Items; end;
+      if nc > 0 then Group(colCols, r, colSeen, colGroups, g);
+      for i := 0 to nv - 1 do
+      begin
+        cell := src.Find(r, valCols[i]);
+        for level := 0 to nr do
+        begin
+          { the grand total (level 0), each subtotal and the row itself }
+          if nc > 0 then Add(GroupKey(items, level), GroupKey(g.Items, nc), i, cell);
+          Add(GroupKey(items, level), '*', i, cell);
+        end;
+      end;
+      if Int64(Max(1, rowGroups.Count)) * Max(1, colGroups.Count) * nv > MaxPivotCells then
+        exit('The table would be too large: put fewer fields in Rows and Columns.');
+    end;
+    rowGroups.Sort(@CompareGroups);
+    colGroups.Sort(@CompareGroups);
+
+    { the shape: headings, a line a row group with subtotals after the outer groups, a grand total }
+    labelCols := Max(1, nr);
+    if nc = 0 then begin headRows := 1; dataCols := nv; end
+    else begin headRows := nc + 1; dataCols := (colGroups.Count + 1) * nv; end;
+    totalRows := headRows + 1;
+    if nr > 0 then
+    begin
+      Inc(totalRows, rowGroups.Count);
+      for i := 0 to rowGroups.Count - 1 do
+      begin
+        level := 0;
+        if i < rowGroups.Count - 1 then level := SameAs(rowGroups, i + 1, nr);
+        if level < nr - 1 then Inc(totalRows, nr - 1 - level);
+      end;
+    end
+    else Dec(totalRows);                 { without row fields the grand total is the only line }
+    if nr = 0 then totalRows := headRows + 1;
+    if Int64(totalRows) * (labelCols + dataCols) > MaxPivotCells then
+      exit('The table would be too large: put fewer fields in Rows and Columns.');
+    SetLength(grid, totalRows, labelCols + dataCols);
+
+    { headings }
+    for i := 0 to nr - 1 do PutText(headRows - 1, i, def.RowFields[i], True);
+    if nc = 0 then
+      for i := 0 to nv - 1 do PutText(0, labelCols + i, ValueTitle(i), True)
+    else
+    begin
+      for i := 0 to nc - 1 do PutText(i, 0, def.ColFields[i], True);
+      for j := 0 to colGroups.Count - 1 do
+      begin
+        for i := SameAs(colGroups, j, nc) to nc - 1 do
+          PutItem(i, labelCols + j * nv, TGroup(colGroups[j]).Items[i], colCols[i], True);
+        for k := 0 to nv - 1 do PutText(headRows - 1, labelCols + j * nv + k, ValueTitle(k), True);
+      end;
+      PutText(0, labelCols + colGroups.Count * nv, 'Total', True);
+      for k := 0 to nv - 1 do PutText(headRows - 1, labelCols + colGroups.Count * nv + k, ValueTitle(k), True);
+      { the names of the column fields share their rows with the row headings }
+      if nr > 0 then
+        for i := 0 to nr - 1 do PutText(headRows - 1, i, def.RowFields[i], True);
+    end;
+
+    { the body }
+    line := headRows;
+    if nr > 0 then
+      for i := 0 to rowGroups.Count - 1 do
+      begin
+        g := TGroup(rowGroups[i]);
+        for at := Min(SameAs(rowGroups, i, nr), nr - 1) to nr - 1 do PutItem(line, at, g.Items[at], rowCols[at], False);
+        FigureRow(line, GroupKey(g.Items, nr), False);
+        Inc(line);
+        level := 0;
+        if i < rowGroups.Count - 1 then level := SameAs(rowGroups, i + 1, nr);
+        { the groups that end here, the innermost first }
+        for at := nr - 1 downto level + 1 do
+        begin
+          { spelt as at the start of the group, where it is shown }
+          level := i;
+          while (level > 0) and (SameAs(rowGroups, level, at) >= at) do Dec(level);
+          if g.Items[at - 1] = '' then PutText(line, at - 1, '(blank) total', True)
+          else PutText(line, at - 1, TGroup(rowGroups[level]).Items[at - 1] + ' total', True);
+          FigureRow(line, GroupKey(g.Items, at), True);
+          Inc(line);
+        end;
+      end;
+    PutText(line, 0, 'Grand total', True);
+    FigureRow(line, '', True);
+  finally
+    for i := 0 to High(hidden) do hidden[i].Free;
+    for i := 0 to rowGroups.Count - 1 do TObject(rowGroups[i]).Free;
+    for i := 0 to colGroups.Count - 1 do TObject(colGroups[i]).Free;
+    rowGroups.Free;
+    colGroups.Free;
+    rowSeen.Free;
+    colSeen.Free;
+    sums.Free;
+  end;
+end;
+
+function Filled(sh: TSheet; r, c: Integer): Boolean;
+var
+  cell: TCell;
+begin
+  cell := sh.Find(r, c);
+  Result := (cell <> nil) and (cell.Raw <> '');
+end;
+
+function PivotOverwrites(sh: TSheet; const def: TPivotDef; const grid: TPivotGrid): Integer;
+var
+  i, j: Integer;
+begin
+  Result := 0;
+  for i := 0 to High(grid) do
+    for j := 0 to High(grid[i]) do
+      if ((i >= def.Rows) or (j >= def.Cols)) and Filled(sh, def.R + i, def.C + j) then Inc(Result);
+end;
+
+{ the looks a table gives its cells are its own: they go with it }
+procedure PivotClear(sh: TSheet; const def: TPivotDef);
+var
+  i, j: Integer;
+  st: TCellStyle;
+begin
+  for i := 0 to def.Rows - 1 do
+    for j := 0 to def.Cols - 1 do
+    begin
+      sh.Remove(def.R + i, def.C + j);
+      st := sh.Layout.StyleOf(def.R + i, def.C + j);
+      if st.Bold or (st.NumFmt <> '') then
+      begin
+        st.Bold := False;
+        st.NumFmt := '';
+        sh.Layout.SetStyle(def.R + i, def.C + j, st);
+      end;
+    end;
+end;
+
+function PivotWrite(sh: TSheet; var def: TPivotDef; const grid: TPivotGrid): string;
+var
+  i, j, h, w: Integer;
+  st: TCellStyle;
+  cell: TPivotCell;
+  need: Double;
+begin
+  Result := '';
+  h := Length(grid);
+  if h = 0 then exit('There is nothing to show.');
+  w := Length(grid[0]);
+  if (def.R + h - 1 > MaxRow) or (def.C + w - 1 > MaxCol) then
+    exit('The table (' + IntToStr(h) + ' rows by ' + IntToStr(w) + ' columns) does not fit on the sheet here.');
+  PivotClear(sh, def);
+  for i := 0 to h - 1 do
+    for j := 0 to w - 1 do
+    begin
+      cell := grid[i][j];
+      case cell.Kind of
+        pcText: sh.Put(def.R + i, def.C + j, '''' + cell.Text);
+        pcNumber: sh.Put(def.R + i, def.C + j, NumToRaw(cell.Num));
+      else
+        sh.Remove(def.R + i, def.C + j);
+      end;
+      st := sh.Layout.StyleOf(def.R + i, def.C + j);
+      if (st.Bold <> cell.Bold) or (st.NumFmt <> cell.NumFmt) then
+      begin
+        st.Bold := cell.Bold;
+        st.NumFmt := cell.NumFmt;
+        sh.Layout.SetStyle(def.R + i, def.C + j, st);
+      end;
+    end;
+  def.Rows := h;
+  def.Cols := w;
+  { columns are widened for what was filled, never narrowed }
+  for j := 0 to w - 1 do
+  begin
+    need := 0;
+    for i := 0 to h - 1 do
+      if grid[i][j].Kind = pcText then need := Max(need, Length(UTF8Decode(grid[i][j].Text)) * 6.5 + 10)
+      else if grid[i][j].Kind = pcNumber then need := Max(need, Length(NumToRaw(grid[i][j].Num)) * 6 + 10);
+    need := Min(need, 240);
+    if need > sh.Layout.ColWidth(def.C + j) then sh.Layout.SetColWidth(def.C + j, need);
+  end;
+end;
+
+end.

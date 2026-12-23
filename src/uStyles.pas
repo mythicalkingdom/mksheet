@@ -106,6 +106,28 @@ type
   end;
   TKeptItems = array of TKeptItem;
 
+  { A pivot table: totals of a block of data (Source, whose first row names the fields) grouped by the items of the row
+    and column fields.  The result is ordinary cells from (R, C); Rows and Cols are the block filled last (0: not yet).
+    Fields are known by their headings, so that columns may be moved. }
+  TPivotFunc = (pfSum, pfCount, pfAverage, pfMin, pfMax);
+  TPivotValue = record
+    Field: string;
+    Func: TPivotFunc;
+  end;
+  TPivotFilter = record
+    Field: string;
+    Hidden: string;                         { the items left out, separated by #10; '' for an empty one }
+  end;
+  TPivotDef = record
+    Name: string;
+    SourceSheet, SR1, SC1, SR2, SC2: Integer;   { SourceSheet 0: the block is gone }
+    R, C, Rows, Cols: Integer;
+    RowFields, ColFields: array of string;
+    Values: array of TPivotValue;
+    Filters: array of TPivotFilter;
+  end;
+  TPivotDefArray = array of TPivotDef;
+
   { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length,
     4 date (V1 and V2 written 2026-12-31), 5 any value (only a message when the cell is selected);
     Op (not for a list) 0 between V1 and V2, 1 not between, 2 equal, 3 not equal, 4 greater than, 5 less than,
@@ -230,6 +252,7 @@ type
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapConds(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapValsNotes(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapPivots(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapAnchors(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
   public
     Styles: TStyleTable;
@@ -240,6 +263,7 @@ type
     AutoCols: array of Integer;
     AutoVals: array of string;
     Kept: TKeptItems;               { from an Excel file; only written back }
+    Pivots: TPivotDefArray;         { a changed array is a new one (SetLength), as Undo holds the old }
     CodeName: string;               { the name macros know the sheet by }
     DefaultColWidth: Double;        { points }
     DefaultRowHeight: Double;
@@ -286,6 +310,7 @@ type
     function NoteItem(i: Integer): TNote;
     function NoteAt(r, c: Integer): string;          { '' when there is none }
     procedure SetNote(r, c: Integer; const text: string);   { '' removes it }
+    function PivotAt(r, c: Integer): Integer;   { the pivot table whose block holds the cell, or -1 }
     { database queries of this sheet; their first cells and same-sheet parameter cells move with rows and columns }
     function QueryCount: Integer;
     function Query(i: Integer): TQueryDef;
@@ -488,6 +513,7 @@ begin
   SetLength(FCharts, 0);
   Kept := nil;
   CodeName := '';
+  Pivots := nil;
   FreezeRows := 0;
   FreezeCols := 0;
 end;
@@ -800,6 +826,50 @@ begin
   Result := colAbs + letters + rowAbs + IntToStr(r);
 end;
 
+function TSheetLayout.PivotAt(r, c: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Pivots) do
+    if (r >= Pivots[i].R) and (c >= Pivots[i].C) and (r < Pivots[i].R + Max(1, Pivots[i].Rows)) and
+       (c < Pivots[i].C + Max(1, Pivots[i].Cols)) then exit(i);
+  Result := -1;
+end;
+
+{ a pivot table goes with its first cell; its block grows and shrinks with rows and columns inside it (the source is
+  moved with the charts' data) }
+procedure TSheetLayout.RemapPivots(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, n, start, size, gone: Integer;
+  moved: TPivotDefArray;
+  q: TPivotDef;
+begin
+  moved := nil;
+  n := 0;
+  for i := 0 to High(Pivots) do
+  begin
+    q := Pivots[i];
+    if isRow then begin start := q.R; size := q.Rows; end else begin start := q.C; size := q.Cols; end;
+    if not del then
+    begin
+      if (at > start) and (at < start + size) then Inc(size, count);
+      if start >= at then Inc(start, count);
+    end
+    else
+    begin
+      if (start >= at) and (start <= last) then continue;
+      gone := Min(last, start + size - 1) - Max(at, start) + 1;
+      if gone > 0 then Dec(size, gone);
+      start := MovedLine(start, at, count, del, last);
+    end;
+    if isRow then begin q.R := start; q.Rows := size; end else begin q.C := start; q.Cols := size; end;
+    SetLength(moved, n + 1);
+    moved[n] := q;
+    Inc(n);
+  end;
+  Pivots := moved;
+end;
+
 { a query goes with its first cell; rows or columns put inside its block make the block larger }
 procedure TSheetLayout.RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
 var
@@ -1061,7 +1131,22 @@ procedure TSheetLayout.ShiftChartData(sheetId: Integer; isRow: Boolean; at, coun
 
 var
   i, j: Integer;
+  ref: TChartRef;
+  moved: TPivotDefArray;
 begin
+  if Pivots <> nil then
+  begin
+    moved := Copy(Pivots);
+    for i := 0 to High(moved) do
+    begin
+      if moved[i].SourceSheet <> sheetId then Continue;
+      ref := ChartRef(sheetId, moved[i].SR1, moved[i].SC1, moved[i].SR2, moved[i].SC2);
+      Shift(ref);
+      if ref.R1 = 0 then moved[i].SourceSheet := 0
+      else begin moved[i].SR1 := ref.R1; moved[i].SC1 := ref.C1; moved[i].SR2 := ref.R2; moved[i].SC2 := ref.C2; end;
+    end;
+    Pivots := moved;
+  end;
   for i := 0 to High(FCharts) do
   begin
     Shift(FCharts[i].Categories);
@@ -1412,6 +1497,7 @@ begin
   RemapMerges(isRow, at, count, False, 0);
   RemapConds(isRow, at, count, False, 0);
   RemapValsNotes(isRow, at, count, False, 0);
+  RemapPivots(isRow, at, count, False, 0);
   RemapQueries(isRow, at, count, False, 0);
   RemapRuns(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
@@ -1444,6 +1530,7 @@ begin
   RemapMerges(isRow, first, n, True, last);
   RemapConds(isRow, first, n, True, last);
   RemapValsNotes(isRow, first, n, True, last);
+  RemapPivots(isRow, first, n, True, last);
   RemapQueries(isRow, first, n, True, last);
   RemapRuns(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);

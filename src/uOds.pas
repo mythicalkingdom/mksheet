@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -829,6 +829,71 @@ begin
   end;
 end;
 
+const
+  OdsPivotFuncs: array[TPivotFunc] of string = ('sum', 'count', 'average', 'min', 'max');
+
+{ pivot tables, as ODF's data pilot tables }
+function PivotTablesXml(book: TWorkbook): string;
+var
+  i, k, j, m, n: Integer;
+  d: TPivotDef;
+  src: TSheet;
+  names: TStringArray;
+  sn, on: string;
+  cond: string;
+  hide: TStringArray;
+
+  function Addr(const sheet: string; r, c: Integer): string;
+  begin
+    Result := sheet + '.' + ColName(c) + IntToStr(r);
+  end;
+
+  function Field(const name, orientation, extra: string): string;
+  begin
+    Result := '<table:data-pilot-field table:source-field-name="' + XmlEsc(name) + '" table:orientation="' + orientation +
+      '" table:used-hierarchy="0"' + extra + '/>';
+  end;
+
+begin
+  Result := '';
+  n := 0;
+  for i := 0 to book.Count - 1 do
+    for k := 0 to High(book[i].Layout.Pivots) do
+    begin
+      d := book[i].Layout.Pivots[k];
+      src := book.ById(d.SourceSheet);
+      if src = nil then Continue;
+      Inc(n);
+      on := OdsPlainSheet(book.Names[i]);
+      sn := OdsPlainSheet(book.Names[book.IndexOf(src)]);
+      names := PivotFieldNames(src, d.SR1, d.SC1, d.SR2, d.SC2);
+      Result := Result + '<table:data-pilot-table table:name="' + XmlEsc(d.Name) + '" table:target-range-address="' +
+        XmlEsc(Addr(on, d.R, d.C) + ':' + Addr(on, d.R + Max(1, d.Rows) - 1, d.C + Max(1, d.Cols) - 1)) +
+        '"><table:source-cell-range table:cell-range-address="' + XmlEsc(Addr(sn, d.SR1, d.SC1) + ':' + Addr(sn, d.SR2, d.SC2)) + '">';
+      { the items left out }
+      cond := '';
+      for j := 0 to High(d.Filters) do
+        for m := 0 to High(names) do
+          if SameText(names[m], d.Filters[j].Field) then
+          begin
+            hide := d.Filters[j].Hidden.Split([#10]);
+            if Length(hide) = 0 then hide := [''];
+            for on in hide do
+              if on = '' then cond := cond + '<table:filter-condition table:field-number="' + IntToStr(m) + '" table:value="" table:operator="!empty"/>'
+              else cond := cond + '<table:filter-condition table:field-number="' + IntToStr(m) + '" table:value="' + XmlEsc(on) + '" table:operator="!="/>';
+          end;
+      if cond <> '' then Result := Result + '<table:filter><table:filter-and>' + cond + '</table:filter-and></table:filter>';
+      Result := Result + '</table:source-cell-range>';
+      for j := 0 to High(d.RowFields) do Result := Result + Field(d.RowFields[j], 'row', '');
+      for j := 0 to High(d.ColFields) do Result := Result + Field(d.ColFields[j], 'column', '');
+      for j := 0 to High(d.Values) do
+        Result := Result + Field(d.Values[j].Field, 'data', ' table:function="' + OdsPivotFuncs[d.Values[j].Func] + '"');
+      if Length(d.Values) > 1 then Result := Result + Field('', 'column', ' table:is-data-layout-field="true"');
+      Result := Result + '</table:data-pilot-table>';
+    end;
+  if Result <> '' then Result := '<table:data-pilot-tables>' + Result + '</table:data-pilot-tables>';
+end;
+
 { AutoFilter ranges (the buttons; what is hidden is saved with the rows) and database queries }
 function DatabaseRangesXml(book: TWorkbook): string;
 var
@@ -1477,6 +1542,7 @@ begin
     for i := 0 to book.Count - 1 do WriteSheet(mc, book, book[i], book.Names[i], names, i, objects);
     PutString(mc, BookNamesXml(book));
     PutString(mc, DatabaseRangesXml(book));
+    PutString(mc, PivotTablesXml(book));
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
@@ -2708,6 +2774,142 @@ begin
 end;
 
 { the AutoFilter ranges of the workbook }
+procedure ReadPivotTables(book: TWorkbook; ss: TDOMNode);
+var
+  list, t, src, f, filt: TDOMNode;
+  d: TPivotDef;
+  home, i, r2, c2, n: Integer;
+  names: TStringArray;
+  data: TSheet;
+  s, fn: string;
+  func: TPivotFunc;
+  conds: TStringList;
+
+  function Range(const addr: string; out sheet: Integer; out r1, c1, r2, c2: Integer): Boolean;
+  var
+    p, i: Integer;
+    sa, sb: string;
+  begin
+    Result := False;
+    sheet := -1;
+    p := Pos(':', addr);
+    if (p = 0) or not ParseOdsAddr(Copy(addr, 1, p - 1), sa, r1, c1) or not ParseOdsAddr(Copy(addr, p + 1, MaxInt), sb, r2, c2) then exit;
+    for i := 0 to book.Count - 1 do
+      if SameText(book.Names[i], sa) then sheet := i;
+    Result := sheet >= 0;
+  end;
+
+  procedure Hide(const field, item: string);
+  var
+    i, n: Integer;
+  begin
+    n := Length(d.Filters);
+    for i := 0 to n - 1 do
+      if SameText(d.Filters[i].Field, field) then
+      begin
+        d.Filters[i].Hidden := d.Filters[i].Hidden + #10 + item;
+        exit;
+      end;
+    SetLength(d.Filters, n + 1);
+    d.Filters[n].Field := field;
+    d.Filters[n].Hidden := item;
+  end;
+
+  { every filter condition below a node }
+  procedure Conditions(n: TDOMNode);
+  var
+    c: TDOMNode;
+    k: Integer;
+    op: string;
+  begin
+    c := n.FirstChild;
+    while c <> nil do
+    begin
+      if c.NodeName = 'table:filter-condition' then
+      begin
+        k := StrToIntDef(Attr(c, 'table:field-number'), -1);
+        op := Attr(c, 'table:operator');
+        if (k >= 0) and (k <= High(names)) then
+          if op = '!=' then Hide(names[k], Attr(c, 'table:value'))
+          else if op = '!empty' then Hide(names[k], '');
+      end
+      else if c.NodeType = ELEMENT_NODE then Conditions(c);
+      c := c.NextSibling;
+    end;
+  end;
+
+  { LibreOffice keeps the items left out with the field }
+  procedure Members(n: TDOMNode; const field: string);
+  var
+    c: TDOMNode;
+  begin
+    c := n.FirstChild;
+    while c <> nil do
+    begin
+      if (c.NodeName = 'table:data-pilot-member') and (Attr(c, 'table:display') = 'false') then Hide(field, Attr(c, 'table:name'))
+      else if c.NodeType = ELEMENT_NODE then Members(c, field);
+      c := c.NextSibling;
+    end;
+  end;
+
+begin
+  list := ss.FindNode('table:data-pilot-tables');
+  if list = nil then exit;
+  t := list.FirstChild;
+  while t <> nil do
+  begin
+    src := nil;
+    if t.NodeName = 'table:data-pilot-table' then src := t.FindNode('table:source-cell-range');
+    if src <> nil then
+    begin
+      d := Default(TPivotDef);
+      d.Name := Attr(t, 'table:name');
+      if Range(Attr(src, 'table:cell-range-address'), i, d.SR1, d.SC1, d.SR2, d.SC2) then
+      begin
+        data := book[i];
+        d.SourceSheet := data.SheetId;
+        if Range(Attr(t, 'table:target-range-address'), home, d.R, d.C, r2, c2) then
+        begin
+          if (r2 > d.R) or (c2 > d.C) then
+          begin
+            d.Rows := r2 - d.R + 1;
+            d.Cols := c2 - d.C + 1;
+          end;
+          names := PivotFieldNames(data, d.SR1, d.SC1, d.SR2, d.SC2);
+          filt := src.FindNode('table:filter');
+          if filt <> nil then Conditions(filt);
+          f := t.FirstChild;
+          while f <> nil do
+          begin
+            if (f.NodeName = 'table:data-pilot-field') and (Attr(f, 'table:is-data-layout-field') <> 'true') then
+            begin
+              fn := Attr(f, 'table:source-field-name');
+              s := Attr(f, 'table:orientation');
+              if s = 'row' then Insert(fn, d.RowFields, Length(d.RowFields))
+              else if s = 'column' then Insert(fn, d.ColFields, Length(d.ColFields))
+              else if s = 'data' then
+              begin
+                n := Length(d.Values);
+                SetLength(d.Values, n + 1);
+                d.Values[n].Field := fn;
+                d.Values[n].Func := pfSum;
+                for func := Low(TPivotFunc) to High(TPivotFunc) do
+                  if Attr(f, 'table:function') = OdsPivotFuncs[func] then d.Values[n].Func := func;
+              end;
+              Members(f, fn);
+            end;
+            f := f.NextSibling;
+          end;
+          n := Length(book[home].Layout.Pivots);
+          SetLength(book[home].Layout.Pivots, n + 1);
+          book[home].Layout.Pivots[n] := d;
+        end;
+      end;
+    end;
+    t := t.NextSibling;
+  end;
+end;
+
 procedure ReadDatabaseRanges(book: TWorkbook; ss: TDOMNode);
 var
   list, d: TDOMNode;
@@ -3084,6 +3286,7 @@ begin
         ReadValidationsJson(book[i], Attr(TDOMNode(tables[i]), 'mk:validations'));
       end;
     ReadDatabaseRanges(book, ss);
+    ReadPivotTables(book, ss);
     for i := 0 to tables.Count - 1 do ReadCharts(book, book[i], TDOMNode(tables[i]), sink);
     ReadNames(book, nil, ss.FindNode('table:named-expressions'));
     if sink.Get('settings.xml') <> nil then
