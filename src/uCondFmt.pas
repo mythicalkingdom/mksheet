@@ -486,6 +486,7 @@ begin
               if (d > at[k]) or (orEqual[k] and (d = at[k])) then Result.Icon := k;
             end
             else if t >= IconPercent(IconCount(q.IconSet), k) / 100 then Result.Icon := k;
+          if q.Reverse then Result.Icon := IconCount(q.IconSet) - 1 - Result.Icon;
         end;
     end;
   end;

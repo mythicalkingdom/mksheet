@@ -354,6 +354,13 @@ begin
 end;
 
 { the rules that look at the numbers of a range: colour scale, data bar, icon set }
+function OdsFlags(const q: TCondRule): string;
+begin
+  Result := '';
+  if q.HideValue then Result := ' calcext:show-value="false"';
+  if q.Reverse then Result := Result + ' calcext:reverse="true"';
+end;
+
 function CondVisualXml(const q: TCondRule): string;
 
   function Stop(const tag, kind: string; value, color: Integer): string;
@@ -401,11 +408,11 @@ begin
       exit(Result + Own('color-scale-entry', k - 1, q.High) + '</calcext:color-scale>');
     end;
     if (q.Op = coBar) and (k = 2) then
-      exit('<calcext:data-bar calcext:positive-color="' + ColorToText(q.Low) + '" calcext:negative-color="#ff0000" calcext:axis-color="#000000">' +
+      exit('<calcext:data-bar' + OdsFlags(q) + ' calcext:positive-color="' + ColorToText(q.Low) + '" calcext:negative-color="#ff0000" calcext:axis-color="#000000">' +
         Own('formatting-entry', 0, -1) + Own('formatting-entry', 1, -1) + '</calcext:data-bar>');
     if (q.Op = coIcons) and (k = IconCount(q.IconSet)) then
     begin
-      Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '">';
+      Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '"' + OdsFlags(q) + '>';
       for k := 0 to IconCount(q.IconSet) - 1 do Result := Result + Own('formatting-entry', k, -1);
       exit(Result + '</calcext:icon-set>');
     end;
@@ -420,11 +427,11 @@ begin
         Result := Result + Stop('color-scale-entry', 'maximum', 0, q.High) + '</calcext:color-scale>';
       end;
     coBar:
-      Result := '<calcext:data-bar calcext:positive-color="' + ColorToText(q.Low) + '" calcext:negative-color="#ff0000" calcext:axis-color="#000000">' +
+      Result := '<calcext:data-bar' + OdsFlags(q) + ' calcext:positive-color="' + ColorToText(q.Low) + '" calcext:negative-color="#ff0000" calcext:axis-color="#000000">' +
         Stop('formatting-entry', 'auto-minimum', 0, -1) + Stop('formatting-entry', 'auto-maximum', 0, -1) + '</calcext:data-bar>';
   else
   begin
-    Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '">';
+    Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '"' + OdsFlags(q) + '>';
     for k := 0 to IconCount(q.IconSet) - 1 do Result := Result + Stop('formatting-entry', 'percent', IconPercent(IconCount(q.IconSet), k), -1);
     Result := Result + '</calcext:icon-set>';
   end;
@@ -2820,6 +2827,8 @@ var
 begin
   name := UTF8Encode(c.NodeName);
   Result := True;
+  q.HideValue := Attr(c, 'calcext:show-value') = 'false';
+  q.Reverse := Attr(c, 'calcext:reverse') = 'true';
   if name = 'calcext:color-scale' then
   begin
     n := 0;

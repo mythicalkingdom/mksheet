@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps;
+uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils;
 
 const
   NsMain = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';

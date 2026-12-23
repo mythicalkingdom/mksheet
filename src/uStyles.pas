@@ -82,6 +82,8 @@ type
       the type min, max, num, percent, percentile or formula, with '>' before it where the value itself is not enough;
       '' the usual }
     Stops: string;
+    Reverse: Boolean;                       { icons in the opposite order }
+    HideValue: Boolean;                     { a bar or icons without the number (kept for Excel; still shown here) }
   end;
 
   { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length,

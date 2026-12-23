@@ -28,6 +28,15 @@ interface
 uses Classes, SysUtils, uSheet, uFormula, uStyles;
 
 type
+  { a name of an Excel file that means nothing here (a constant, a calculation): held so that saving as .xlsx writes it
+    back.  In Text the sheets are written as #1number#1, so that they may be renamed; Sheet is the number of the sheet it
+    belongs to, 0 for the whole book. }
+  TKeptName = record
+    Name, Text, Comment: string;
+    Hidden: Boolean;
+    Sheet: Integer;
+  end;
+
   TWorkbook = class(TSheetDirectory)
   private
     FSheets: TList;
@@ -40,6 +49,7 @@ type
     function GetName(i: Integer): string;
     procedure Retext;
   public
+    KeptNames: array of TKeptName;
     { raised on every change of the sheet list, name or order (the calculator rebuilds its index) }
     Version: Cardinal;
     { the styles of all the sheets (a style has the same number on every sheet) }

@@ -41,7 +41,7 @@ begin
   calc := TCalc.CreateBook(b);
   calc.Recalc;
   for c := 0 to High(want) do
-    if (Pos('LibreOffice', what) = 0) or not (c + 1 in [2, 3, 5]) then
+    if (Pos('LibreOffice', what) = 0) or not (c + 1 in [2, 3, 5, 10]) then
     Check(Marks(b[0], calc, c + 1) = want[c], what + ' column ' + IntToStr(c + 1) + ': ' + Marks(b[0], calc, c + 1) + ' not ' + want[c]);
   calc.Free;
 end;
@@ -51,8 +51,17 @@ var
   s: TSheet;
   i, r: Integer;
   lo, out_: string;
-  want: array[0..8] of string;
+  want: array[0..9] of string;
   calc: TCalc;
+  q: TCondRule;
+
+function HasHidden(sh: TSheet): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to sh.Layout.CondCount - 1 do Result := Result or sh.Layout.Cond(i).HideValue;
+end;
 
 procedure Reload(const name, what: string);
 var
@@ -64,6 +73,8 @@ begin
   if ExtractFileExt(name) = '.ods' then LoadOds(w, name) else LoadXlsx(w, name, left);
   Check(left.Count = 0, what + ': nothing left out ' + left.CommaText);
   Behaves(w, what, want);
+  if Pos('LibreOffice', what) = 0 then
+    Check(HasHidden(w[0]), what + ': the hidden numbers are remembered');
   left.Free;
   w.Free;
 end;
@@ -108,11 +119,16 @@ begin
   want[4] := '0011111122';
   want[5] := '0011111112';
   want[6] := '0112233444';
+  q := NewCondRule(NormRange(1, 10, 10, 10), coIcons, '', '');
+  q.IconSet := 0; q.Reverse := True; q.HideValue := True;
+  s.Layout.AddCond(q);
+  for r := 1 to 10 do s.Put(r, 10, IntToStr(r));
   calc := TCalc.CreateBook(b);
   calc.Recalc;
   want[7] := Marks(s, calc, 8);
   Check((Copy(want[7], 1, 7) = 'FFFFFF ') and (Pos('000000 0', want[7] + '0') > 0), 'the scale runs from 5 to 6: ' + want[7]);
   want[8] := '0000000000';
+  want[9] := '2221111000';
   calc.Free;
   Behaves(b, 'as made', want);
   SaveOds(b, dir + 'c.ods');

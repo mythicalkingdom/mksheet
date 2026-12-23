@@ -91,6 +91,11 @@ var
     Result := '<color rgb="' + ArgbColor(c) + '"/>';
   end;
 
+  function Hide: string;
+  begin
+    if q.HideValue then Result := ' showValue="0"' else Result := '';
+  end;
+
   { point k of the rule's own thresholds, or the usual one given }
   function Cfvo(k: Integer; const usual: string): string;
   var
@@ -133,10 +138,12 @@ begin
           Result := Result + Color(q.High) + '</colorScale></cfRule>';
         end;
       coBar:
-        Result := head + 'dataBar"><dataBar>' + Cfvo(0, '<cfvo type="min"/>') + Cfvo(1, '<cfvo type="max"/>') + Color(q.Low) + '</dataBar></cfRule>';
+        Result := head + 'dataBar"><dataBar' + Hide + '>' + Cfvo(0, '<cfvo type="min"/>') + Cfvo(1, '<cfvo type="max"/>') + Color(q.Low) + '</dataBar></cfRule>';
     else
     begin
-      Result := head + 'iconSet"><iconSet iconSet="' + CondIconSets[q.IconSet] + '">';
+      a := Hide;
+      if q.Reverse then a := a + ' reverse="1"';
+      Result := head + 'iconSet"><iconSet iconSet="' + CondIconSets[q.IconSet] + '"' + a + '>';
       for k := 0 to IconCount(q.IconSet) - 1 do
         Result := Result + Cfvo(k, '<cfvo type="percent" val="' + IntToStr(IconPercent(IconCount(q.IconSet), k)) + '"/>');
       Result := Result + '</iconSet></cfRule>';
@@ -564,6 +571,11 @@ begin
     q.V1 := Attr(n, 'text');
     exit(q.V1 <> '');
   end;
+  { kinds that a formula says just as well }
+  if typ = 'containsErrors' then exit(Expression('ISERROR(' + first + ')'));
+  if typ = 'notContainsErrors' then exit(Expression('NOT(ISERROR(' + first + '))'));
+  if typ = 'notContainsText' then
+    exit((Attr(n, 'text') <> '') and Expression('ISERROR(SEARCH("' + StringReplace(Attr(n, 'text'), '"', '""', [rfReplaceAll]) + '",' + first + '))'));
   if typ = 'containsBlanks' then begin q.Op := 8; exit(True); end;
   if typ = 'notContainsBlanks' then begin q.Op := 9; exit(True); end;
   if typ = 'expression' then
@@ -628,7 +640,7 @@ begin
       q.Op := coBar;
       q.Low := Color(0, $638EC6);
       if (stops.Count = 2) and not (Point(0, 'min', 'min', -1) and Point(1, 'max', 'max', -1)) then q.Stops := AllPoints;
-      if (Attr(e, 'showValue') = '0') then simplified := True;
+      q.HideValue := Attr(e, 'showValue') = '0';
       exit(True);
     finally
       colors.Free;
@@ -651,7 +663,8 @@ begin
       if stops.Count <> IconCount(q.IconSet) then exit;
       for i := 1 to stops.Count - 1 do
         if not Point(i, 'percent', 'percent', IconPercent(stops.Count, i)) then q.Stops := AllPoints;
-      if On_(e, 'reverse') or (Attr(e, 'showValue') = '0') then simplified := True;
+      q.Reverse := On_(e, 'reverse');
+      q.HideValue := Attr(e, 'showValue') = '0';
       exit(True);
     finally
       stops.Free;
@@ -934,12 +947,53 @@ begin
   Result := not SameText(name, 'R') and not SameText(name, 'C') and (Copy(name, 1, 1) <> '\');
 end;
 
+{ the text of a name with each "Sheet!" of the book as a number, which a rename does not upset; and back ('' when a
+  sheet it speaks of is gone) }
+function SheetsToNumbers(book: TWorkbook; const s: string): string;
+var
+  i, p, from: Integer;
+  what, rest: string;
+  quoted: Boolean;
+begin
+  Result := s;
+  for i := 0 to book.Count - 1 do
+    for quoted := False to True do
+    begin
+      if quoted then what := '''' + StringReplace(book.Names[i], '''', '''''', [rfReplaceAll]) + '''!'
+      else what := book.Names[i] + '!';
+      from := 1;
+      repeat
+        p := PosEx(LowerCase(what), LowerCase(Result), from);
+        if p = 0 then break;
+        { "Data!" is not to be found in "MyData!" }
+        if quoted or (p = 1) or not (Result[p - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', '''']) then
+        begin
+          rest := Copy(Result, p + Length(what), MaxInt);
+          Result := Copy(Result, 1, p - 1) + #1 + IntToStr(book[i].SheetId) + #1 + rest;
+        end;
+        from := p + 1;
+      until False;
+    end;
+end;
+
+function NumbersToSheets(book: TWorkbook; const s: string): string;
+var
+  i: Integer;
+begin
+  Result := s;
+  for i := 0 to book.Count - 1 do
+    Result := StringReplace(Result, #1 + IntToStr(book[i].SheetId) + #1,
+      '''' + StringReplace(book.Names[i], '''', '''''', [rfReplaceAll]) + '''!', [rfReplaceAll]);
+  if Pos(#1, Result) > 0 then Result := '';
+end;
+
 { a name only one sheet has is the workbook's; one several sheets have stays each sheet's own }
 function DefinedNamesXml(book: TWorkbook): string;
 var
   list: TStringList;
   i, j, k: Integer;
   g, other: TRange;
+  s: string;
   attr_: string;
 begin
   Result := '';
@@ -961,6 +1015,25 @@ begin
     end;
   finally
     list.Free;
+  end;
+  { the names held from the file, unless the name is one of cells now }
+  for i := 0 to High(book.KeptNames) do
+  begin
+    attr_ := '';
+    if book.KeptNames[i].Sheet <> 0 then
+    begin
+      for j := 0 to book.Count - 1 do
+        if book[j].SheetId = book.KeptNames[i].Sheet then attr_ := ' localSheetId="' + IntToStr(j) + '"';
+      if attr_ = '' then Continue;            { its sheet is gone }
+    end;
+    for j := 0 to book.Count - 1 do
+      if book[j].FindName(book.KeptNames[i].Name, g) and ((book.KeptNames[i].Sheet = 0) or (book[j].SheetId = book.KeptNames[i].Sheet)) then break;
+    if (book.Count > 0) and (j < book.Count) and book[j].FindName(book.KeptNames[i].Name, g) then Continue;
+    s := NumbersToSheets(book, book.KeptNames[i].Text);
+    if s = '' then Continue;
+    if book.KeptNames[i].Hidden then attr_ := attr_ + ' hidden="1"';
+    if book.KeptNames[i].Comment <> '' then attr_ := attr_ + ' comment="' + XmlEsc(book.KeptNames[i].Comment) + '"';
+    Result := Result + '<definedName name="' + XmlEsc(book.KeptNames[i].Name) + '"' + attr_ + '>' + XmlEsc(s) + '</definedName>';
   end;
   if Result <> '' then Result := '<definedNames>' + Result + '</definedNames>';
 end;
@@ -1028,7 +1101,9 @@ var
   name, sheet: string;
   g: TRange;
   ok: Boolean;
+  k: TKeptName;
 begin
+  book.KeptNames := nil;
   list := NodeChildren(Child(wdoc.DocumentElement, 'definedNames'), 'definedName');
   try
     { the workbook's first, so that a sheet's own of the same name takes its place }
@@ -1047,7 +1122,19 @@ begin
             if (at < 0) or SameText(book.Names[at], sheet) then break;
         { a sheet's own name for cells of another sheet has no place here }
         if ok and (at >= 0) and ((local < 0) or (local = at)) then book[at].SetName(name, g)
-        else LeftOut(left, 'named ranges');
+        else
+        begin
+          { held for saving back; one of a sheet the file does not have is nothing to keep }
+          if local >= book.Count then Continue;
+          k.Name := name;
+          k.Text := SheetsToNumbers(book, AllText(node));
+          k.Comment := Attr(node, 'comment');
+          k.Hidden := (Attr(node, 'hidden') = '1') or (Attr(node, 'hidden') = 'true');
+          if local >= 0 then k.Sheet := book[local].SheetId else k.Sheet := 0;
+          SetLength(book.KeptNames, Length(book.KeptNames) + 1);
+          book.KeptNames[High(book.KeptNames)] := k;
+          if not k.Hidden then LeftOut(left, 'names that are not cells (saved back to .xlsx, not usable here)');
+        end;
       end;
   finally
     list.Free;
