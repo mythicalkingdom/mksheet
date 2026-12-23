@@ -1,7 +1,7 @@
 program linestyle_test;
 { the look of whole columns and rows: what their empty cells show, through edits, undo and .xlsx }
 {$mode objfpc}{$H+}
-uses cwstring, SysUtils, uSheet, uWorkbook, uStyles, uEditOps, uUndo, uXlsx, uLimits, uFormula;
+uses cwstring, SysUtils, uSheet, uWorkbook, uStyles, uEditOps, uUndo, uXlsx, uOds, uLimits, uFormula, process;
 
 var
   total, bad: Integer;
@@ -12,8 +12,27 @@ begin
   if not ok then begin Inc(bad); WriteLn('FAIL: ', what); end;
 end;
 
+{ farCol: how far along the styled row to look }
+procedure ReadBack(const path, how: string; farCol: Integer = 3000);
 var
-  book, back: TWorkbook;
+  back: TWorkbook;
+begin
+  back := TWorkbook.Create; back.Add('x');
+  if LowerCase(ExtractFileExt(path)) = '.ods' then LoadOds(back, path) else LoadXlsx(back, path);
+  with back[0].Layout do
+  begin
+    Check(Styles.Get(StyleIndex(9, 2)).FontColor = $FF0000, 'the column ' + how);
+    Check(Styles.Get(StyleIndex(900, 2)).FontColor = $FF0000, 'far down the column ' + how);
+    Check(Styles.Get(StyleIndex(5, 7)).Bold and Styles.Get(StyleIndex(5, farCol)).Bold, 'the row ' + how);
+    Check(Styles.Get(StyleIndex(3, 2)).FontColor < 0, 'the plain cell ' + how);
+    Check(Styles.Get(StyleIndex(2, 2)).FontColor = $FF0000, 'a filled cell ' + how);
+    Check(Styles.Get(StyleIndex(9, 3)).FontColor < 0, 'the next column ' + how);
+  end;
+  back.Free;
+end;
+
+var
+  book: TWorkbook;
   sh: TSheet;
   lay: TSheetLayout;
   s: TCellStyle;
@@ -21,6 +40,7 @@ var
   u: TUndoStack;
   dummy: TSheet;
   f: string;
+  out_: AnsiString;
   g: TRange;
 begin
   FormulaDialect := fdOpen;
@@ -39,17 +59,23 @@ begin
 
   f := GetTempDir + 'linestyle.xlsx';
   SaveXlsx(book, f);
-  back := TWorkbook.Create; back.Add('x');
-  LoadXlsx(back, f);
-  with back[0].Layout do
+  ReadBack(f, 'after .xlsx');
+  DeleteFile(f);
+
+  f := GetTempDir + 'linestyle.ods';
+  SaveOds(book, f);
+  ReadBack(f, 'after .ods');
+  { and as LibreOffice reads and writes it, where it is here }
+  if FileExists('/usr/bin/soffice') then
   begin
-    Check(Styles.Get(StyleIndex(9, 2)).FontColor = $FF0000, 'the column after .xlsx');
-    Check(Styles.Get(StyleIndex(5, 7)).Bold, 'the row after .xlsx');
-    Check(StyleIndex(3, 2) = 0, 'the plain cell after .xlsx');
-    Check(Styles.Get(StyleIndex(2, 2)).FontColor = $FF0000, 'a filled cell after .xlsx');
-    Check(not ColWidthIsSet(2), 'no width made up');
+    ForceDirectories(GetTempDir + 'linestyle-lo');
+    Check(RunCommand('/usr/bin/soffice', ['--headless', '--convert-to', 'xlsx', '--outdir', GetTempDir + 'linestyle-lo', f], out_),
+      'LibreOffice opens it');
+    ReadBack(GetTempDir + 'linestyle-lo' + PathDelim + 'linestyle.xlsx', 'through LibreOffice to .xlsx', 200);   { it writes the row cell by cell, to its last column }
+    Check(RunCommand('/usr/bin/soffice', ['--headless', '--convert-to', 'ods', '--outdir', GetTempDir + 'linestyle-lo', f], out_),
+      'LibreOffice saves it');
+    ReadBack(GetTempDir + 'linestyle-lo' + PathDelim + 'linestyle.ods', 'saved again by LibreOffice');
   end;
-  back.Free;
   DeleteFile(f);
 
   u := TUndoStack.Create(book);

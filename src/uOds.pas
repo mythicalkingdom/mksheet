@@ -257,6 +257,18 @@ end;
 
 { every style, number format, width and height that a sheet uses, with a name }
 procedure CollectStyles(book: TWorkbook; names: TStyleNames);
+
+  procedure AddCell(idx: Word);
+  var
+    code: string;
+  begin
+    if names.Cell.IndexOf(IntToStr(idx)) >= 0 then exit;
+    names.Cell.AddObject(IntToStr(idx), TObject(PtrInt(0)));
+    code := book.Styles.Get(idx).NumFmt;
+    if (code <> '') and (names.Numbers.IndexOf(code) < 0) and (CodeToOdfXml('x', code) <> '') then
+      names.Numbers.Add(code);
+  end;
+
 var
   i, k: Integer;
   keys: TInt64Array;
@@ -272,14 +284,13 @@ begin
     for k := 0 to High(keys) do
     begin
       idx := lay.StyleIndex(Integer(keys[k] shr 16), Integer(keys[k] and $FFFF));
-      if names.Cell.IndexOf(IntToStr(idx)) < 0 then
-      begin
-        names.Cell.AddObject(IntToStr(idx), TObject(PtrInt(0)));
-        key := book.Styles.Get(idx).NumFmt;
-        if (key <> '') and (names.Numbers.IndexOf(key) < 0) and (CodeToOdfXml('x', key) <> '') then
-          names.Numbers.Add(key);
-      end;
+      AddCell(idx);
     end;
+    cols := lay.StyledLines(False);
+    for k := 0 to High(cols) do AddCell(lay.LineStyle(False, cols[k]));
+    rows := lay.StyledLines(True);
+    for k := 0 to High(rows) do AddCell(lay.LineStyle(True, rows[k]));
+    if Length(cols) + Length(rows) > 0 then AddCell(0);
     cols := lay.ColsSet;
     for k := 0 to High(cols) do
     begin
@@ -1339,10 +1350,36 @@ var
   frames: TStringList;                { 'row col' = the frames of the charts anchored there }
   cd: TChartDef;
 
-  procedure EmptyCells(cnt: Integer);
+  { style 0: none of their own, so a column's shows through }
+  procedure EmptyCells(cnt: Integer; style: Word);
+  var
+    a: string;
   begin
-    if cnt = 1 then row := row + '<table:table-cell/>'
-    else if cnt > 1 then row := row + '<table:table-cell table:number-columns-repeated="' + IntToStr(cnt) + '"/>';
+    if cnt < 1 then exit;
+    a := '';
+    if style <> 0 then a := ' table:style-name="ce' + IntToStr(style) + '"';
+    if cnt > 1 then a := a + ' table:number-columns-repeated="' + IntToStr(cnt) + '"';
+    row := row + '<table:table-cell' + a + '/>';
+  end;
+
+  { rows with nothing in them; where columns have styles they name the cells that far, else LibreOffice drops them }
+  function EmptyRows(count: Integer): string;
+  var
+    across: string;
+  begin
+    across := '';
+    if (Length(lay.StyledLines(False)) > 0) and (maxc > 1) then across := ' table:number-columns-repeated="' + IntToStr(maxc) + '"';
+    Result := '<table:table-row table:number-rows-repeated="' + IntToStr(count) + '"><table:table-cell' + across + '/></table:table-row>'#10;
+  end;
+
+  { a column's width and the style of its cells, as the attributes of its element }
+  function ColAttrs(cc: Integer): string;
+  begin
+    Result := '';
+    if lay.ColWidthIsSet(cc) then Result := ' table:style-name="co' + IntToStr(names.Cols.IndexOf(Pt(lay.ColWidth(cc))) + 1) + '"';
+    if lay.ColHidden(cc) then Result := Result + ' table:visibility="collapse"';
+    if lay.LineStyle(False, cc) <> 0 then
+      Result := Result + ' table:default-cell-style-name="ce' + IntToStr(lay.LineStyle(False, cc)) + '"';
   end;
 
   procedure AddItem(rr, cc: Integer; cl: TCell; covered: Boolean; sr, sc: Integer);
@@ -1445,6 +1482,13 @@ begin
         AddItem(rows[i], 0, nil, False, 1, 1);
         seen.AddOrSetValue(Int64(rows[i]) shl 16, 0);
       end;
+    rows := lay.StyledLines(True);
+    for i := 0 to High(rows) do
+      if not seen.ContainsKey(Int64(rows[i]) shl 16) then
+      begin
+        AddItem(rows[i], 0, nil, False, 1, 1);
+        seen.AddOrSetValue(Int64(rows[i]) shl 16, 0);
+      end;
     rows := lay.HiddenRows;
     for i := 0 to High(rows) do
       if not seen.ContainsKey(Int64(rows[i]) shl 16) then
@@ -1468,26 +1512,16 @@ begin
     if lay.TitleRow1 + lay.TitleCol1 > 0 then
       extra := extra + Format(' mk:print-titles="%d %d %d %d"', [lay.TitleRow1, lay.TitleRow2, lay.TitleCol1, lay.TitleCol2]);
     PutString(m, '<table:table table:name="' + XmlEsc(name) + '"' + extra + '>'#10);
-    { columns: runs of the same width }
+    rows := lay.StyledLines(False);
+    for i := 0 to High(rows) do if rows[i] > maxc then maxc := rows[i];
+    { columns: runs of columns that are alike }
     c := 1;
     while c <= maxc do
     begin
-      vis := '';
-      if lay.ColHidden(c) then vis := ' table:visibility="collapse"';
-      if lay.ColWidthIsSet(c) then
-      begin
-        run := 1;
-        while (c + run <= maxc) and lay.ColWidthIsSet(c + run) and (Pt(lay.ColWidth(c + run)) = Pt(lay.ColWidth(c))) and
-          (lay.ColHidden(c + run) = lay.ColHidden(c)) do Inc(run);
-        PutString(m, '<table:table-column table:style-name="co' + IntToStr(names.Cols.IndexOf(Pt(lay.ColWidth(c))) + 1) + '"' + vis +
-          ' table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
-      end
-      else
-      begin
-        run := 1;
-        while (c + run <= maxc) and not lay.ColWidthIsSet(c + run) and (lay.ColHidden(c + run) = lay.ColHidden(c)) do Inc(run);
-        PutString(m, '<table:table-column' + vis + ' table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
-      end;
+      vis := ColAttrs(c);
+      run := 1;
+      while (c + run <= maxc) and (ColAttrs(c + run) = vis) do Inc(run);
+      PutString(m, '<table:table-column' + vis + ' table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
       Inc(c, run);
     end;
     lastRow := 0;
@@ -1496,7 +1530,7 @@ begin
     begin
       r := items[i].R;
       if r > lastRow + 1 then
-        PutString(m, '<table:table-row table:number-rows-repeated="' + IntToStr(r - lastRow - 1) + '"><table:table-cell/></table:table-row>'#10);
+        PutString(m, EmptyRows(r - lastRow - 1));
       row := '';
       lastCol := 0;
       while (i < n) and (items[i].R = r) do
@@ -1504,7 +1538,7 @@ begin
         c := items[i].C;
         if c > 0 then
         begin
-          EmptyCells(c - lastCol - 1);
+          EmptyCells(c - lastCol - 1, lay.LineStyle(True, r));
           extra := frames.Values[IntToStr(items[i].R) + ' ' + IntToStr(c)];
           if items[i].Covered then
           begin
@@ -1515,7 +1549,9 @@ begin
           begin
             if items[i].Cell <> nil then st := CellXml(items[i].Cell) else st := '<table:table-cell/>';
             attrs := '';
-            if items[i].Style <> 0 then attrs := attrs + ' table:style-name="ce' + IntToStr(items[i].Style) + '"';
+            { a plain cell says so where its row or column would otherwise give it a look }
+            if (items[i].Style <> 0) or (lay.DefaultStyleIndex(r, c) <> 0) then
+              attrs := attrs + ' table:style-name="ce' + IntToStr(items[i].Style) + '"';
             vi := lay.ValAt(items[i].R, c);
             if vi >= 0 then attrs := attrs + ' table:content-validation-name="val_' + IntToStr(sheetNo) + '_' + IntToStr(vi) + '"';
             if items[i].SpanC > 1 then attrs := attrs + ' table:number-columns-spanned="' + IntToStr(items[i].SpanC) + '"';
@@ -1547,12 +1583,20 @@ begin
       end;
       vis := '';
       if lay.RowHidden(r) then vis := ' table:visibility="collapse"';
+      if lay.LineStyle(True, r) <> 0 then
+      begin
+        { the cells carry the style to the end of the row, as other programs expect; the row names it for us }
+        EmptyCells(MaxCol - lastCol, lay.LineStyle(True, r));
+        vis := vis + ' table:default-cell-style-name="ce' + IntToStr(lay.LineStyle(True, r)) + '"';
+      end;
       if lay.RowHeightIsSet(r) then
         PutString(m, '<table:table-row table:style-name="ro' + IntToStr(names.Rows.IndexOf(Pt(lay.RowHeight(r))) + 1) + '"' + vis + '>' + row + '</table:table-row>'#10)
       else
         PutString(m, '<table:table-row' + vis + '>' + row + '</table:table-row>'#10);
       lastRow := r;
     end;
+    { a column's style reaches only the cells that are listed, so list them to the foot of the sheet }
+    if (Length(lay.StyledLines(False)) > 0) and (lastRow < MaxRow) then PutString(m, EmptyRows(MaxRow - lastRow));
     PutString(m, CondFormatsXml(sh, name));
     PutString(m, Wrapped(NamesXml(book, sh, name, True)));
     PutString(m, '</table:table>'#10);
@@ -2520,6 +2564,7 @@ var
   raw, nm, sn: string;
   idx: Word;
   filled: Boolean;
+  before: array of Word;
 begin
   col := 0;
   cn := rowNode.FirstChild;
@@ -2572,7 +2617,16 @@ begin
       if sn <> '' then
       begin
         idx := StyleNumber(sn);
-        if idx <> 0 then
+        { one style on the empty cells to the end of the row is the row's own }
+        if not filled and (crep >= 64) and (col + crep >= MaxCol) and (idx <> 0) and (r <= MaxRow) then
+        begin
+          { the cells before it keep the look they had }
+          SetLength(before, col);
+          for j := 0 to col - 1 do before[j] := sh.Layout.StyleIndex(r, j + 1);
+          sh.Layout.SetLineStyle(True, r, idx);
+          for j := 0 to col - 1 do sh.Layout.SetStyleIndex(r, j + 1, before[j]);
+        end
+        else
           for j := 0 to Min(crep, 256) - 1 do
             if (col + 1 + j <= MaxCol) and (r <= MaxRow) then sh.Layout.SetStyleIndex(r, col + 1 + j, idx);
       end;
@@ -2659,6 +2713,8 @@ begin
       begin
         if Length(GColStyle) < Min(col + rep, MaxCol) then SetLength(GColStyle, Min(col + rep, MaxCol));
         for i := col to Min(col + rep, MaxCol) - 1 do GColStyle[i] := sn;
+        if StyleNumber(sn) <> 0 then
+          for i := col to Min(col + rep, MaxCol) - 1 do sh.Layout.SetLineStyle(False, i + 1, StyleNumber(sn));
       end;
       Inc(col, rep);
     end
@@ -2682,6 +2738,10 @@ begin
     if nm = 'table:table-row' then
     begin
       rrep := StrToIntDef(Attr(n, 'table:number-rows-repeated'), 1);
+      sn := Attr(n, 'table:default-cell-style-name');
+      if (sn <> '') and (sn <> 'Default') and (rrep <= 1000) and (StyleNumber(sn) <> 0) then
+        for i := 0 to rrep - 1 do
+          if row + 1 + i <= MaxRow then sh.Layout.SetLineStyle(True, row + 1 + i, StyleNumber(sn));
       if RowHasContent(n) or RowHasStyle(n) then
         for i := 0 to Min(rrep, 1000) - 1 do ReadCells(sh, n, row + 1 + i, i = 0);
       if ((Attr(n, 'table:visibility') = 'collapse') or (Attr(n, 'table:visibility') = 'filter')) and (rrep <= 1000) then
