@@ -38,6 +38,13 @@ function ApplyAutoFilter(sh: TSheet): Integer;
 const
   { an AutoFilter choice that starts with this is a rule (">100", "<>0", "*north*") rather than a value to equal }
   AutoRule = #1;
+  { and one that starts with this is several values, any of which will do; AutoSep stands between them }
+  AutoAny = #2;
+  AutoSep = #3;
+
+{ the criterion for a choice of values ('' for the blank cells), and the values of a criterion that is not a rule }
+function ChoiceOf(values: TStrings): string;
+procedure ChoicesIn(const criterion: string; values: TStrings);
 
 { true when the row is hidden by the sheet's AutoFilter (copying and deleting pass over such rows) }
 function FilteredOut(sh: TSheet; r: Integer): Boolean;
@@ -172,6 +179,37 @@ begin
   else if IsNumberLiteral(cell.Raw, num) then Result := FloatToStr(num, fs)
   else if cell.Raw[1] in LabelPrefixes then Result := Copy(cell.Raw, 2, MaxInt)
   else Result := cell.Raw;
+end;
+
+function ChoiceOf(values: TStrings): string;
+var
+  i: Integer;
+begin
+  if values.Count = 0 then exit('');
+  Result := values[0];
+  if values.Count = 1 then exit;
+  Result := AutoAny + Result;
+  for i := 1 to values.Count - 1 do Result := Result + AutoSep + values[i];
+end;
+
+procedure ChoicesIn(const criterion: string; values: TStrings);
+var
+  p, start: Integer;
+begin
+  values.Clear;
+  if Copy(criterion, 1, 1) <> AutoAny then
+  begin
+    values.Add(criterion);
+    exit;
+  end;
+  start := 2;
+  for p := 2 to Length(criterion) do
+    if criterion[p] = AutoSep then
+    begin
+      values.Add(Copy(criterion, start, p - start));
+      start := p + 1;
+    end;
+  values.Add(Copy(criterion, start, MaxInt));
 end;
 
 function SheetArea(sh: TSheet): TFilterArea;
@@ -364,8 +402,10 @@ end;
 
 function Meets(sh: TSheet; const a: TFilterArea; r: Integer): Boolean;
 var
-  c: Integer;
-  value: string;
+  c, i: Integer;
+  value, text: string;
+  list: TStringList;
+  found: Boolean;
 begin
   for c := a.C1 to a.C2 do
     if AreaCriterion(sh, a, c, value) then
@@ -373,7 +413,20 @@ begin
       begin
         if not MeetsRule(sh, r, c, Copy(value, 2, MaxInt)) then exit(False);
       end
-      else if CompareText(AutoText(sh, r, c), value) <> 0 then exit(False);
+      else
+      begin
+        text := AutoText(sh, r, c);
+        list := TStringList.Create;
+        try
+          ChoicesIn(value, list);
+          found := False;
+          for i := 0 to list.Count - 1 do
+            if CompareText(text, list[i]) = 0 then found := True;
+        finally
+          list.Free;
+        end;
+        if not found then exit(False);
+      end;
   Result := True;
 end;
 

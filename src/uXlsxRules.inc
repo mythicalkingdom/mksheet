@@ -1338,22 +1338,41 @@ end;
 
 { one column of a filter: what it was set to }
 function FilterColumnXml(colId: Integer; const value: string): string;
+var
+  list: TStringList;
+  i: Integer;
+  blank, items: string;
 begin
   Result := '<filterColumn colId="' + IntToStr(colId) + '">';
   if Copy(value, 1, 1) = AutoRule then Result := Result + RuleXml(Copy(value, 2, MaxInt))
-  else if value = '' then Result := Result + '<filters blank="1"/>'
-  else Result := Result + '<filters><filter val="' + XmlEsc(value) + '"/></filters>';
+  else
+  begin
+    list := TStringList.Create;
+    try
+      ChoicesIn(value, list);
+      blank := '';
+      items := '';
+      for i := 0 to list.Count - 1 do
+        if list[i] = '' then blank := ' blank="1"'
+        else items := items + '<filter val="' + XmlEsc(list[i]) + '"/>';
+    finally
+      list.Free;
+    end;
+    if items = '' then Result := Result + '<filters' + blank + '/>'
+    else Result := Result + '<filters' + blank + '>' + items + '</filters>';
+  end;
   Result := Result + '</filterColumn>';
 end;
 
-{ and read: False when it is more than one value or comparison, which there is no holding here }
+{ and read: False when it is something there is no holding here (dates by group, two comparisons) }
 function ReadFilterColumn(node: TDOMNode; out value: string): Boolean;
 var
   f: TDOMNode;
-  values, rules: TList;
+  values, rules, dates: TList;
   op, v: string;
   k: Integer;
   blank: Boolean;
+  chosen: TStringList;
 begin
   value := '';
   f := Child(node, 'filters');
@@ -1361,10 +1380,16 @@ begin
   rules := NodeChildren(Child(node, 'customFilters'), 'customFilter');
   try
     blank := (f <> nil) and ((Attr(f, 'blank') = '1') or (Attr(f, 'blank') = 'true'));
-    Result := (f <> nil) and (values.Count + Ord(blank) = 1);
+    dates := NodeChildren(f, 'dateGroupItem');
+    Result := (f <> nil) and (dates.Count = 0) and (values.Count + Ord(blank) >= 1);
+    dates.Free;
     if Result then
     begin
-      if not blank then value := Attr(TDOMNode(values[0]), 'val');
+      chosen := TStringList.Create;
+      for k := 0 to values.Count - 1 do chosen.Add(Attr(TDOMNode(values[k]), 'val'));
+      if blank then chosen.Add('');
+      value := ChoiceOf(chosen);
+      chosen.Free;
     end
     else if rules.Count = 1 then
     begin

@@ -82,6 +82,7 @@ var
   back, font: Integer;
   strong: Boolean;
   g: TRange;
+  pick: TStringList;
 begin
   if ParamCount > 0 then dir := ParamStr(1) else dir := GetTempDir;
   FormulaDialect := fdOpen;
@@ -233,6 +234,47 @@ begin
   calc := TCalc.CreateBook(b);
   calc.Recalc;
   SaveXlsx(b, dir + 'g.xlsx');
+
+  { several values at once }
+  Build;
+  sh.Layout.Tables[0].Filter := True;
+  area := TableFilterArea(sh, 0);
+  pick := TStringList.Create;
+  pick.Add('2'); pick.Add('4');
+  SetAreaCriterion(sh, area, 2, ChoiceOf(pick), True);
+  Check((ApplyFilters(sh, area) = 2) and not sh.Layout.RowHidden(2) and sh.Layout.RowHidden(3) and not sh.Layout.RowHidden(4),
+    'either of two values passes');
+  SaveXlsx(b, dir + 'k.xlsx');
+  again := TWorkbook.Create;
+  again.Add('x');
+  LoadXlsx(again, dir + 'k.xlsx');
+  Check(again[0].Layout.Tables[0].Columns[1].Criterion = ChoiceOf(pick), 'and is read again');
+  again.Free;
+  b.Activate;
+  { the sheet's own AutoFilter too, with blanks, in both file kinds }
+  b.Free;
+  b := TWorkbook.Create;
+  sh := b.Add('Data');
+  b.Activate;
+  sh.Put(1, 1, 'Kind'); sh.Put(2, 1, 'a'); sh.Put(3, 1, 'b'); sh.Put(5, 1, 'c'); sh.Put(5, 2, 'x');
+  sh.Layout.AutoR1 := 1; sh.Layout.AutoC1 := 1; sh.Layout.AutoR2 := 5; sh.Layout.AutoC2 := 2;
+  pick.Clear; pick.Add('a'); pick.Add('c'); pick.Add('');
+  sh.Layout.SetAutoCrit(1, ChoiceOf(pick), True);
+  Check((ApplyAutoFilter(sh) = 3) and sh.Layout.RowHidden(3) and not sh.Layout.RowHidden(4), 'values and blanks');
+  for i := 0 to 1 do
+  begin
+    if i = 0 then SaveXlsx(b, dir + 'l.xlsx') else SaveOds(b, dir + 'l.ods');
+    again := TWorkbook.Create;
+    again.Add('x');
+    if i = 0 then LoadXlsx(again, dir + 'l.xlsx') else LoadOds(again, dir + 'l.ods');
+    again[0].Layout.SetRowHidden(3, False);
+    again.Activate;
+    Check((again[0].Layout.AutoCrit(1) >= 0) and (ApplyAutoFilter(again[0]) = 3) and again[0].Layout.RowHidden(3),
+      'saved in ' + Copy('xlsxods ', 1 + i * 4, 4) + ' and read again');
+    again.Free;
+    b.Activate;
+  end;
+  pick.Free;
 
   { without its header row it is no table }
   DeleteRows(sh, 1, 1);

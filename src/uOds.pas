@@ -994,6 +994,7 @@ var
   v, op, number: string;
   starts, ends: Boolean;
   d: Double;
+  chosen: TStringList;
 begin
   Result := '';
   lay := sh.Layout;
@@ -1023,6 +1024,19 @@ begin
       end;
     end;
     number := '';
+    if Copy(v, 1, 1) = AutoAny then
+    begin
+      { several values: one condition listing them }
+      chosen := TStringList.Create;
+      ChoicesIn(v, chosen);
+      Result := Result + '<table:filter-condition table:field-number="' + IntToStr(lay.AutoCols[k] - lay.AutoC1) +
+        '" table:value="' + XmlEsc(chosen[0]) + '" table:operator="=">';
+      for i := 0 to chosen.Count - 1 do Result := Result + '<table:filter-set-item table:value="' + XmlEsc(chosen[i]) + '"/>';
+      Result := Result + '</table:filter-condition>';
+      chosen.Free;
+      Inc(n);
+      continue;
+    end;
     if v = '' then
     begin
       { not '!empty': LibreOffice writes that back as its opposite }
@@ -3473,6 +3487,7 @@ var
   col: Integer;
   op, v, rule: string;
   items: Integer;
+  chosen: TStringList;
 begin
   { "either of these" with one thing in it is only that thing (LibreOffice writes it so) }
   if n.NodeName = 'table:filter-or' then
@@ -3492,15 +3507,24 @@ begin
     if (col < lay.AutoC1) or (col > lay.AutoC2) then exit;
     op := Attr(n, 'table:operator');
     v := Attr(n, 'table:value');
-    { LibreOffice lists chosen values as items: one of them is what we can keep }
-    items := 0;
-    item := n.FirstChild;
-    while item <> nil do
-    begin
-      if item.NodeName = 'table:filter-set-item' then begin v := Attr(item, 'table:value'); Inc(items); end;
-      item := item.NextSibling;
+    { LibreOffice lists chosen values as items }
+    chosen := TStringList.Create;
+    try
+      item := n.FirstChild;
+      while item <> nil do
+      begin
+        if item.NodeName = 'table:filter-set-item' then chosen.Add(Attr(item, 'table:value'));
+        item := item.NextSibling;
+      end;
+      if chosen.Count = 1 then v := chosen[0]
+      else if chosen.Count > 1 then
+      begin
+        if op = '=' then lay.SetAutoCrit(col, ChoiceOf(chosen), True);
+        exit;
+      end;
+    finally
+      chosen.Free;
     end;
-    if items > 1 then exit;
     { a chosen blank is '' }
     if (op = 'empty') or ((op = '=') and (v = '')) then
     begin
