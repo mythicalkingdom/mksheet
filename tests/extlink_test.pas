@@ -127,7 +127,7 @@ var
     f.SetName('near', NormRange(5, 1, 5, 1));
     a.SrcBook := from; a.SrcSheet := f; a.DstBook := into; a.DstSheet := t;
     a.SrcFile := '/tmp/x/From.xlsx'; a.DstFile := '/tmp/x/Into.xlsx';
-    a.Cell := NormRange(5, 1, 5, 5); a.AsValues := False; a.KeptAsValue := 0;
+    a.Cell := NormRange(5, 1, 5, 5); a.AsValues := False; a.Cut := False; a.KeptAsValue := 0;
     Want('=A1+$A$1', '=B2+$A$1');
     Want('=Rates.A1', '=''[From.xlsx]Rates''.B2');
     Want('=SUM(Rates.$A$1:$A$2)', '=SUM(''[From.xlsx]Rates''.$A$1:$A$2)');

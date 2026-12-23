@@ -25,6 +25,7 @@ type
     SrcFile, DstFile: string;          { '' = never saved }
     Cell: TRange;                      { the block of the source that is being copied }
     AsValues: Boolean;
+    Cut: Boolean;                      { moved, not copied: formulas go on reading what they read }
     KeptAsValue: Integer;              { formulas that became values because no link could be made }
   end;
 
@@ -176,7 +177,15 @@ type
     Names: TAcrossNames;
     SrcSheet, DstSheet: TSheet;
     Block: TRange;
+    Cut: Boolean;
     function NameText(const name: string): string; override;
+    function Applies(refSheet: Integer): Boolean; override;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+    function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; override;
+    procedure Resheet(var id: Integer); override;
+  private
+    FRef: Integer;
+    FGoes: Boolean;
   end;
 
 function TAcrossNames.IdOf(const name: string): Integer;
@@ -220,6 +229,43 @@ begin
   if e = nil then exit(Linked(id));
   if (DstFile <> '') and SameText(e.Book, ExtractFileName(DstFile)) and (Dst.Find(e.Sheet) <> nil) then Result := e.Sheet
   else Result := '[' + e.Book + ']' + e.Sheet;
+end;
+
+function TAcrossMapper.Applies(refSheet: Integer): Boolean;
+begin
+  FRef := refSheet;
+  Result := Cut or inherited Applies(refSheet);
+end;
+
+function TAcrossMapper.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
+var
+  r2, c2: Integer;
+begin
+  if not Cut then exit(inherited MapCell(r, c, absR, absC));
+  r2 := r;
+  c2 := c;
+  Result := MapRange(r, c, r2, c2, absR, absC, absR, absC);
+end;
+
+{ what is cut along with the formula is followed; anything else is read where it stays }
+function TAcrossMapper.MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean;
+begin
+  if not Cut then exit(inherited MapRange(r1, c1, r2, c2, absR1, absC1, absR2, absC2));
+  FGoes := ((FRef = 0) or (FRef = SrcSheet.SheetId)) and (r1 >= Block.R1) and (c1 >= Block.C1) and (r2 <= Block.R2)
+    and (c2 <= Block.C2);
+  if FGoes then
+  begin
+    Inc(r1, DR); Inc(r2, DR);
+    Inc(c1, DC); Inc(c2, DC);
+  end;
+  Result := True;
+end;
+
+procedure TAcrossMapper.Resheet(var id: Integer);
+begin
+  if not Cut then exit;
+  if FGoes then id := 0
+  else if id = 0 then id := SrcSheet.SheetId;
 end;
 
 { a range name the destination sheet lacks: given to it when its cells are copied too, else spelled out as a link }
@@ -287,6 +333,7 @@ begin
       m.SrcSheet := a.SrcSheet;
       m.DstSheet := a.DstSheet;
       m.Block := a.Cell;
+      m.Cut := a.Cut;
       m.DR := toR - r;
       m.DC := toC - c;
       if CompileFormula(raw, f, pos) then

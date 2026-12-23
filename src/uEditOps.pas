@@ -49,6 +49,13 @@ function MakeTable(sh: TSheet; var g: TRange; hasHeader: Boolean; const name: st
 function CanMakeTable(sh: TSheet; const g: TRange; hasHeader: Boolean): string;
 
 function MoveRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
+{ the same to another sheet of the workbook: formulas anywhere that named the cells follow them, the moved formulas
+  go on reading what they read, and range names within the block go too.  Cells and their looks only: see uCarry for
+  the rest, which takes CutMapper for the wording of rules }
+function MoveBetween(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer): string;
+{ after cells of sheet from were cut to another workbook: formulas of book that named them name the outside sheet
+  called outside ('[file]Sheet') instead.  Returns how many formulas changed }
+function RedirectOutside(book: TObject; from: TSheet; const g: TRange; const outside: string; toR, toC: Integer): Integer;
 function ValuesRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
 function TransposeRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
 function InsertRows(sh: TSheet; at, count: Integer): string;
@@ -78,6 +85,22 @@ type
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
   end;
 
+  { cells going from one sheet to another.  From: that sheet; Block: what goes; DR, DC: how far; There: the id of the
+    sheet they go to.  NewHome is where the formula being re-written will be.  OverSheet, Over: where they land, whose
+    old cells are gone (0: none) }
+  TCutMapper = class(TRefMapper)
+  private
+    FRef, FOn: Integer;
+    FMoved: Boolean;
+  public
+    From, There, NewHome, OverSheet, DR, DC: Integer;
+    Block, Over: TRange;
+    function Applies(refSheet: Integer): Boolean; override;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+    function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; override;
+    procedure Resheet(var id: Integer); override;
+  end;
+
   TRefsMoved = procedure(sh: TSheet; m: TRefMapper) of object;
 
 { told after the formulas followed cells of sh that moved, so that other workbooks can follow too }
@@ -86,6 +109,9 @@ var
 
 { the formulas of book that read the outside sheet extId follow the same move (book is to be the active one) }
 procedure FollowExternal(book: TWorkbook; extId: Integer; m: TRefMapper);
+
+{ a formula re-written by m; anything that is not one comes back as it was }
+function RemapText(const raw: string; m: TRefMapper): string;
 
 function CopyBetween(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer;
                      asValues, copyWidths: Boolean): string;
@@ -429,6 +455,228 @@ begin
   end;
   m.Sheet := sheet;
   m.Home := home;
+end;
+
+{ ---------------------------------------------------------------- cut to another sheet }
+
+function TCutMapper.Applies(refSheet: Integer): Boolean;
+begin
+  FRef := refSheet;
+  Result := True;
+end;
+
+function TCutMapper.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
+var
+  r2, c2: Integer;
+begin
+  r2 := r;
+  c2 := c;
+  Result := MapRange(r, c, r2, c2, absR, absC, absR, absC);
+end;
+
+function TCutMapper.MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean;
+
+  function Inside(const g: TRange): Boolean;
+  begin
+    Result := (r1 >= g.R1) and (c1 >= g.C1) and (r2 <= g.R2) and (c2 <= g.C2);
+  end;
+
+begin
+  Result := True;
+  if FRef = 0 then FOn := Home else FOn := FRef;
+  FMoved := (FOn = From) and Inside(Block);
+  if FMoved then
+  begin
+    Inc(r1, DR); Inc(r2, DR);
+    Inc(c1, DC); Inc(c2, DC);
+    FOn := There;
+  end
+  else if (OverSheet <> 0) and (FOn = OverSheet) and Inside(Over) then
+    Result := False;
+end;
+
+procedure TCutMapper.Resheet(var id: Integer);
+begin
+  if FOn <> NewHome then id := FOn
+  else if FMoved then id := 0;       { (else it says the id or not as it did) }
+end;
+
+function RemapText(const raw: string; m: TRefMapper): string;
+begin
+  Result := raw;
+  if (raw <> '') and (raw[1] = '=') then Result := MappedRaw(raw, m);
+end;
+
+procedure CollectForCut(cell: TCell; data: Pointer);
+begin
+  if cell.Formula <> nil then TList(data).Add(cell);
+end;
+
+{ the formulas of one sheet }
+procedure CutRewrite(sh: TSheet; m: TCutMapper; var changed: Integer);
+var
+  cells: TList;
+  k: Integer;
+  cell: TCell;
+  s: string;
+  f: TCellFormat;
+begin
+  m.Home := sh.SheetId;
+  m.NewHome := sh.SheetId;
+  cells := TList.Create;
+  try
+    sh.EachCell(@CollectForCut, Pointer(cells));
+    for k := 0 to cells.Count - 1 do
+    begin
+      cell := TCell(cells[k]);
+      s := cell.Formula.MappedText(m);
+      if s = cell.Formula.Text then continue;
+      f := cell.Fmt;
+      sh.Put(cell.Row, cell.Col, s).Fmt := f;
+      Inc(changed);
+    end;
+  finally
+    cells.Free;
+  end;
+end;
+
+{ and the wording of its rules that stay where they are }
+procedure CutRules(sh: TSheet; m: TCutMapper);
+var
+  i: Integer;
+  q: TCondRule;
+  g: TRange;
+begin
+  m.Home := sh.SheetId;
+  m.NewHome := sh.SheetId;
+  for i := 0 to sh.Layout.CondCount - 1 do
+  begin
+    q := sh.Layout.Cond(i);
+    g := NormRange(q.R1, q.C1, q.R2, q.C2);
+    { those that go along are re-worded as they are carried; those written over go }
+    if (sh.SheetId = m.From) and (g.R1 <= m.Block.R2) and (g.R2 >= m.Block.R1) and (g.C1 <= m.Block.C2) and (g.C2 >= m.Block.C1) then
+      continue;
+    if (sh.SheetId = m.OverSheet) and (g.R1 >= m.Over.R1) and (g.R2 <= m.Over.R2) and (g.C1 >= m.Over.C1) and (g.C2 <= m.Over.C2) then
+      continue;
+    q.V1 := RemapText(q.V1, m);
+    q.V2 := RemapText(q.V2, m);
+    sh.Layout.SetCond(i, q);
+  end;
+end;
+
+function MoveBetween(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer): string;
+var
+  book: TWorkbook;
+  m: TCutMapper;
+  old: TSheetDirectory;
+  h, w, i, j, k, changed: Integer;
+  raws: array of string;
+  fmts: array of TCellFormat;
+  sty: array of Word;
+  has: array of Boolean;
+  cell: TCell;
+  names: TStringList;
+  r: TRange;
+begin
+  Result := '';
+  h := g.R2 - g.R1 + 1;
+  w := g.C2 - g.C1 + 1;
+  book := BookOf(src);
+  if (book = nil) or (BookOf(dst) <> book) then exit('Cannot move there');
+  if (toR + h - 1 > MaxRow) or (toC + w - 1 > MaxCol) then exit('Cannot move there: it would leave the worksheet');
+  if Int64(h) * w > MaxEditCells then exit('Range too large for this version');
+  old := SheetDirectory;
+  SheetDirectory := book;
+  m := TCutMapper.Create;
+  try
+    m.From := src.SheetId;
+    m.There := dst.SheetId;
+    m.Block := g;
+    m.DR := toR - g.R1;
+    m.DC := toC - g.C1;
+    m.OverSheet := dst.SheetId;
+    m.Over := NormRange(toR, toC, toR + h - 1, toC + w - 1);
+    SetLength(raws, h * w);
+    SetLength(fmts, h * w);
+    SetLength(sty, h * w);
+    SetLength(has, h * w);
+    { read, with the formulas worded for the sheet they go to }
+    m.Home := src.SheetId;
+    m.NewHome := dst.SheetId;
+    for i := 0 to h - 1 do
+      for j := 0 to w - 1 do
+      begin
+        k := i * w + j;
+        sty[k] := src.Layout.StyleIndex(g.R1 + i, g.C1 + j);
+        cell := src.Find(g.R1 + i, g.C1 + j);
+        has[k] := cell <> nil;
+        if cell = nil then continue;
+        fmts[k] := cell.Fmt;
+        raws[k] := cell.Raw;
+        if cell.Formula <> nil then raws[k] := cell.Formula.MappedText(m);
+      end;
+    for i := 0 to h - 1 do
+      for j := 0 to w - 1 do
+      begin
+        src.Remove(g.R1 + i, g.C1 + j);
+        src.Layout.SetStyleIndex(g.R1 + i, g.C1 + j, 0);
+        dst.Remove(toR + i, toC + j);
+      end;
+    changed := 0;
+    for i := 0 to book.Count - 1 do
+    begin
+      CutRewrite(book[i], m, changed);
+      CutRules(book[i], m);
+    end;
+    for i := 0 to h - 1 do
+      for j := 0 to w - 1 do
+      begin
+        k := i * w + j;
+        if has[k] then dst.Put(toR + i, toC + j, raws[k]).Fmt := fmts[k];
+        dst.Layout.SetStyleIndex(toR + i, toC + j, sty[k]);
+      end;
+    names := TStringList.Create;
+    try
+      src.NameList(names);
+      for i := 0 to names.Count - 1 do
+        if src.FindName(names[i], r) and (r.R1 >= g.R1) and (r.R2 <= g.R2) and (r.C1 >= g.C1) and (r.C2 <= g.C2) then
+        begin
+          src.DeleteName(names[i]);
+          dst.SetName(names[i], NormRange(r.R1 + m.DR, r.C1 + m.DC, r.R2 + m.DR, r.C2 + m.DC));
+        end;
+    finally
+      names.Free;
+    end;
+  finally
+    m.Free;
+    SheetDirectory := old;
+  end;
+end;
+
+function RedirectOutside(book: TObject; from: TSheet; const g: TRange; const outside: string; toR, toC: Integer): Integer;
+var
+  b: TWorkbook;
+  m: TCutMapper;
+  old: TSheetDirectory;
+  i: Integer;
+begin
+  Result := 0;
+  b := TWorkbook(book);
+  old := SheetDirectory;
+  SheetDirectory := b;
+  m := TCutMapper.Create;
+  try
+    m.From := from.SheetId;
+    m.Block := g;
+    m.DR := toR - g.R1;
+    m.DC := toC - g.C1;
+    m.There := b.IdOf(outside);
+    if m.There = 0 then exit;
+    for i := 0 to b.Count - 1 do CutRewrite(b[i], m, Result);
+  finally
+    m.Free;
+    SheetDirectory := old;
+  end;
 end;
 
 { ---------------------------------------------------------------- between sheets }

@@ -118,6 +118,8 @@ type
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; virtual; abstract;
     { what a range name is written as: itself, unless it goes somewhere that does not have it }
     function NameText(const name: string): string; virtual;
+    { which sheet the reference just mapped is to name (0: none); left as it is but for a move to another sheet }
+    procedure Resheet(var id: Integer); virtual;
     { default: map both corners with MapCell, then put them in order }
     function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; virtual;
   end;
@@ -1059,6 +1061,10 @@ begin
   AddRange(r1, c1, r2, c2);
 end;
 
+procedure TRefMapper.Resheet(var id: Integer);
+begin
+end;
+
 function TRefMapper.NameText(const name: string): string;
 begin
   Result := name;
@@ -1388,18 +1394,20 @@ end;
 
 function TRefNode.Mapped(m: TRefMapper): string;
 var
-  r, c: Integer;
+  r, c, on_: Integer;
 begin
   if (not m.Applies(Sheet)) or ((Sheet <> 0) and (SheetPrefix(Sheet) = '')) then exit(ToText);
   r := Row;
   c := Col;
   if not m.MapCell(r, c, AbsRow, AbsCol) then exit(LostRef);
-  Result := SheetPrefix(Sheet) + RefText(r, c, AbsRow, AbsCol);
+  on_ := Sheet;
+  m.Resheet(on_);
+  Result := SheetPrefix(on_) + RefText(r, c, AbsRow, AbsCol);
 end;
 
 function TRangeNode.Mapped(m: TRefMapper): string;
 var
-  r1, c1, r2, c2: Integer;
+  r1, c1, r2, c2, on_: Integer;
   s: string;
 begin
   if (not m.Applies(A.Sheet)) or ((A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '')) then exit(ToText);
@@ -1407,9 +1415,11 @@ begin
   if (FormulaDialect = fdOpen) and (((m.Along = 1) and (r1 = 1) and (r2 = MaxRow)) or ((m.Along = 2) and (c1 = 1) and (c2 = MaxCol))) then
     exit(ToText);
   if not m.MapRange(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol) then exit(LostRef);
+  on_ := A.Sheet;
+  m.Resheet(on_);
   s := LinesText(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol);
-  if s <> '' then exit(SheetPrefix(A.Sheet) + s);
-  Result := SheetPrefix(A.Sheet) + RefText(r1, c1, A.AbsRow, A.AbsCol);
+  if s <> '' then exit(SheetPrefix(on_) + s);
+  Result := SheetPrefix(on_) + RefText(r1, c1, A.AbsRow, A.AbsCol);
   if FormulaDialect = fdOpen then Result := Result + ':' else Result := Result + '..';
   Result := Result + RefText(r2, c2, B.AbsRow, B.AbsCol);
 end;

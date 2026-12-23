@@ -5,7 +5,7 @@ unit uCarry;
 
 interface
 
-uses uLimits, uSheet, uStyles;
+uses uLimits, uSheet, uStyles, uFormula;
 
 type
   TCarry = set of (cyMerges, cyConds, cyVals, cyNotes);
@@ -19,13 +19,17 @@ function HasCarried(sh: TSheet; const g: TRange): Boolean;
 { '' or why a paste of src's block g with its top left at (toR, toC) of dst cannot be done; before anything is changed }
 function CarryRefusal(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer; transposed, move: Boolean): string;
 { after the cells: what is in g goes to (toR, toC), in the place of what was there.  move: it leaves g }
-procedure CarryExtras(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer; transposed, move: Boolean; what: TCarry);
+{ remap: how the wording of a rule that moves to another sheet is changed }
+procedure CarryExtras(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer; transposed, move: Boolean; what: TCarry;
+  remap: TRefMapper = nil);
+{ a cut to another sheet of the workbook, all that goes with it: see MoveBetween }
+function MoveToSheet(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer; book: TSheetDirectory): string;
 { takes all of it off the block: what was cut to another workbook }
 procedure TakeCarried(sh: TSheet; const g: TRange);
 
 implementation
 
-uses SysUtils, Math, uEditOps;
+uses SysUtils, Math, uEditOps, uTable;
 
 type
   TConds = array of TCondRule;
@@ -260,6 +264,19 @@ var
 begin
   Result := '';
   into := Target(g, toR, toC, transposed);
+  if move then
+    for i := 0 to High(src.Layout.Tables) do
+    begin
+      with src.Layout.Tables[i] do a := Box(R1, C1, R2, C2);
+      if not Within(a, g) then continue;
+      a := Landing(a, g, toR, toC, False);
+      for k := 0 to High(dst.Layout.Tables) do
+      begin
+        with dst.Layout.Tables[k] do b := Box(R1, C1, R2, C2);
+        if (src = dst) and Within(b, g) then continue;
+        if Meet(a, b, m) then exit('That would move a table over another table');
+      end;
+    end;
   { a merged area that comes must not lie across one that stays }
   for i := 0 to src.Layout.MergeCount - 1 do
   begin
@@ -275,8 +292,21 @@ begin
   end;
 end;
 
-procedure CarryExtras(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer; transposed, move: Boolean; what: TCarry);
+procedure CarryExtras(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer; transposed, move: Boolean; what: TCarry;
+  remap: TRefMapper = nil);
+
+  function Reword(const v: string; formula: Boolean): string;
+  begin
+    Result := v;
+    if (remap = nil) or (v = '') then exit;
+    if v[1] = '=' then Result := RemapText(v, remap)
+    else if formula then Result := Copy(RemapText('=' + v, remap), 2, MaxInt);
+  end;
+
 var
+  tables: array of TTableDef;
+  d: TTableDef;
+  k: Integer;
   into, m, at: TRange;
   i, dr, dc: Integer;
   merges: TRects;
@@ -308,7 +338,10 @@ begin
       if move then begin dr := m.R1 - qc.R1; dc := m.C1 - qc.C1; end
       else begin dr := at.R1 - qc.R1; dc := at.C1 - qc.C1; end;
       SetLength(conds, Length(conds) + 1);
-      conds[High(conds)] := CondAt(qc, at, dr, dc);
+      qc := CondAt(qc, at, dr, dc);
+      qc.V1 := Reword(qc.V1, qc.Op = 13);
+      qc.V2 := Reword(qc.V2, False);
+      conds[High(conds)] := qc;
     end;
   if cyVals in what then
     for i := 0 to src.Layout.ValCount - 1 do
@@ -319,7 +352,10 @@ begin
       if move then begin dr := m.R1 - qv.R1; dc := m.C1 - qv.C1; end
       else begin dr := at.R1 - qv.R1; dc := at.C1 - qv.C1; end;
       SetLength(vals, Length(vals) + 1);
-      vals[High(vals)] := ValAt_(qv, at, dr, dc);
+      qv := ValAt_(qv, at, dr, dc);
+      qv.V1 := Reword(qv.V1, (qv.Kind = 7) or ((qv.Kind = 2) and IsArea(qv.V1)));
+      qv.V2 := Reword(qv.V2, False);
+      vals[High(vals)] := qv;
     end;
   if cyNotes in what then
     for i := 0 to src.Layout.NoteCount - 1 do
@@ -331,6 +367,29 @@ begin
       SetLength(notes, Length(notes) + 1);
       notes[High(notes)] := n;
     end;
+
+  { a table that is moved whole goes too }
+  tables := nil;
+  if move then
+    for i := High(src.Layout.Tables) downto 0 do
+    begin
+      d := src.Layout.Tables[i];
+      if not Within(Box(d.R1, d.C1, d.R2, d.C2), g) then continue;
+      at := Landing(Box(d.R1, d.C1, d.R2, d.C2), g, toR, toC, False);
+      d.R1 := at.R1; d.C1 := at.C1; d.R2 := at.R2; d.C2 := at.C2;
+      SetLength(tables, Length(tables) + 1);
+      tables[High(tables)] := d;
+      for k := i to High(src.Layout.Tables) - 1 do src.Layout.Tables[k] := src.Layout.Tables[k + 1];
+      SetLength(src.Layout.Tables, Length(src.Layout.Tables) - 1);
+      Inc(src.Layout.TablesVersion);
+    end;
+  for i := 0 to High(tables) do
+  begin
+    k := Length(dst.Layout.Tables);
+    SetLength(dst.Layout.Tables, k + 1);
+    dst.Layout.Tables[k] := tables[i];
+    Inc(dst.Layout.TablesVersion);
+  end;
 
   if move then
   begin
@@ -392,6 +451,33 @@ begin
       if Meet(Box(n.R, n.C, n.R, n.C), into, m) then dst.Layout.SetNote(n.R, n.C, '');
     end;
     for i := 0 to High(notes) do dst.Layout.SetNote(notes[i].R, notes[i].C, notes[i].Text);
+  end;
+end;
+
+function MoveToSheet(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer; book: TSheetDirectory): string;
+var
+  m: TCutMapper;
+  old: TSheetDirectory;
+begin
+  Result := CarryRefusal(src, g, dst, toR, toC, False, True);
+  if Result <> '' then exit;
+  Result := MoveBetween(src, g, dst, toR, toC);
+  if Result <> '' then exit;
+  old := SheetDirectory;
+  SheetDirectory := book;
+  m := TCutMapper.Create;
+  try
+    m.From := src.SheetId;
+    m.There := dst.SheetId;
+    m.Home := src.SheetId;
+    m.NewHome := dst.SheetId;
+    m.Block := g;
+    m.DR := toR - g.R1;
+    m.DC := toC - g.C1;
+    CarryExtras(src, g, dst, toR, toC, False, True, CarryAll, m);
+  finally
+    m.Free;
+    SheetDirectory := old;
   end;
 end;
 
