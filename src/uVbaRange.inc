@@ -23,7 +23,7 @@ function ExcelConstant(const name: string; out v: TVal): Boolean;
 type
   TC = record N: string; V: Integer; end;
 const
-  Names: array[0..69] of TC = (
+  Names: array[0..94] of TC = (
     (N: 'xledgeleft'; V: 7), (N: 'xledgetop'; V: 8), (N: 'xledgebottom'; V: 9), (N: 'xledgeright'; V: 10), (N: 'xlinsidevertical'; V: 11),
     (N: 'xlinsidehorizontal'; V: 12), (N: 'xlfilldefault'; V: 0), (N: 'xlcelltypevisible'; V: 12), (N: 'xlshiftdown'; V: -4121), (N: 'xlshiftup'; V: -4162),
     (N: 'xlshifttoright'; V: -4161), (N: 'xlshifttoleft'; V: -4159), (N: 'xlup'; V: xlUp), (N: 'xldown'; V: xlDown), (N: 'xltoleft'; V: xlToLeft), (N: 'xltoright'; V: xlToRight),
@@ -40,7 +40,13 @@ const
     (N: 'xlcalculationmanual'; V: -4135), (N: 'xlsheetvisible'; V: -1), (N: 'xlsheethidden'; V: 0),
     (N: 'xlsheetveryhidden'; V: 2), (N: 'xlsortonvalues'; V: 0), (N: 'xlsortnormal'; V: 0), (N: 'xltoptobottom'; V: 1),
     (N: 'xlpinyin'; V: 1), (N: 'xlsortcolumns'; V: 1), (N: 'xllefttoright'; V: 2), (N: 'xlsortrows'; V: 2), (N: 'xlstroke'; V: 2),
-    (N: 'xlsorttextasnumbers'; V: 1), (N: 'xlsortoncellcolor'; V: 1));
+    (N: 'xlsorttextasnumbers'; V: 1), (N: 'xlsortoncellcolor'; V: 1),
+    (N: 'xlvalidateinputonly'; V: 0), (N: 'xlvalidatewholenumber'; V: 1), (N: 'xlvalidatedecimal'; V: 2),
+    (N: 'xlvalidatelist'; V: 3), (N: 'xlvalidatedate'; V: 4), (N: 'xlvalidatetime'; V: 5), (N: 'xlvalidatetextlength'; V: 6), (N: 'xlvalidatecustom'; V: 7),
+    (N: 'xlvalidalertstop'; V: 1), (N: 'xlvalidalertwarning'; V: 2), (N: 'xlvalidalertinformation'; V: 3), (N: 'xlcellvalue'; V: 1),
+    (N: 'xlexpression'; V: 2), (N: 'xlblankscondition'; V: 10), (N: 'xlnoblankscondition'; V: 13), (N: 'xlbetween'; V: 1), (N: 'xlnotbetween'; V: 2),
+    (N: 'xlequal'; V: 3), (N: 'xlnotequal'; V: 4), (N: 'xlgreater'; V: 5), (N: 'xlless'; V: 6), (N: 'xlgreaterequal'; V: 7), (N: 'xllessequal'; V: 8),
+    (N: 'xlportrait'; V: 1), (N: 'xllandscape'; V: 2));
 var
   i: Integer;
 begin
@@ -99,6 +105,7 @@ type
     procedure AutoFill_(dst: TRangeObj);
     procedure AutoFilter_(const args: TVbaArgs);
     procedure Sort_(const args: TVbaArgs);
+    function NameOfRange: string;
     { the rows of d in the order of the key columns; rows that are hidden stay where they are }
     procedure SortRows(const d: TRange; const keys: array of Integer; const down: array of Boolean);
     function Find_(const args: TVbaArgs): TVal;
@@ -119,6 +126,82 @@ type
     function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
   end;
 
+type
+  TCommentObj = class(TVbaObject)
+    Range: TRangeObj;
+    constructor CreateComment(r: TRangeObj);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  TNamesObj = class(TVbaObject)
+    Host: TExcelHost;
+    constructor CreateNames(h: TExcelHost);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Items(out list: TVals): Boolean; override;
+  end;
+
+  TNameObj = class(TVbaObject)
+    Host: TExcelHost;
+    Name: string;
+    constructor CreateName(h: TExcelHost; const name_: string);
+    function TypeName: string; override;
+    function Get(const name_: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name_: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  TPageSetupObj = class(TVbaObject)
+    Host: TExcelHost;
+    Sheet: TSheet;
+    constructor CreateSetup(h: TExcelHost; sh: TSheet);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  TCondsObj = class(TVbaObject)
+    Range: TRangeObj;
+    constructor CreateConds(r: TRangeObj);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+  end;
+
+  TCondObj = class(TVbaObject)
+    Host: TExcelHost;
+    Sheet: TSheet;
+    Index: Integer;
+    constructor CreateCond(h: TExcelHost; sh: TSheet; index_: Integer);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  { Font and Interior of a format condition }
+  TCondLookObj = class(TVbaObject)
+    Cond: TCondObj;
+    Part: string;
+    constructor CreatePart(c: TCondObj; const part_: string);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  TValidationObj = class(TVbaObject)
+    Range: TRangeObj;
+    constructor CreateValidation(r: TRangeObj);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+procedure SetRangeName(h: TExcelHost; const name: string; sh: TSheet; const g: TRange); forward;
+function NameRange(h: TExcelHost; const name: string; out sh: TSheet; out g: TRange): Boolean; forward;
+procedure DeleteConds(sh: TSheet; const g: TRange); forward;
+procedure DeleteSheet_(h: TExcelHost; sh: TSheet); forward;
+procedure MoveSheet_(h: TExcelHost; sh: TSheet; const args: TVbaArgs); forward;
+procedure CopySheet_(h: TExcelHost; sh: TSheet; const args: TVbaArgs); forward;
 function TSheetObj_(h: TExcelHost; sh: TSheet): TVbaObject; forward;
 procedure UsedEnd(sh: TSheet; var r, c: Integer); forward;
 function ColumnArg(const v: TVal): Integer; forward;
@@ -621,6 +704,7 @@ var
   p: TVal;
 
 begin
+  Host.CheckSheet(Sheet);
   p := Plain(v);
   if p.K in [vtStr] then n := 0 else n := ToLong(p);
   edge := 0;

@@ -802,6 +802,24 @@ begin
   Result := VObj(TRangeObj.CreateAreas(Host, Sheet, list, rsCells));
 end;
 
+function TRangeObj.NameOfRange: string;
+var
+  list: TStringList;
+  i: Integer;
+  g: TRange;
+begin
+  Result := '';
+  list := TStringList.Create;
+  try
+    Sheet.NameList(list);
+    for i := 0 to list.Count - 1 do
+      if Sheet.FindName(list[i], g) and (g.R1 = First.R1) and (g.C1 = First.C1) and (g.R2 = First.R2) and (g.C2 = First.C2) then
+        exit(list[i]);
+  finally
+    list.Free;
+  end;
+end;
+
 function TRangeObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
 var
   a: TRange;
@@ -869,6 +887,7 @@ var
   end;
 
 begin
+  Host.CheckSheet(Sheet);
   Result := True;
   v := VEmpty;
   a := First;
@@ -953,6 +972,43 @@ begin
     'entirecolumn': v := Whole(False);
     'end': v := VObj(EndOf(ToLong(Arg(args, 0, 'direction'))));
     'currentregion': v := VObj(CurrentRegion);
+    'addcomment':
+      begin
+        if Sheet.Layout.NoteAt(First.R1, First.C1) <> '' then VbaFail(1004, 'The cell already has a comment');
+        s := '';
+        if Has(args, 0, 'text') then s := ToStr(Arg(args, 0, 'text'));
+        if s = '' then s := ' ';
+        Sheet.Layout.SetNote(First.R1, First.C1, s);
+        Sheet.MarkChanged;
+        v := VObj(TCommentObj.CreateComment(Self));
+      end;
+    'comment':
+      if Sheet.Layout.NoteAt(First.R1, First.C1) <> '' then v := VObj(TCommentObj.CreateComment(Self)) else v := VNothing;
+    'clearcomments', 'clearnotes':
+      begin
+        for i := Sheet.Layout.NoteCount - 1 downto 0 do
+          for r := 0 to High(Areas) do
+            with Sheet.Layout.NoteItem(i) do
+              if (R >= Areas[r].R1) and (R <= Areas[r].R2) and (C >= Areas[r].C1) and (C <= Areas[r].C2) then
+              begin
+                Sheet.Layout.SetNote(R, C, '');
+                break;
+              end;
+        Sheet.MarkChanged;
+      end;
+    'formatconditions':
+      begin
+        v := VObj(TCondsObj.CreateConds(Self));
+        if Length(args) > 0 then Result := v.O.Get('item', args, v);
+      end;
+    'validation': v := VObj(TValidationObj.CreateValidation(Self));
+    'name':
+      begin
+        { the name that stands for exactly this range }
+        s := NameOfRange;
+        if s = '' then VbaFail(1004, 'The range has no name');
+        v := VObj(TNameObj.CreateName(Host, s));
+      end;
     'address':
       v := VStr(Address_(not Has(args, 0, 'rowabsolute') or ToBool(Arg(args, 0, 'rowabsolute')),
         not Has(args, 1, 'columnabsolute') or ToBool(Arg(args, 1, 'columnabsolute'))));
@@ -1059,6 +1115,13 @@ var
   k, i: Integer;
   d: Double;
 begin
+  Host.CheckSheet(Sheet);
+  if name = 'name' then
+  begin
+    if Length(Areas) <> 1 then VbaFail(1004, 'A name here stands for one block of cells');
+    SetRangeName(Host, ToStr(v), Sheet, First);
+    exit(True);
+  end;
   Result := True;
   { Cells(1, 2) = x, Range("A1:B2")(2) = x: the cell picked by the arguments }
   if Length(args) > 0 then

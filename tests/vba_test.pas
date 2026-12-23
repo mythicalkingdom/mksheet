@@ -8,6 +8,7 @@ uses SysUtils, Classes, uLimits, uSheet, uStyles, uWorkbook, uCalc, uFormula, uF
 
 var
   Fails, Total: Integer;
+  k: Integer;
   book: TWorkbook;
   calc: TCalc;
   host: TExcelHost;
@@ -306,6 +307,67 @@ begin
     'Range("F1").Formula = "=SUM($A:$A)+SUM(2:3)": Range("G1") = "r" & Range("F1").FormulaR1C1', 'whole columns in macros');
   Same(Shown(1, 3) + ' ' + Raw(1, 4) + ' ' + Raw(1, 5), '12 =SUM(A:A) ''r=SUM(C[-2])', 'a whole column, both ways');
   Same(Raw(1, 7), '''r=SUM(C1)+SUM(R[1]:R[2])', 'fixed columns and relative rows');
+
+  { comments }
+  Ok('Range("H1").AddComment "first"' + #10 + 'Range("H1").Comment.Visible = False' + #10 + 'Range("H2").AddComment("x").Text Text:="second"' + #10 +
+    'Range("I1") = Range("H1").Comment.Text' + #10 + 'Range("I2") = Range("H9").Comment Is Nothing', 'comments');
+  Same(Raw(1, 9) + ' ' + Raw(2, 9) + ' ' + sh.Layout.NoteAt(2, 8), '''first =TRUE() second', 'their text');
+  Ok('Range("H1:H3").ClearComments', 'clearing comments');
+  Check(sh.Layout.NoteCount = 0, 'no comments left');
+
+  { range names }
+  Ok('Range("A1:A3") = 2' + #10 + 'ActiveWorkbook.Names.Add Name:="Nums", RefersTo:="=Data!$A$1:$A$3"' + #10 + 'Range("A2:A3").Name = "tail"' + #10 +
+    'Range("J1").Formula = "=SUM(Nums)+SUM(tail)": Range("J6") = Range("J1").Value: Range("J2") = Range("Nums").Count: Range("J3") = "r" & ActiveWorkbook.Names("tail").RefersTo' + #10 +
+    'Range("J4") = ActiveWorkbook.Names.Count: ActiveWorkbook.Names("tail").Delete: Range("J5") = ThisWorkbook.Names.Count', 'range names');
+  Same(Raw(6, 10) + ' ' + Raw(2, 10) + ' ' + Raw(3, 10), '10 3 ''r=Data!$A$2:$A$3', 'what they stand for');
+  Same(Raw(4, 10) + ' ' + Raw(5, 10), '2 1', 'counted');
+  Check(Pos('name', Go('Range("A1").Name = "B2"')) > 0, 'a cell address is not a name');
+
+  { page setup }
+  Ok('With ActiveSheet.PageSetup' + #10 + '.PrintArea = "$A$1:$C$9"' + #10 + '.PrintTitleRows = "$1:$2"' + #10 + '.Orientation = xlLandscape' + #10 +
+    '.LeftMargin = 3' + #10 + 'End With' + #10 + 'Range("K1") = ActiveSheet.PageSetup.PrintArea & " " & ActiveSheet.PageSetup.PrintTitleRows', 'page setup');
+  Same(Raw(1, 11), '''$A$1:$C$9 $1:$2', 'kept and read back');
+
+  { conditional formats }
+  Ok('Range("A1:A9").FormatConditions.Delete' + #10 + 'With Range("A1:A9").FormatConditions.Add(Type:=xlCellValue, Operator:=xlGreater, Formula1:="=5")' + #10 +
+    '.Interior.Color = RGB(255, 0, 0)' + #10 + '.Font.Bold = True' + #10 + '.StopIfTrue = False' + #10 + 'End With' + #10 +
+    'Range("A1:A9").FormatConditions.Add Type:=xlExpression, Formula1:="=$A1=1"' + #10 +
+    'Range("A1:A9").FormatConditions(2).Font.Color = vbBlue' + #10 +
+    'Range("A1:A9").FormatConditions.Add Type:=xlCellValue, Operator:=xlEqual, Formula1:="=$B$1"' + #10 +
+    'Range("K2") = Range("A1:A9").FormatConditions.Count', 'conditional formats');
+  Check((sh.Layout.CondCount = 3) and (sh.Layout.Cond(0).Op = 4) and (sh.Layout.Cond(0).V1 = '5') and (sh.Layout.Cond(0).BackColor = $FF0000) and
+    sh.Layout.Cond(0).Bold, 'a value rule');
+  Check((sh.Layout.Cond(1).Op = 13) and (sh.Layout.Cond(1).FontColor = $0000FF), 'a formula rule');
+  Same(sh.Layout.Cond(2).V1, '=A1=($B$1)', 'compared with a cell');
+  Ok('Range("A1:A9").FormatConditions.Add Type:=xlCellValue, Operator:=xlLess, Formula1:="3"' + #10 +
+    'Range("A4:A5").FormatConditions.Delete', 'part of the block');
+  Check((sh.Layout.CondCount = 2) and (sh.Layout.Cond(0).R2 = 3) and (sh.Layout.Cond(1).R1 = 6), 'the rule splits round it: ' + IntToStr(sh.Layout.CondCount));
+  Ok('Range("A1:A9").FormatConditions.Add Type:=xlBlanksCondition' + #10 + 'Cells.FormatConditions.Delete', 'all of them');
+  Check(sh.Layout.CondCount = 0, 'none left');
+
+  { validation, as recorded }
+  Ok('With Range("B1:B5").Validation' + #10 + '.Delete' + #10 +
+    '.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:="yes,no"' + #10 +
+    '.IgnoreBlank = True' + #10 + '.InCellDropdown = True' + #10 + '.ErrorTitle = "Sorry"' + #10 + '.ShowError = True' + #10 + 'End With', 'validation');
+  Check((sh.Layout.ValCount = 1) and (sh.Layout.Val(0).Kind = 2) and (sh.Layout.Val(0).V1 = 'yes,no') and (sh.Layout.Val(0).Title = 'Sorry'), 'the list rule');
+  Check(Pos('already', Go('Range("B1").Validation.Add Type:=xlValidateWholeNumber, Formula1:="1", Formula2:="9"' + #10 +
+    'Range("B1").Validation.Add Type:=xlValidateDecimal, Formula1:="1", Formula2:="9"')) > 0, 'one rule a cell');
+  Ok('Range("B1:B5").Validation.Add Type:=xlValidateWholeNumber, Formula1:="1", Formula2:="9"' + #10 + 'Range("B2:B3").Validation.Delete', 'validation goes');
+  Check((sh.Layout.ValCount = 2) and (sh.Layout.Val(0).R2 = 1) and (sh.Layout.Val(1).R1 = 4), 'part of it');
+
+  { sheets: copy, move, delete }
+  Ok('Worksheets("Data").Range("A1") = "copied"' + #10 + 'Worksheets("Data").Copy After:=Worksheets(Worksheets.Count)' + #10 +
+    'ActiveSheet.Name = "Spare"' + #10 + 'Range("A2") = Range("A1")' + #10 + 'Worksheets("Spare").Move Before:=Worksheets(1)' + #10 +
+    'Worksheets("Data").Range("L1") = Worksheets(1).Name & Worksheets(1).Range("A2")' + #10 + 'Set s = Worksheets("Spare")' + #10 + 's.Delete' + #10 +
+    'Worksheets("Data").Range("L2") = Worksheets(1).Name' + #10 + 'Worksheets("Data").Activate', 'copying, moving and deleting a sheet');
+  Same(Raw(1, 12) + ' ' + Raw(2, 12), '''Sparecopied ''Data', 'where they went');
+  Check(Pos('deleted', Go('Set s = Worksheets.Add' + #10 + 's.Delete' + #10 + 's.Range("A1") = 1')) > 0, 'a deleted sheet is refused');
+  Check(Pos('another workbook', Go('Worksheets("Data").Copy')) > 0, 'no new workbooks');
+
+  { Application }
+  Ok('Application.Goto Range("C3")' + #10 + 'Range("M1") = ActiveCell.Address' + #10 + 'Application.Wait Now + TimeValue("0:00:01")' + #10 +
+    'Range("M2") = Len(Application.UserName) > 0', 'Goto, Wait and UserName');
+  Same(Raw(1, 13), '''$C$3', 'gone there');
 
   { the sort as Excel's recorder writes it }
   Ok('Range("A1") = "n": Range("B1") = "q": For i = 2 To 6: Cells(i, 1) = Mid("babab", i - 1, 1): Cells(i, 2) = i: Next' + #10 +

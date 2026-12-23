@@ -18,6 +18,8 @@ type
   private
     FDirty: Boolean;
     FSel: array of record Id: Integer; Sel: TVbaSelection; end;
+    FGone: array of TSheet;         { deleted by the macro, which may still hold them }
+    FSheetSteps: Integer;
     FSorts: array of TVbaObject;    { each sheet's sort keeps its fields from one statement to the next }
   public
     Book: TWorkbook;
@@ -29,6 +31,7 @@ type
     ClipCut: Boolean;
     Output: TStringList;            { Debug.Print }
     Ignored: TStringList;           { settings that were accepted and have no effect here }
+    FileName: string;               { of the workbook; '' when it has not been saved }
     constructor Create(book_: TWorkbook; calc_: TCalc; active_: TSheet);
     destructor Destroy; override;
     { the cells a macro changed are worked out again before the next read }
@@ -40,6 +43,13 @@ type
     function RangeFromText(sh: TSheet; const s: string): TVbaObject;
     function SheetByName(const v: TVal): TSheet;
     function SortOf(sh: TSheet; auto_: Boolean): TVbaObject;
+    procedure CheckSheet(sh: TSheet);
+    procedure CountSheetStep;
+    { what changes the list of sheets goes through these, so that a program can keep it for Undo }
+    procedure SheetAdded(sh: TSheet); virtual;
+    procedure RemoveSheet(sh: TSheet); virtual;
+    procedure MoveSheet(from, to_: Integer); virtual;
+    procedure RenameSheet(sh: TSheet; const name: string); virtual;
     function WorksheetFunction_(const name: string; const args: TVbaArgs; raise_: Boolean): TVal;
     function Global(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
     function SetGlobal(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
@@ -49,10 +59,11 @@ type
 
 implementation
 
-uses StrUtils, DateUtils, uNumFmt, uCellFmt, uEditOps, uFill, uFilter, uSort, uXlsx, uVbaLib;
+uses StrUtils, DateUtils, uNumFmt, uCellFmt, uEditOps, uFill, uFilter, uSort, uXlsx, uVbaLib, uUndo, uCondFmt;
 
 {$I uVbaRange.inc}
 {$I uVbaSheets.inc}
+{$I uVbaExtras.inc}
 
 { Union keeps every area; Intersect the cells that all have }
 function Combine(h: TExcelHost; union_: Boolean; const args: TVbaArgs): TVal;
@@ -125,7 +136,10 @@ begin
 end;
 
 destructor TExcelHost.Destroy;
+var
+  k: Integer;
 begin
+  for k := 0 to High(FGone) do FGone[k].Free;
   Output.Free;
   Ignored.Free;
   inherited Destroy;

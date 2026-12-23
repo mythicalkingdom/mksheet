@@ -94,7 +94,7 @@ type
   end;
 
   { a sheet step: the sheet came in, went out, or was called something else }
-  TUndoKind = (ukCells, ukAdded, ukRemoved, ukRenamed);
+  TUndoKind = (ukCells, ukAdded, ukRemoved, ukRenamed, ukMoved);
 
   { a formula of another sheet that a deletion turned into an error }
   TUndoFormula = record
@@ -149,7 +149,9 @@ type
     { more: one action with the step before it }
     procedure AddedSheet(const what: string; sh: TSheet; more: Boolean = False);
     { deletes the sheet, keeping it for Undo (not the only sheet of a book) }
-    procedure DeleteSheet(const what: string; sh: TSheet);
+    procedure DeleteSheet(const what: string; sh: TSheet; more: Boolean = False);
+    { a sheet has just been moved from where it was }
+    procedure MovedSheet(const what: string; sh: TSheet; from: Integer; more: Boolean = False);
     { a sheet has just been renamed }
     procedure RenamedSheet(const what: string; sh: TSheet; const oldName: string; more: Boolean = False);
     { the last Undo or Redo added, removed or renamed a sheet }
@@ -831,7 +833,19 @@ begin
   Trim;
 end;
 
-procedure TUndoStack.DeleteSheet(const what: string; sh: TSheet);
+procedure TUndoStack.MovedSheet(const what: string; sh: TSheet; from: Integer; more: Boolean);
+var
+  e: TUndoEntry;
+begin
+  FreeList(FRedo);
+  e := NewEntry(what, sh, ukMoved);
+  e.Index := from;
+  e.More := more and (FUndo.Count > 0);
+  FUndo.Add(e);
+  Trim;
+end;
+
+procedure TUndoStack.DeleteSheet(const what: string; sh: TSheet; more: Boolean);
 var
   e: TUndoEntry;
 begin
@@ -839,6 +853,7 @@ begin
   FreeList(FRedo);
   e := TakeOut(sh);
   e.What := what;
+  e.More := more and (FUndo.Count > 0);
   FUndo.Add(e);
   Trim;
 end;
@@ -913,6 +928,16 @@ begin
     to_.Add(o);
     { the program shows the sheet that took its place }
     if o.Index < FBook.Count then sh := FBook[o.Index] else sh := FBook[FBook.Count - 1];
+    e.Free;
+    FSheetsChanged := True;
+    exit(True);
+  end;
+  if e.Kind = ukMoved then
+  begin
+    o := NewEntry(e.What, sh, ukMoved);
+    o.Index := FBook.IndexOf(sh);
+    FBook.Move(o.Index, e.Index);
+    to_.Add(o);
     e.Free;
     FSheetsChanged := True;
     exit(True);

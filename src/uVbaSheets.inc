@@ -267,7 +267,17 @@ var
 begin
   Result := True;
   v := VEmpty;
+  Host.CheckSheet(Sheet);
   case name of
+    'delete':
+      begin
+        DeleteSheet_(Host, Sheet);
+        v := VBool(True);
+      end;
+    'copy': CopySheet_(Host, Sheet, args);
+    'move': MoveSheet_(Host, Sheet, args);
+    'pagesetup': v := VObj(TPageSetupObj.CreateSetup(Host, Sheet));
+    'names': v := VObj(TNamesObj.CreateNames(Host));
     'range':
       begin
         a := Arg(args, 0, 'cell1');
@@ -359,9 +369,9 @@ var
   i, shown, state: Integer;
 begin
   Result := True;
+  Host.CheckSheet(Sheet);
   case name of
-    'name':
-      if not Host.Book.Rename(Sheet, ToStr(v)) then VbaFail(1004, 'That sheet name cannot be used: ' + ToStr(v));
+    'name': Host.RenameSheet(Sheet, ToStr(v));
     'visible':
       begin
         state := svShown;
@@ -440,9 +450,11 @@ begin
         if (x.K = vtObj) and (x.O is TSheetObj) then at := Host.Book.IndexOf(TSheetObj(x.O).Sheet) + 1;
         sh := Host.Book.Add('');
         if sh = nil then VbaFail(1004, 'A sheet cannot be added');
+        Host.CountSheetStep;
         sh.Layout.DefaultRowHeight := 15;
         sh.Layout.DefaultColWidth := 56;
         Host.Book.Move(Host.Book.Count - 1, at);
+        Host.SheetAdded(sh);
         Host.Active := sh;
         Host.Wrote;
         v := VObj(TSheetObj.CreateSheet(Host, sh));
@@ -470,6 +482,14 @@ begin
   case name of
     'sheets', 'worksheets': Result := Host.Global('worksheets', args, v);
     'activesheet': v := VObj(TSheetObj.CreateSheet(Host, Host.Active));
+    'names':
+      begin
+        v := VObj(TNamesObj.CreateNames(Host));
+        if Length(args) > 0 then Result := v.O.Get('item', args, v);
+      end;
+    'path': v := VStr(ExcludeTrailingPathDelimiter(ExtractFilePath(Host.FileName)));
+    'name': v := VStr(ExtractFileName(Host.FileName));
+    'fullname': v := VStr(Host.FileName);
     'save', 'saveas', 'close', 'savecopyas':
       VbaFail(70, 'Macros here cannot save or close files: save the workbook yourself when it has run');
   else
@@ -492,6 +512,8 @@ function TAppObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boo
 var
   s: string;
   ok: Boolean;
+  a: TVal;
+  till: Double;
 begin
   Result := True;
   v := VEmpty;
@@ -507,6 +529,24 @@ begin
     'cutcopymode': v := VBool(Host.ClipSheet <> nil);
     'decimalseparator': v := VStr('.');
     'pathseparator': v := VStr('/');
+    'username': v := VStr(GetEnvironmentVariable('USER'));
+    'goto':
+      begin
+        a := Arg(args, 0, 'reference');
+        if (a.K = vtObj) and (a.O is TRangeObj) then TRangeObj(a.O).SelectIt
+        else TRangeObj(Host.RangeFromText(Host.Active, ToStr(a))).SelectIt;
+      end;
+    'wait':
+      begin
+        till := ToNum(Arg(args, 0, 'time'));
+        if till - Now > 1 / 24 then VbaFail(1004, 'Wait: a macro here waits an hour at the most');
+        while Now < till do
+        begin
+          if not Host.KeepRunning then raise EVbaStop.Create('The macro was stopped');
+          Sleep(50);
+        end;
+        v := VBool(True);
+      end;
     'inputbox':
       begin
         ok := Host.InputBox(ToStr(Arg(args, 0, 'prompt')), '', '', s);
