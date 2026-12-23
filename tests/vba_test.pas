@@ -324,8 +324,10 @@ begin
 
   { page setup }
   Ok('With ActiveSheet.PageSetup' + #10 + '.PrintArea = "$A$1:$C$9"' + #10 + '.PrintTitleRows = "$1:$2"' + #10 + '.Orientation = xlLandscape' + #10 +
-    '.LeftMargin = 3' + #10 + 'End With' + #10 + 'Range("K1") = ActiveSheet.PageSetup.PrintArea & " " & ActiveSheet.PageSetup.PrintTitleRows', 'page setup');
+    '.LeftMargin = 36' + #10 + '.CenterFooter = "Page &P"' + #10 + '.Zoom = False' + #10 + '.FitToPagesTall = False' + #10 + 'End With' + #10 + 'Range("K1") = ActiveSheet.PageSetup.PrintArea & " " & ActiveSheet.PageSetup.PrintTitleRows' + #10 +
+    'With ActiveSheet.PageSetup' + #10 + 'Range("K2") = .Orientation & " " & .LeftMargin & " " & .CenterFooter' + #10 + 'End With', 'page setup');
   Same(Raw(1, 11), '''$A$1:$C$9 $1:$2', 'kept and read back');
+  Same(Raw(2, 11), '''2 36 Page &P', 'orientation, margin and footer');
 
   { conditional formats }
   Ok('Range("A1:A9").FormatConditions.Delete' + #10 + 'With Range("A1:A9").FormatConditions.Add(Type:=xlCellValue, Operator:=xlGreater, Formula1:="=5")' + #10 +

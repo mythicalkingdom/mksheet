@@ -161,6 +161,9 @@ type
   TPageSetupObj = class(TVbaObject)
     Host: TExcelHost;
     Sheet: TSheet;
+    function PageNow: TPageSetup;
+    function Part(const name: string): string;
+    function PutPage(const name: string; const v: TVal): Boolean;
     constructor CreateSetup(h: TExcelHost; sh: TSheet);
     function TypeName: string; override;
     function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;

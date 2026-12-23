@@ -414,6 +414,61 @@ begin
   Result := 'PageSetup';
 end;
 
+{ the sheet's page setup, or what Excel starts from }
+function TPageSetupObj.PageNow: TPageSetup;
+begin
+  Result := Sheet.Layout.Page;
+  if not Result.Present then Result := ExcelPageSetup;
+end;
+
+{ 'leftheader' and the like: one part of the header or footer }
+function TPageSetupObj.Part(const name: string): string;
+var
+  l, c, r: string;
+begin
+  if Pos('header', name) > 0 then HeaderParts(PageNow.Header, l, c, r) else HeaderParts(PageNow.Footer, l, c, r);
+  if Pos('left', name) = 1 then Result := l else if Pos('right', name) = 1 then Result := r else Result := c;
+end;
+
+function TPageSetupObj.PutPage(const name: string; const v: TVal): Boolean;
+var
+  p: TPageSetup;
+  l, c, r, text: string;
+begin
+  Result := True;
+  p := PageNow;
+  case name of
+    'orientation': p.Landscape := ToNum(v) = 2;
+    'papersize': p.Paper := Round(ToNum(v));
+    { Zoom = False is what hands the scale to FitToPagesWide and FitToPagesTall }
+    'zoom':
+      if v.K = vtBool then p.Fit := ToNum(v) = 0
+      else begin p.Fit := False; p.Scale := Round(ToNum(v)); end;
+    'fittopageswide': if v.K = vtBool then p.FitWide := 0 else p.FitWide := Round(ToNum(v));
+    'fittopagestall': if v.K = vtBool then p.FitTall := 0 else p.FitTall := Round(ToNum(v));
+    'leftmargin': p.Left := ToNum(v) / 72;
+    'rightmargin': p.Right := ToNum(v) / 72;
+    'topmargin': p.Top := ToNum(v) / 72;
+    'bottommargin': p.Bottom := ToNum(v) / 72;
+    'headermargin': p.HeadAt := ToNum(v) / 72;
+    'footermargin': p.FootAt := ToNum(v) / 72;
+    'centerhorizontally': p.CentreH := ToNum(v) <> 0;
+    'centervertically': p.CentreV := ToNum(v) <> 0;
+    'printgridlines': p.Gridlines := ToNum(v) <> 0;
+    'leftheader', 'centerheader', 'rightheader', 'leftfooter', 'centerfooter', 'rightfooter':
+      begin
+        text := ToStr(v);
+        if Pos('header', name) > 0 then HeaderParts(p.Header, l, c, r) else HeaderParts(p.Footer, l, c, r);
+        if Pos('left', name) = 1 then l := text else if Pos('right', name) = 1 then r := text else c := text;
+        if Pos('header', name) > 0 then p.Header := JoinHeader(l, c, r) else p.Footer := JoinHeader(l, c, r);
+      end;
+  else
+    exit(False);
+  end;
+  Sheet.Layout.Page := p;
+  Sheet.MarkChanged;
+end;
+
 function TPageSetupObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
 var
   lay: TSheetLayout;
@@ -441,7 +496,16 @@ begin
       if lay.TitleRow1 > 0 then v := VStr('$' + IntToStr(lay.TitleRow1) + ':$' + IntToStr(lay.TitleRow2));
     'printtitlecolumns':
       if lay.TitleCol1 > 0 then v := VStr('$' + ColName(lay.TitleCol1) + ':$' + ColName(lay.TitleCol2));
-    'orientation': v := VNum(1);
+    'orientation': if lay.Page.Present and lay.Page.Landscape then v := VNum(2) else v := VNum(1);
+    'zoom': if lay.Page.Present and lay.Page.Fit then v := VBool(False)
+            else if lay.Page.Present then v := VNum(lay.Page.Scale) else v := VNum(100);
+    'leftmargin': v := VNum(PageNow.Left * 72);
+    'rightmargin': v := VNum(PageNow.Right * 72);
+    'topmargin': v := VNum(PageNow.Top * 72);
+    'bottommargin': v := VNum(PageNow.Bottom * 72);
+    'headermargin': v := VNum(PageNow.HeadAt * 72);
+    'footermargin': v := VNum(PageNow.FootAt * 72);
+    'leftheader', 'centerheader', 'rightheader', 'leftfooter', 'centerfooter', 'rightfooter': v := VStr(Part(name));
   else
     Result := False;
   end;
@@ -493,8 +557,7 @@ begin
     end;
     Sheet.MarkChanged;
   end
-  else
-    { paper, margins, headers and the like are chosen in the Print window }
+  else if not PutPage(name, v) then
     Host.Note('PageSetup.' + name);
 end;
 

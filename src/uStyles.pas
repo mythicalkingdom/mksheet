@@ -22,7 +22,7 @@ unit uStyles;
 
 interface
 
-uses SysUtils, Classes, Generics.Collections;
+uses uPageSetup, SysUtils, Classes, Generics.Collections;
 
 const
   svShown = 0;
@@ -292,6 +292,7 @@ type
     Visibility: Integer;            { svShown, svHidden or svVeryHidden }
     { what is printed (none: the whole sheet) and the rows and columns repeated on every page (0 = none).
       Kept for Excel and .ods files }
+    Page: TPageSetup;               { paper, margins, headers ...; kept like the print areas }
     PrintAreas: array of TMerge;
     TitleRow1, TitleRow2, TitleCol1, TitleCol2: Integer;
     DefaultColWidth: Double;        { points }
@@ -581,6 +582,7 @@ begin
   AutoR1 := src.AutoR1; AutoC1 := src.AutoC1; AutoR2 := src.AutoR2; AutoC2 := src.AutoC2;
   AutoCols := Copy(src.AutoCols);
   AutoVals := Copy(src.AutoVals);
+  Page := src.Page;
   PrintAreas := Copy(src.PrintAreas);
   TitleRow1 := src.TitleRow1; TitleRow2 := src.TitleRow2; TitleCol1 := src.TitleCol1; TitleCol2 := src.TitleCol2;
   DefaultColWidth := src.DefaultColWidth;
@@ -609,6 +611,7 @@ begin
   Kept := nil;
   CodeName := '';
   Visibility := svShown;
+  Page := Default(TPageSetup);
   PrintAreas := nil;
   TitleRow1 := 0; TitleRow2 := 0; TitleCol1 := 0; TitleCol2 := 0;
   Pivots := nil;

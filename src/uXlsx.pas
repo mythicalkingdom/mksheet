@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
+uses uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
 
 type
   TRelList = array of TKeptRel;
@@ -79,6 +79,40 @@ end;
 function PtStr(d: Double): string;
 begin
   Result := FormatFloat('0.###', d, DefaultFormatSettings);
+end;
+
+{ ---- page setup: printOptions, pageMargins, pageSetup, headerFooter ---- }
+
+function PageXml(const p: TPageSetup): string;
+var
+  opts: string;
+
+  function Flag(b: Boolean; const attr: string): string;
+  begin
+    if b then Result := ' ' + attr + '="1"' else Result := '';
+  end;
+
+begin
+  Result := '';
+  if not p.Present then exit;
+  opts := Flag(p.CentreH, 'horizontalCentered') + Flag(p.CentreV, 'verticalCentered') + Flag(p.Gridlines, 'gridLines');
+  if opts <> '' then Result := '<printOptions' + opts + '/>';
+  Result := Result + '<pageMargins left="' + Num(p.Left) + '" right="' + Num(p.Right) + '" top="' + Num(p.Top) +
+    '" bottom="' + Num(p.Bottom) + '" header="' + Num(p.HeadAt) + '" footer="' + Num(p.FootAt) + '"/>';
+  Result := Result + '<pageSetup';
+  if p.Paper > 0 then Result := Result + ' paperSize="' + IntToStr(p.Paper) + '"';
+  if p.Scale <> 100 then Result := Result + ' scale="' + IntToStr(p.Scale) + '"';
+  if p.FitWide <> 1 then Result := Result + ' fitToWidth="' + IntToStr(p.FitWide) + '"';
+  if p.FitTall <> 1 then Result := Result + ' fitToHeight="' + IntToStr(p.FitTall) + '"';
+  if p.Landscape then Result := Result + ' orientation="landscape"' else Result := Result + ' orientation="portrait"';
+  Result := Result + p.MoreAttrs + '/>';
+  if (p.Header <> '') or (p.Footer <> '') or (p.MoreHeaders <> '') then
+  begin
+    Result := Result + '<headerFooter' + p.HeaderAttrs + '>';
+    if p.Header <> '' then Result := Result + '<oddHeader>' + XmlEsc(p.Header) + '</oddHeader>';
+    if p.Footer <> '' then Result := Result + '<oddFooter>' + XmlEsc(p.Footer) + '</oddFooter>';
+    Result := Result + p.MoreHeaders + '</headerFooter>';
+  end;
 end;
 
 { ------------------------------------------------------------------ formula spelling }
@@ -665,7 +699,13 @@ begin
     end;
     body := rowsOut.DataString;
     Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">';
-    if lay.CodeName <> '' then Result := Result + '<sheetPr codeName="' + XmlEsc(lay.CodeName) + '"/>';
+    if lay.Page.Present and lay.Page.Fit then
+    begin
+      if lay.CodeName <> '' then Result := Result + '<sheetPr codeName="' + XmlEsc(lay.CodeName) + '">'
+      else Result := Result + '<sheetPr>';
+      Result := Result + '<pageSetUpPr fitToPage="1"/></sheetPr>';
+    end
+    else if lay.CodeName <> '' then Result := Result + '<sheetPr codeName="' + XmlEsc(lay.CodeName) + '"/>';
     Result := Result + '<sheetViews><sheetView workbookViewId="0"' + sel + '>';
     if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then
     begin
@@ -704,7 +744,7 @@ begin
       Result := Result + '</mergeCells>';
     end;
     linkRels := '';
-    Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels);
+    Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page);
     if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
     if lay.NoteCount > 0 then Result := Result + '<legacyDrawing r:id="rId3"/>';
     Result := Result + '</worksheet>'#10;
@@ -1356,6 +1396,88 @@ type
     Text: string;
   end;
 
+{ the attributes of n that are not named in known, as they would be written; those of other namespaces are left }
+function OtherAttrs(n: TDOMNode; const known: string): string;
+var
+  i: Integer;
+  name: string;
+begin
+  Result := '';
+  if (n = nil) or (n.Attributes = nil) then exit;
+  for i := 0 to Integer(n.Attributes.Length) - 1 do
+  begin
+    name := UTF8Encode(n.Attributes[i].NodeName);
+    if (Pos(':', name) > 0) or (Pos(' ' + name + ' ', known) > 0) then continue;
+    Result := Result + ' ' + name + '="' + XmlEsc(UTF8Encode(n.Attributes[i].NodeValue)) + '"';
+  end;
+end;
+
+procedure ReadPage(lay: TSheetLayout; doc: TXMLDocument);
+var
+  opts, marg, setup, hf, n, pr: TDOMNode;
+  p: TPageSetup;
+
+  function Inches(const name: string; def: Double): Double;
+  begin
+    Result := StrToFloatDef(Attr(marg, name), def, DefaultFormatSettings);
+  end;
+
+  function Set_(node: TDOMNode; const name: string): Boolean;
+  begin
+    Result := (node <> nil) and ((Attr(node, name) = '1') or (Attr(node, name) = 'true'));
+  end;
+
+begin
+  opts := Child(doc.DocumentElement, 'printOptions');
+  marg := Child(doc.DocumentElement, 'pageMargins');
+  setup := Child(doc.DocumentElement, 'pageSetup');
+  hf := Child(doc.DocumentElement, 'headerFooter');
+  pr := Child(doc.DocumentElement, 'sheetPr');
+  if pr <> nil then pr := Child(pr, 'pageSetUpPr');
+  if (opts = nil) and (marg = nil) and (setup = nil) and (hf = nil) then exit;
+  p := ExcelPageSetup;
+  p.CentreH := Set_(opts, 'horizontalCentered');
+  p.CentreV := Set_(opts, 'verticalCentered');
+  p.Gridlines := Set_(opts, 'gridLines');
+  if marg <> nil then
+  begin
+    p.Left := Inches('left', p.Left);
+    p.Right := Inches('right', p.Right);
+    p.Top := Inches('top', p.Top);
+    p.Bottom := Inches('bottom', p.Bottom);
+    p.HeadAt := Inches('header', p.HeadAt);
+    p.FootAt := Inches('footer', p.FootAt);
+  end;
+  p.Fit := Set_(pr, 'fitToPage');
+  if setup <> nil then
+  begin
+    p.Paper := StrToIntDef(Attr(setup, 'paperSize'), 0);
+    p.Scale := StrToIntDef(Attr(setup, 'scale'), 100);
+    p.FitWide := StrToIntDef(Attr(setup, 'fitToWidth'), 1);
+    p.FitTall := StrToIntDef(Attr(setup, 'fitToHeight'), 1);
+    p.Landscape := Attr(setup, 'orientation') = 'landscape';
+    p.MoreAttrs := OtherAttrs(setup, ' paperSize scale fitToWidth fitToHeight orientation ');
+  end;
+  if hf <> nil then
+  begin
+    p.HeaderAttrs := OtherAttrs(hf, ' ');
+    n := hf.FirstChild;
+    while n <> nil do
+    begin
+      if n.NodeType = ELEMENT_NODE then
+        case UTF8Encode(n.NodeName) of
+          'oddHeader': p.Header := UTF8Encode(n.TextContent);
+          'oddFooter': p.Footer := UTF8Encode(n.TextContent);
+          'evenHeader', 'evenFooter', 'firstHeader', 'firstFooter':
+            p.MoreHeaders := p.MoreHeaders + '<' + UTF8Encode(n.NodeName) + '>' + XmlEsc(UTF8Encode(n.TextContent)) + '</' +
+              UTF8Encode(n.NodeName) + '>';
+        end;
+      n := n.NextSibling;
+    end;
+  end;
+  lay.Page := p;
+end;
+
 procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray; var unread: Integer);
 var
   root, sd, row, cell, f, v, n, pane: TDOMNode;
@@ -1820,6 +1942,7 @@ begin
         ReadSheetConds(book[i], shdoc, dxfs, leftOut);
         ReadSheetValidations(book[i], shdoc, leftOut);
         ReadLeftOut(wdoc, sink, shdoc, leftOut);
+        ReadPage(book[i].Layout, shdoc);
         ReadAutoFilter(book[i], shdoc, leftOut);
         srels := PartRels(sink, targets[i]);
         ReadLinks(book, book[i], shdoc, srels, leftOut);

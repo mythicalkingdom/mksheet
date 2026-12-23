@@ -6,7 +6,7 @@ unit uVbaExcel;
 
 interface
 
-uses SysUtils, Classes, Math, uLimits, uSheet, uStyles, uWorkbook, uCalc, uFormula, uVbaValue, uVbaRun;
+uses SysUtils, Classes, Math, uLimits, uPageSetup, uSheet, uStyles, uWorkbook, uCalc, uFormula, uVbaValue, uVbaRun;
 
 type
   TVbaSelection = record

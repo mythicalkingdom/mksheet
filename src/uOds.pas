@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses uArray, uSafeFile, uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
+uses uPageSetup, uArray, uSafeFile, uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -1052,6 +1052,147 @@ begin
   if n > 0 then Result := '<table:database-ranges>' + Result + '</table:database-ranges>'#10;
 end;
 
+{ ---- page setup: a page layout and a master page for each sheet that has its own ---- }
+
+function Inch(d: Double): string;
+begin
+  Result := FormatFloat('0.####', d, DefaultFormatSettings) + 'in';
+end;
+
+{ Excel's paper numbers and their upright sizes in mm }
+procedure PaperSize(paper: Integer; out w, h: Double);
+begin
+  case paper of
+    1: begin w := 215.9; h := 279.4; end;
+    5: begin w := 215.9; h := 355.6; end;
+    8: begin w := 297; h := 420; end;
+  else
+    begin w := 210; h := 297; end;
+  end;
+end;
+
+{ one part of a header or footer: & codes become the fields of ODF, the ones about fonts are left out }
+function RegionXml(const s: string): string;
+var
+  i, j: Integer;
+  text: string;
+
+  procedure Flush;
+  begin
+    if text <> '' then Result := Result + XmlEsc(text);
+    text := '';
+  end;
+
+  procedure Field(const element: string);
+  begin
+    Flush;
+    Result := Result + element;
+  end;
+
+begin
+  Result := '';
+  text := '';
+  i := 1;
+  while i <= Length(s) do
+  begin
+    if s[i] = #10 then begin Flush; Result := Result + '</text:p><text:p>'; end
+    else if s[i] = #13 then
+    else if (s[i] = '&') and (i < Length(s)) then
+    begin
+      Inc(i);
+      case UpCase(s[i]) of
+        '&': text := text + '&';
+        'P': Field('<text:page-number>1</text:page-number>');
+        'N': Field('<text:page-count>1</text:page-count>');
+        'D': Field('<text:date/>');
+        'T': Field('<text:time/>');
+        'A': Field('<text:sheet-name>???</text:sheet-name>');
+        'F': Field('<text:file-name text:display="name-and-extension">???</text:file-name>');
+        '"': begin j := i + 1; while (j <= Length(s)) and (s[j] <> '"') do Inc(j); i := j; end;
+        'K': Inc(i, 6);
+        '0'..'9': while (i < Length(s)) and (s[i + 1] in ['0'..'9']) do Inc(i);
+      end;
+    end
+    else text := text + s[i];
+    Inc(i);
+  end;
+  Flush;
+  Result := '<text:p>' + Result + '</text:p>';
+end;
+
+function BandXml(const element, s: string): string;
+var
+  l, c, r: string;
+begin
+  if s = '' then exit('<style:' + element + ' style:display="false"/>');
+  HeaderParts(s, l, c, r);
+  Result := '<style:' + element + '>';
+  if (l = '') and (r = '') then Result := Result + RegionXml(c)
+  else
+  begin
+    if l <> '' then Result := Result + '<style:region-left>' + RegionXml(l) + '</style:region-left>';
+    if c <> '' then Result := Result + '<style:region-center>' + RegionXml(c) + '</style:region-center>';
+    if r <> '' then Result := Result + '<style:region-right>' + RegionXml(r) + '</style:region-right>';
+  end;
+  Result := Result + '</style:' + element + '>';
+end;
+
+function PageLayoutXml(const name: string; const p: TPageSetup): string;
+var
+  w, h, t, top, bottom: Double;
+  s, centre: string;
+
+  { the space of a header or footer: what is between it and the cells }
+  function Band(const element: string; present: Boolean; space: Double; const gap: string): string;
+  begin
+    if not present then exit('<style:' + element + '/>');
+    { as LibreOffice means it: the height includes the gap, which is what one line of text does not fill }
+    Result := '<style:' + element + '><style:header-footer-properties fo:min-height="' + Inch(Max(0, space)) +
+      '" fo:margin-left="0in" fo:margin-right="0in" ' + gap + '="' + Inch(Max(0, space - 0.153)) + '"/></style:' + element + '>';
+  end;
+
+begin
+  PaperSize(p.Paper, w, h);
+  if p.Landscape then begin t := w; w := h; h := t; end;
+  { ODF measures a margin to the header, and the header's own height on top of it }
+  if p.Header <> '' then top := p.HeadAt else top := p.Top;
+  if p.Footer <> '' then bottom := p.FootAt else bottom := p.Bottom;
+  s := '<style:page-layout style:name="' + name + '"><style:page-layout-properties fo:page-width="' +
+    FormatFloat('0.##', w, DefaultFormatSettings) + 'mm" fo:page-height="' + FormatFloat('0.##', h, DefaultFormatSettings) + 'mm"';
+  if p.Landscape then s := s + ' style:print-orientation="landscape"' else s := s + ' style:print-orientation="portrait"';
+  s := s + ' fo:margin-top="' + Inch(top) + '" fo:margin-bottom="' + Inch(bottom) + '" fo:margin-left="' + Inch(p.Left) +
+    '" fo:margin-right="' + Inch(p.Right) + '"';
+  if p.Gridlines then s := s + ' style:print="grid objects charts drawings zero-values"'
+  else s := s + ' style:print="objects charts drawings zero-values"';
+  centre := '';
+  if p.CentreH and p.CentreV then centre := 'both' else if p.CentreH then centre := 'horizontal' else if p.CentreV then centre := 'vertical';
+  if centre <> '' then s := s + ' style:table-centering="' + centre + '"';
+  if p.Fit then s := s + ' style:scale-to-X="' + IntToStr(p.FitWide) + '" style:scale-to-Y="' + IntToStr(p.FitTall) + '"'
+  else s := s + ' style:scale-to="' + IntToStr(p.Scale) + '%"';
+  Result := s + '/>' + Band('header-style', p.Header <> '', p.Top - p.HeadAt, 'fo:margin-bottom') +
+    Band('footer-style', p.Footer <> '', p.Bottom - p.FootAt, 'fo:margin-top') + '</style:page-layout>';
+end;
+
+function PageStylesXml(book: TWorkbook): string;
+var
+  i: Integer;
+  layouts, masters: string;
+begin
+  layouts := '';
+  masters := '';
+  for i := 0 to book.Count - 1 do
+    with book[i].Layout do
+      if Page.Present then
+      begin
+        layouts := layouts + PageLayoutXml('pm' + IntToStr(i + 1), Page);
+        masters := masters + '<style:master-page style:name="mp' + IntToStr(i + 1) + '" style:page-layout-name="pm' + IntToStr(i + 1) +
+          '">' + BandXml('header', Page.Header) + BandXml('footer', Page.Footer) + '</style:master-page>';
+      end;
+  Result := '';
+  if masters <> '' then
+    Result := '<office:automatic-styles>' + layouts + '</office:automatic-styles><office:master-styles>' + masters + '</office:master-styles>';
+end;
+
 function AutomaticStylesXml(book: TWorkbook; names: TStyleNames): string;
 var
   i, n: Integer;
@@ -1081,6 +1222,12 @@ begin
   end;
   { a hidden sheet }
   Result := Result + '<style:style style:name="taHidden" style:family="table"><style:table-properties table:display="false"/></style:style>'#10;
+  { a sheet with a page of its own }
+  for i := 0 to book.Count - 1 do
+    if book[i].Layout.Page.Present then
+      Result := Result + '<style:style style:name="taP' + IntToStr(i + 1) + '" style:family="table" style:master-page-name="mp' +
+        IntToStr(i + 1) + '"><style:table-properties table:display="' +
+        LowerCase(BoolToStr(book[i].Layout.Visibility = svShown, 'true', 'false')) + '"/></style:style>'#10;
   Result := Result + '</office:automatic-styles>'#10;
 end;
 
@@ -1625,7 +1772,13 @@ begin
     extra := HelperRunsJson(sh);
     if extra <> '' then extra := ' mk:helpers="' + XmlEsc(extra) + '"';
     if ValidationsJson(sh) <> '' then extra := extra + ' mk:validations="' + XmlEsc(ValidationsJson(sh)) + '"';
-    if lay.Visibility <> svShown then extra := extra + ' table:style-name="taHidden"';
+    if lay.Page.Present then
+    begin
+      { (the sheet's number in the workbook) }
+      for k := 0 to book.Count - 1 do
+        if book[k] = sh then extra := extra + ' table:style-name="taP' + IntToStr(k + 1) + '"';
+    end
+    else if lay.Visibility <> svShown then extra := extra + ' table:style-name="taHidden"';
     if lay.Visibility = svVeryHidden then extra := extra + ' mk:very-hidden="true"';
     if OdsPrintRanges(name, lay) <> '' then extra := extra + ' table:print-ranges="' + XmlEsc(OdsPrintRanges(name, lay)) + '"';
     if lay.TitleRow1 + lay.TitleCol1 > 0 then
@@ -1779,8 +1932,9 @@ begin
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,
       '<?xml version="1.0" encoding="UTF-8"?>'#10 +
-      '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">' +
-      '<office:styles>' + CondStylesXml(book) + '</office:styles></office:document-styles>'#10);
+      '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" ' +
+      'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">' +
+      '<office:styles>' + CondStylesXml(book) + '</office:styles>' + PageStylesXml(book) + '</office:document-styles>'#10);
     if SettingsXml(book) <> '' then
     begin
       PutString(mset, SettingsXml(book));
@@ -3675,8 +3829,159 @@ begin
   ReadRows(e.Data, table, row);
 end;
 
+{ ---- reading the page of each sheet ---- }
+
+function ElementNamed(n: TDOMNode; const name: string): TDOMNode;
+begin
+  Result := nil;
+  if n <> nil then Result := n.FindNode(UTF8Decode(name));
+end;
+
+{ the text of a region, its fields as & codes }
+function RegionText(n: TDOMNode): string;
+var
+  c: TDOMNode;
+  nm: string;
+  first: Boolean;
+
+  procedure Walk(node: TDOMNode);
+  var
+    k: TDOMNode;
+  begin
+    k := node.FirstChild;
+    while k <> nil do
+    begin
+      nm := UTF8Encode(k.NodeName);
+      if k.NodeType = TEXT_NODE then Result := Result + StringReplace(UTF8Encode(k.TextContent), '&', '&&', [rfReplaceAll])
+      else if nm = 'text:page-number' then Result := Result + '&P'
+      else if nm = 'text:page-count' then Result := Result + '&N'
+      else if nm = 'text:date' then Result := Result + '&D'
+      else if nm = 'text:time' then Result := Result + '&T'
+      else if nm = 'text:sheet-name' then Result := Result + '&A'
+      else if (nm = 'text:file-name') or (nm = 'text:title') then Result := Result + '&F'
+      else if nm = 'text:s' then Result := Result + StringOfChar(' ', StrToIntDef(Attr(k, 'text:c'), 1))
+      else Walk(k);
+      k := k.NextSibling;
+    end;
+  end;
+
+begin
+  Result := '';
+  if n = nil then exit;
+  first := True;
+  c := n.FirstChild;
+  while c <> nil do
+  begin
+    if (c.NodeType = ELEMENT_NODE) and (UTF8Encode(c.NodeName) = 'text:p') then
+    begin
+      if not first then Result := Result + #10;
+      first := False;
+      Walk(c);
+    end;
+    c := c.NextSibling;
+  end;
+end;
+
+function BandText(n: TDOMNode): string;
+var
+  l, c, r: string;
+begin
+  Result := '';
+  if (n = nil) or (Attr(n, 'style:display') = 'false') then exit;
+  l := RegionText(ElementNamed(n, 'style:region-left'));
+  c := RegionText(ElementNamed(n, 'style:region-center'));
+  r := RegionText(ElementNamed(n, 'style:region-right'));
+  if (l = '') and (c = '') and (r = '') then c := RegionText(n);
+  Result := JoinHeader(l, c, r);
+end;
+
+function ByName(parent: TDOMNode; const element, name: string): TDOMNode;
+begin
+  if parent = nil then exit(nil);
+  Result := parent.FirstChild;
+  while Result <> nil do
+  begin
+    if (Result.NodeType = ELEMENT_NODE) and (UTF8Encode(Result.NodeName) = element) and (Attr(Result, 'style:name') = name) then exit;
+    Result := Result.NextSibling;
+  end;
+end;
+
+{ master: the name the sheet's table style gives; styles: the root of styles.xml }
+procedure ReadPageOf(sh: TSheet; styles: TDOMNode; const master: string);
+var
+  mp, pl, props, band: TDOMNode;
+  p: TPageSetup;
+  s, pr: string;
+  w, h: Double;
+
+  function Inches(n: TDOMNode; const name: string; def: Double): Double;
+  begin
+    if (n = nil) or (Attr(n, name) = '') then exit(def);
+    Result := LengthToPt(Attr(n, name)) / 72;
+  end;
+
+  { the height a header or footer takes, with its spacing }
+  function Space(const element: string): Double;
+  var
+    hp: TDOMNode;
+  begin
+    hp := ElementNamed(ElementNamed(pl, element), 'style:header-footer-properties');
+    Result := Inches(hp, 'svg:height', Inches(hp, 'fo:min-height', 0.3));
+  end;
+
+begin
+  if (styles = nil) or (master = '') then exit;
+  mp := ByName(ElementNamed(styles, 'office:master-styles'), 'style:master-page', master);
+  if mp = nil then exit;
+  pl := ByName(ElementNamed(styles, 'office:automatic-styles'), 'style:page-layout', Attr(mp, 'style:page-layout-name'));
+  if pl = nil then exit;
+  props := ElementNamed(pl, 'style:page-layout-properties');
+  if props = nil then exit;
+  p := ExcelPageSetup;
+  w := Inches(props, 'fo:page-width', 8.27) * 25.4;
+  h := Inches(props, 'fo:page-height', 11.69) * 25.4;
+  p.Landscape := (Attr(props, 'style:print-orientation') = 'landscape') or (w > h);
+  if p.Landscape and (w > h) then begin p.Scale := Round(w); w := h; h := p.Scale; p.Scale := 100; end;
+  if (Abs(w - 215.9) < 2) and (Abs(h - 279.4) < 2) then p.Paper := 1
+  else if (Abs(w - 215.9) < 2) and (Abs(h - 355.6) < 2) then p.Paper := 5
+  else if (Abs(w - 297) < 2) and (Abs(h - 420) < 2) then p.Paper := 8
+  else if (Abs(w - 210) < 2) and (Abs(h - 297) < 2) then p.Paper := 9;
+  s := Attr(props, 'fo:margin');
+  if s <> '' then begin p.Left := LengthToPt(s) / 72; p.Right := p.Left; p.Top := p.Left; p.Bottom := p.Left; end;
+  p.Left := Inches(props, 'fo:margin-left', p.Left);
+  p.Right := Inches(props, 'fo:margin-right', p.Right);
+  p.Top := Inches(props, 'fo:margin-top', p.Top);
+  p.Bottom := Inches(props, 'fo:margin-bottom', p.Bottom);
+  p.Header := BandText(ElementNamed(mp, 'style:header'));
+  p.Footer := BandText(ElementNamed(mp, 'style:footer'));
+  if p.Header <> '' then begin p.HeadAt := p.Top; p.Top := p.Top + Space('style:header-style'); end;
+  if p.Footer <> '' then begin p.FootAt := p.Bottom; p.Bottom := p.Bottom + Space('style:footer-style'); end;
+  pr := Attr(props, 'style:print');
+  p.Gridlines := Pos('grid', pr) > 0;
+  s := Attr(props, 'style:table-centering');
+  p.CentreH := (s = 'horizontal') or (s = 'both');
+  p.CentreV := (s = 'vertical') or (s = 'both');
+  band := nil;
+  if (Attr(props, 'style:scale-to-X') <> '') or (Attr(props, 'style:scale-to-Y') <> '') then
+  begin
+    p.Fit := True;
+    p.FitWide := StrToIntDef(Attr(props, 'style:scale-to-X'), 0);
+    p.FitTall := StrToIntDef(Attr(props, 'style:scale-to-Y'), 0);
+  end
+  else if Attr(props, 'style:scale-to-pages') <> '' then
+  begin
+    p.Fit := True;
+    p.FitWide := 1;
+    p.FitTall := StrToIntDef(Attr(props, 'style:scale-to-pages'), 1);
+  end
+  else
+    p.Scale := StrToIntDef(StringReplace(Attr(props, 'style:scale-to'), '%', '', []), 100);
+  sh.Layout.Page := p;
+end;
+
 procedure LoadOds(book: TWorkbook; const fileName: string);
 var
+  j: Integer;
   sink: TZipSink;
   uz: TUnZipper;
   doc: TXMLDocument;
@@ -3765,6 +4070,9 @@ begin
       PutArrays;
       FlushValidations(book[i]);
       ReadTableSettings(book[i], TDOMNode(tables[i]));
+      j := Ctx.Nodes.IndexOf('table|' + Attr(TDOMNode(tables[i]), 'table:style-name'));
+      if (j >= 0) and (sdoc <> nil) then
+        ReadPageOf(book[i], sdoc.DocumentElement, Attr(TDOMNode(Ctx.Nodes.Objects[j]), 'style:master-page-name'));
     end;
     for i := 0 to tables.Count - 1 do
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));
