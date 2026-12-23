@@ -1000,6 +1000,8 @@ begin
     end;
     Result := Result + CellStyleXml('ce' + names.Cell[i], dn, st);
   end;
+  { a hidden sheet }
+  Result := Result + '<style:style style:name="taHidden" style:family="table"><style:table-properties table:display="false"/></style:style>'#10;
   Result := Result + '</office:automatic-styles>'#10;
 end;
 
@@ -1304,6 +1306,20 @@ end;
 {$I uOdsChart.inc}
 
 { objects gets the content of each chart's object, in the order of their numbers }
+{ table:print-ranges: the areas, divided by spaces }
+function OdsPrintRanges(const name: string; lay: TSheetLayout): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(lay.PrintAreas) do
+  begin
+    if Result <> '' then Result := Result + ' ';
+    Result := Result + OdsAddr(name, lay.PrintAreas[i].R1, lay.PrintAreas[i].C1) + ':' +
+      OdsAddr(name, lay.PrintAreas[i].R2, lay.PrintAreas[i].C2);
+  end;
+end;
+
 procedure WriteSheet(m: TStream; book: TWorkbook; sh: TSheet; const name: string; names: TStyleNames; sheetNo: Integer; objects: TStringList);
 var
   cells: TList;
@@ -1446,6 +1462,11 @@ begin
     extra := HelperRunsJson(sh);
     if extra <> '' then extra := ' mk:helpers="' + XmlEsc(extra) + '"';
     if ValidationsJson(sh) <> '' then extra := extra + ' mk:validations="' + XmlEsc(ValidationsJson(sh)) + '"';
+    if lay.Visibility <> svShown then extra := extra + ' table:style-name="taHidden"';
+    if lay.Visibility = svVeryHidden then extra := extra + ' mk:very-hidden="true"';
+    if OdsPrintRanges(name, lay) <> '' then extra := extra + ' table:print-ranges="' + XmlEsc(OdsPrintRanges(name, lay)) + '"';
+    if lay.TitleRow1 + lay.TitleCol1 > 0 then
+      extra := extra + Format(' mk:print-titles="%d %d %d %d"', [lay.TitleRow1, lay.TitleRow2, lay.TitleCol1, lay.TitleCol2]);
     PutString(m, '<table:table table:name="' + XmlEsc(name) + '"' + extra + '>'#10);
     { columns: runs of the same width }
     c := 1;
@@ -2996,6 +3017,59 @@ begin
   end;
 end;
 
+{ what a table says of itself: hidden, what is printed, what is repeated on each page }
+procedure ReadTableSettings(sh: TSheet; table: TDOMNode);
+var
+  s, part, sheet: string;
+  i, from, r, c, at: Integer;
+  quoted: Boolean;
+  style, props: TDOMNode;
+  m: TMerge;
+  words: TStringList;
+begin
+  i := Ctx.Nodes.IndexOf('table|' + Attr(table, 'table:style-name'));
+  if i >= 0 then
+  begin
+    style := TDOMNode(Ctx.Nodes.Objects[i]);
+    props := style.FindNode('style:table-properties');
+    if (props <> nil) and (Attr(props, 'table:display') = 'false') then
+      if Attr(table, 'mk:very-hidden') = 'true' then sh.Layout.Visibility := svVeryHidden
+      else sh.Layout.Visibility := svHidden;
+  end;
+  s := Attr(table, 'table:print-ranges');
+  quoted := False;
+  from := 1;
+  for i := 1 to Length(s) + 1 do
+  begin
+    if (i <= Length(s)) and (s[i] = '''') then quoted := not quoted;
+    if (i <= Length(s)) and ((s[i] <> ' ') or quoted) then continue;
+    part := Copy(s, from, i - from);
+    from := i + 1;
+    { the colon between the two ends is the last one }
+    at := LastDelimiter(':', part);
+    if (at = 0) or not ParseOdsAddr(Copy(part, 1, at - 1), sheet, r, c) then continue;
+    m.R1 := r; m.C1 := c;
+    if not ParseOdsAddr(Copy(part, at + 1, MaxInt), sheet, r, c) then continue;
+    m.R2 := r; m.C2 := c;
+    SetLength(sh.Layout.PrintAreas, Length(sh.Layout.PrintAreas) + 1);
+    sh.Layout.PrintAreas[High(sh.Layout.PrintAreas)] := m;
+  end;
+  words := TStringList.Create;
+  try
+    words.Delimiter := ' ';
+    words.DelimitedText := Attr(table, 'mk:print-titles');
+    if words.Count = 4 then
+    begin
+      sh.Layout.TitleRow1 := StrToIntDef(words[0], 0);
+      sh.Layout.TitleRow2 := StrToIntDef(words[1], 0);
+      sh.Layout.TitleCol1 := StrToIntDef(words[2], 0);
+      sh.Layout.TitleCol2 := StrToIntDef(words[3], 0);
+    end;
+  finally
+    words.Free;
+  end;
+end;
+
 procedure ReadDatabaseRanges(book: TWorkbook; ss: TDOMNode);
 var
   list, d: TDOMNode;
@@ -3364,6 +3438,7 @@ begin
       ReadColumns(book[i], TDOMNode(tables[i]), col);
       ReadRows(book[i], TDOMNode(tables[i]), row);
       FlushValidations(book[i]);
+      ReadTableSettings(book[i], TDOMNode(tables[i]));
     end;
     for i := 0 to tables.Count - 1 do
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));

@@ -988,6 +988,45 @@ begin
 end;
 
 { a name only one sheet has is the workbook's; one several sheets have stays each sheet's own }
+{ 'Sheet 1'! as Excel writes it in front of a range }
+function SheetPrefix(book: TWorkbook; i: Integer): string;
+begin
+  Result := '''' + StringReplace(book.Names[i], '''', '''''', [rfReplaceAll]) + '''!';
+end;
+
+function PrintAreaText(book: TWorkbook; i: Integer): string;
+var
+  k: Integer;
+  m: TMerge;
+  s: string;
+begin
+  Result := '';
+  for k := 0 to High(book[i].Layout.PrintAreas) do
+  begin
+    m := book[i].Layout.PrintAreas[k];
+    if (m.R1 = 1) and (m.R2 >= MaxRow) then s := '$' + ColLetters(m.C1) + ':$' + ColLetters(m.C2)
+    else if (m.C1 = 1) and (m.C2 >= MaxCol) then s := '$' + IntToStr(m.R1) + ':$' + IntToStr(m.R2)
+    else s := '$' + ColLetters(m.C1) + '$' + IntToStr(m.R1) + ':$' + ColLetters(m.C2) + '$' + IntToStr(m.R2);
+    if Result <> '' then Result := Result + ',';
+    Result := Result + SheetPrefix(book, i) + s;
+  end;
+end;
+
+{ columns first, as Excel writes them }
+function PrintTitlesText(book: TWorkbook; i: Integer): string;
+var
+  lay: TSheetLayout;
+begin
+  Result := '';
+  lay := book[i].Layout;
+  if lay.TitleCol1 > 0 then Result := SheetPrefix(book, i) + '$' + ColLetters(lay.TitleCol1) + ':$' + ColLetters(lay.TitleCol2);
+  if lay.TitleRow1 > 0 then
+  begin
+    if Result <> '' then Result := Result + ',';
+    Result := Result + SheetPrefix(book, i) + '$' + IntToStr(lay.TitleRow1) + ':$' + IntToStr(lay.TitleRow2);
+  end;
+end;
+
 function DefinedNamesXml(book: TWorkbook): string;
 var
   list: TStringList;
@@ -1016,6 +1055,14 @@ begin
   finally
     list.Free;
   end;
+  { print areas and repeated rows and columns }
+  for i := 0 to book.Count - 1 do
+  begin
+    s := PrintAreaText(book, i);
+    if s <> '' then Result := Result + '<definedName name="_xlnm.Print_Area" localSheetId="' + IntToStr(i) + '">' + XmlEsc(s) + '</definedName>';
+    s := PrintTitlesText(book, i);
+    if s <> '' then Result := Result + '<definedName name="_xlnm.Print_Titles" localSheetId="' + IntToStr(i) + '">' + XmlEsc(s) + '</definedName>';
+  end;
   { the names held from the file, unless the name is one of cells now }
   for i := 0 to High(book.KeptNames) do
   begin
@@ -1030,6 +1077,12 @@ begin
       if book[j].FindName(book.KeptNames[i].Name, g) and ((book.KeptNames[i].Sheet = 0) or (book[j].SheetId = book.KeptNames[i].Sheet)) then break;
     if (book.Count > 0) and (j < book.Count) and book[j].FindName(book.KeptNames[i].Name, g) then Continue;
     s := NumbersToSheets(book, book.KeptNames[i].Text);
+    if s = '' then Continue;
+    { one the sheet now has of its own takes the place of what was held }
+    for j := 0 to book.Count - 1 do
+      if book[j].SheetId = book.KeptNames[i].Sheet then
+        if (SameText(book.KeptNames[i].Name, '_xlnm.Print_Area') and (PrintAreaText(book, j) <> '')) or
+           (SameText(book.KeptNames[i].Name, '_xlnm.Print_Titles') and (PrintTitlesText(book, j) <> '')) then s := '';
     if s = '' then Continue;
     if book.KeptNames[i].Hidden then attr_ := attr_ + ' hidden="1"';
     if book.KeptNames[i].Comment <> '' then attr_ := attr_ + ' comment="' + XmlEsc(book.KeptNames[i].Comment) + '"';
@@ -1093,6 +1146,105 @@ begin
   Result := True;
 end;
 
+{ one part of a print range, without its sheet: $A$1:$C$5, $A$1, $A:$C (whole columns) or $1:$5 (whole rows) }
+function ParsePrintPart(const s: string; out m: TMerge; out wholeCols, wholeRows: Boolean): Boolean;
+var
+  p: Integer;
+  a, b: string;
+
+  function One(x: string; out r, c: Integer): Boolean;
+  var
+    i: Integer;
+  begin
+    x := UpperCase(StringReplace(x, '$', '', [rfReplaceAll]));
+    r := 0; c := 0; i := 1;
+    while (i <= Length(x)) and (x[i] in ['A'..'Z']) and (c <= HardMaxCol) do
+    begin
+      c := c * 26 + Ord(x[i]) - Ord('A') + 1;
+      Inc(i);
+    end;
+    if i <= Length(x) then
+    begin
+      r := StrToIntDef(Copy(x, i, MaxInt), -1);
+      if r < 1 then exit(False);
+    end;
+    Result := ((r > 0) or (c > 0)) and (c <= MaxCol);
+  end;
+
+begin
+  Result := False;
+  wholeCols := False;
+  wholeRows := False;
+  p := Pos(':', s);
+  if p = 0 then begin a := s; b := s; end
+  else begin a := Copy(s, 1, p - 1); b := Copy(s, p + 1, MaxInt); end;
+  if not One(a, m.R1, m.C1) or not One(b, m.R2, m.C2) then exit;
+  if (m.R1 = 0) and (m.R2 = 0) then begin wholeCols := True; m.R1 := 1; m.R2 := MaxRow; end
+  else if (m.C1 = 0) and (m.C2 = 0) then begin wholeRows := True; m.C1 := 1; m.C2 := MaxCol; end
+  else if (m.R1 = 0) or (m.R2 = 0) or (m.C1 = 0) or (m.C2 = 0) then exit;
+  Result := (m.R1 <= m.R2) and (m.C1 <= m.C2) and (m.R2 <= MaxRow);
+end;
+
+{ _xlnm.Print_Area and _xlnm.Print_Titles of sheet at; False when it is more than this program holds }
+function TakePrintName(book: TWorkbook; at: Integer; const name, text: string): Boolean;
+var
+  parts: TStringList;
+  i, k, p: Integer;
+  quoted, titles, wholeCols, wholeRows: Boolean;
+  s, sheet: string;
+  m: TMerge;
+  areas: array of TMerge;
+  r1, r2, c1, c2: Integer;
+begin
+  Result := False;
+  titles := SameText(name, '_xlnm.Print_Titles');
+  parts := TStringList.Create;
+  try
+    { the parts are divided by commas outside a quoted sheet name }
+    quoted := False;
+    k := 1;
+    for i := 1 to Length(text) do
+      if text[i] = '''' then quoted := not quoted
+      else if (text[i] = ',') and not quoted then
+      begin
+        parts.Add(Copy(text, k, i - k));
+        k := i + 1;
+      end;
+    parts.Add(Copy(text, k, MaxInt));
+    areas := nil;
+    r1 := 0; r2 := 0; c1 := 0; c2 := 0;
+    for i := 0 to parts.Count - 1 do
+    begin
+      s := Trim(parts[i]);
+      p := LastDelimiter('!', s);
+      if p = 0 then exit;
+      sheet := Copy(s, 1, p - 1);
+      if (Length(sheet) >= 2) and (sheet[1] = '''') then
+        sheet := StringReplace(Copy(sheet, 2, Length(sheet) - 2), '''''', '''', [rfReplaceAll]);
+      if not SameText(sheet, book.Names[at]) then exit;
+      if not ParsePrintPart(Copy(s, p + 1, MaxInt), m, wholeCols, wholeRows) then exit;
+      if not titles then
+      begin
+        SetLength(areas, Length(areas) + 1);
+        areas[High(areas)] := m;
+      end
+      else if wholeRows and (r1 = 0) then begin r1 := m.R1; r2 := m.R2; end
+      else if wholeCols and (c1 = 0) then begin c1 := m.C1; c2 := m.C2; end
+      else exit;
+    end;
+    if titles then
+    begin
+      book[at].Layout.TitleRow1 := r1; book[at].Layout.TitleRow2 := r2;
+      book[at].Layout.TitleCol1 := c1; book[at].Layout.TitleCol2 := c2;
+    end
+    else
+      book[at].Layout.PrintAreas := areas;
+    Result := True;
+  finally
+    parts.Free;
+  end;
+end;
+
 procedure ReadNames(book: TWorkbook; wdoc: TXMLDocument; left: TStrings);
 var
   list: TList;
@@ -1114,7 +1266,21 @@ begin
         local := StrToIntDef(Attr(node, 'localSheetId'), -1);
         if (local >= 0) <> (pass = 1) then Continue;
         name := Attr(node, 'name');
-        if SameText(Copy(name, 1, 6), '_xlnm.') then Continue;       { print area, filter }
+        if SameText(name, '_xlnm.Print_Area') or SameText(name, '_xlnm.Print_Titles') then
+        begin
+          if (local < 0) or (local >= book.Count) then Continue;
+          if TakePrintName(book, local, name, AllText(node)) then Continue;
+          { a formula, or a sheet that is gone: held as it is }
+          k.Name := name;
+          k.Text := SheetsToNumbers(book, AllText(node));
+          k.Comment := '';
+          k.Hidden := False;
+          k.Sheet := book[local].SheetId;
+          SetLength(book.KeptNames, Length(book.KeptNames) + 1);
+          book.KeptNames[High(book.KeptNames)] := k;
+          Continue;
+        end;
+        if SameText(Copy(name, 1, 6), '_xlnm.') then Continue;       { the filter and its criteria }
         at := -1;
         ok := IsValidName(name) and ParseNameTarget(AllText(node), sheet, g);
         if ok then

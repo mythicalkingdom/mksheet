@@ -178,6 +178,8 @@ begin
   begin
     for i := 0 to book.Count - 1 do
     begin
+      { a hidden sheet is neither searched nor changed, unless it is the one in front }
+      if (book[i].Layout.Visibility <> svShown) and (book[i] <> sh) then continue;
       ctx.Sh := book[i];
       oo.UseArea := o.UseArea and (book[i] = sh);
       book[i].EachCell(@Collect, @ctx);

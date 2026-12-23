@@ -582,6 +582,7 @@ end;
 
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
+  state: string;
   z: TZipper;
   streams: TList;
   sst: TStringStream;
@@ -645,12 +646,20 @@ begin
       '<Override PartName="/xl/workbook.xml" ContentType="' + MainType + '"/>' +
       '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
       '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>';
-    wb := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<workbook xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">' + WorkbookPr + '<sheets>';
+    wb := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<workbook xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">' + WorkbookPr;
+    { Excel opens at the first sheet: at the first shown one when that is hidden }
+    k := 0;
+    while (k < book.Count - 1) and (book[k].Layout.Visibility <> svShown) do Inc(k);
+    if k > 0 then wb := wb + '<bookViews><workbookView activeTab="' + IntToStr(k) + '"/></bookViews>';
+    wb := wb + '<sheets>';
     rels := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
     for i := 0 to book.Count - 1 do
     begin
       ct := ct + '<Override PartName="/xl/worksheets/sheet' + IntToStr(i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
-      wb := wb + '<sheet name="' + XmlEsc(book.Names[i]) + '" sheetId="' + IntToStr(i + 1) + '" r:id="rId' + IntToStr(i + 1) + '"/>';
+      state := '';
+      if book[i].Layout.Visibility = svHidden then state := ' state="hidden"'
+      else if book[i].Layout.Visibility = svVeryHidden then state := ' state="veryHidden"';
+      wb := wb + '<sheet name="' + XmlEsc(book.Names[i]) + '" sheetId="' + IntToStr(i + 1) + '"' + state + ' r:id="rId' + IntToStr(i + 1) + '"/>';
       rels := rels + '<Relationship Id="rId' + IntToStr(i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + IntToStr(i + 1) + '.xml"/>';
     end;
     rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
@@ -1273,9 +1282,8 @@ end;
 { what else the file holds that is not read }
 procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil);
 var
-  list: TList;
   n: TDOMNode;
-  i, k: Integer;
+  k: Integer;
 begin
   if doc <> nil then
   begin
@@ -1283,10 +1291,6 @@ begin
     exit;
   end;
   { the workbook as a whole }
-  list := NodeChildren(Child(wdoc.DocumentElement, 'sheets'), 'sheet');
-  for i := 0 to list.Count - 1 do
-    if (Attr(TDOMNode(list[i]), 'state') <> '') and (Attr(TDOMNode(list[i]), 'state') <> 'visible') then LeftOut(left, 'hidden sheets (they are shown)');
-  list.Free;
   for k := 0 to sink.Names.Count - 1 do
   begin
     { pictures other than those taken along: in page headers, backgrounds and the like }
@@ -1313,6 +1317,7 @@ var
   target, rid, base: string;
   sh: TSheet;
   unread: Integer = 0;
+  states: string = '';
 begin
   media := TStringList.Create;
   if FormulaDialect <> fdOpen then raise Exception.Create('Excel files need the OpenFormula dialect');
@@ -1361,6 +1366,9 @@ begin
         if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'sheet') then
         begin
           names.Add(Attr(n, 'name'));
+          if Attr(n, 'state') = 'hidden' then states := states + '1'
+          else if Attr(n, 'state') = 'veryHidden' then states := states + '2'
+          else states := states + '0';
           rid := Attr(n, 'r:id');
           target := rels.Values[rid];
           if (target <> '') and (target[1] = '/') then target := Copy(target, 2, MaxInt) else target := 'xl/' + target;
@@ -1423,6 +1431,9 @@ begin
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
     if (unread > 0) and (leftOut <> nil) then
       leftOut.Add('formulas that cannot be read (their last results are kept as plain values)=' + IntToStr(unread));
+    { after the sheets, as reading one clears its layout }
+    for i := 0 to book.Count - 1 do
+      if i < Length(states) then book[i].Layout.Visibility := Ord(states[i + 1]) - Ord('0');
     ReadNames(book, wdoc, leftOut);
     ReadPivots(book, sink, targets, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);

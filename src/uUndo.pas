@@ -47,6 +47,8 @@ type
     FMerges: array of TMerge;
     FNames: array of record Name: string; Rng: TRange; end;
     FFreezeRows, FFreezeCols: Integer;
+    FVisibility, FTitleRow1, FTitleRow2, FTitleCol1, FTitleCol2: Integer;
+    FPrintAreas: array of TMerge;
     { what else a sheet holds (kept by TakeAll) }
     FHidRows, FHidCols, FAutoCols: TIntArray;
     FAutoVals: array of string;
@@ -255,6 +257,9 @@ var
   lay: TSheetLayout;
 begin
   lay := sh.Layout;
+  FVisibility := lay.Visibility;
+  FPrintAreas := Copy(lay.PrintAreas);
+  FTitleRow1 := lay.TitleRow1; FTitleRow2 := lay.TitleRow2; FTitleCol1 := lay.TitleCol1; FTitleCol2 := lay.TitleCol2;
   FHidRows := lay.HiddenRows;
   n := 0;
   SetLength(FHidCols, lay.LastHiddenCol);
@@ -300,6 +305,10 @@ var
   note: TNote;
 begin
   lay := sh.Layout;
+  lay.PrintAreas := Copy(FPrintAreas);
+  lay.TitleRow1 := FTitleRow1; lay.TitleRow2 := FTitleRow2; lay.TitleCol1 := FTitleCol1; lay.TitleCol2 := FTitleCol2;
+  { showing and hiding a sheet is not undone, so only a sheet put back whole takes its old state }
+  if FFull then lay.Visibility := FVisibility;
   rows := lay.HiddenRows;
   for i := 0 to High(rows) do lay.SetRowHidden(rows[i], False);
   for i := lay.LastHiddenCol downto 1 do lay.SetColHidden(i, False);

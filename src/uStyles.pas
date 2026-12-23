@@ -24,6 +24,11 @@ interface
 
 uses SysUtils, Classes, Generics.Collections;
 
+const
+  svShown = 0;
+  svHidden = 1;
+  svVeryHidden = 2;        { Excel: only a macro can show it }
+
 type
   TBorderKind = (bkNone, bkHair, bkThin, bkMedium, bkThick, bkDashed, bkDotted, bkDouble);
   TBorder = record
@@ -271,6 +276,7 @@ type
     procedure RemapValsNotes(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapPivots(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapAnchors(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapPrint(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
   public
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
@@ -282,6 +288,11 @@ type
     Kept: TKeptItems;               { from an Excel file; only written back }
     Pivots: TPivotDefArray;         { a changed array is a new one (SetLength), as Undo holds the old }
     CodeName: string;               { the name macros know the sheet by }
+    Visibility: Integer;            { svShown, svHidden or svVeryHidden }
+    { what is printed (none: the whole sheet) and the rows and columns repeated on every page (0 = none).
+      Kept for Excel and .ods files }
+    PrintAreas: array of TMerge;
+    TitleRow1, TitleRow2, TitleCol1, TitleCol2: Integer;
     DefaultColWidth: Double;        { points }
     DefaultRowHeight: Double;
     function AutoOn: Boolean;
@@ -530,6 +541,9 @@ begin
   SetLength(FCharts, 0);
   Kept := nil;
   CodeName := '';
+  Visibility := svShown;
+  PrintAreas := nil;
+  TitleRow1 := 0; TitleRow2 := 0; TitleCol1 := 0; TitleCol2 := 0;
   Pivots := nil;
   FreezeRows := 0;
   FreezeCols := 0;
@@ -1506,6 +1520,56 @@ begin
   end;
 end;
 
+{ print areas and repeated rows follow the cells, as merged cells do }
+procedure TSheetLayout.RemapPrint(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  old: array of TMerge;
+  i: Integer;
+  m: TMerge;
+
+  { False: nothing is left of a..b }
+  function Shift(var a, b: Integer): Boolean;
+  var
+    max_: Integer;
+  begin
+    if isRow then max_ := MaxRow else max_ := MaxCol;
+    { a whole column or row stays whole }
+    if (a = 1) and (b >= max_) then exit(True);
+    if not del then
+    begin
+      if a >= at then Inc(a, count);
+      if b >= at then Inc(b, count);
+    end
+    else
+    begin
+      if (a >= at) and (a <= last) then a := at else if a > last then Dec(a, last - at + 1);
+      if (b >= at) and (b <= last) then b := at - 1 else if b > last then Dec(b, last - at + 1);
+    end;
+    b := Min(b, max_);
+    Result := a <= b;
+  end;
+
+begin
+  old := PrintAreas;
+  PrintAreas := nil;
+  for i := 0 to High(old) do
+  begin
+    m := old[i];
+    if isRow then begin if not Shift(m.R1, m.R2) then continue; end
+    else if not Shift(m.C1, m.C2) then continue;
+    SetLength(PrintAreas, Length(PrintAreas) + 1);
+    PrintAreas[High(PrintAreas)] := m;
+  end;
+  if isRow and (TitleRow1 > 0) then
+  begin
+    if not Shift(TitleRow1, TitleRow2) then begin TitleRow1 := 0; TitleRow2 := 0; end;
+  end;
+  if (not isRow) and (TitleCol1 > 0) then
+  begin
+    if not Shift(TitleCol1, TitleCol2) then begin TitleCol1 := 0; TitleCol2 := 0; end;
+  end;
+end;
+
 procedure TSheetLayout.InsertLines(isRow: Boolean; at, count: Integer);
 begin
   if count <= 0 then exit;
@@ -1518,6 +1582,7 @@ begin
   RemapQueries(isRow, at, count, False, 0);
   RemapRuns(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
+  RemapPrint(isRow, at, count, False, 0);
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
   if AutoOn then
     if isRow then
@@ -1551,6 +1616,7 @@ begin
   RemapQueries(isRow, first, n, True, last);
   RemapRuns(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);
+  RemapPrint(isRow, first, n, True, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
   if AutoOn then
   begin

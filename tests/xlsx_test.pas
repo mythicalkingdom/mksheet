@@ -245,6 +245,44 @@ begin
     calc2.Free;
     b2.Free;
   end;
+  { hidden sheets, print areas and print titles come back from both kinds of file; they move with the rows }
+  b2 := TWorkbook.Create;
+  s1 := b2.Add('Seen');
+  s2 := b2.Add('Not ''this'' one');
+  s1.Put(1, 1, '1');
+  s2.Put(1, 1, '2');
+  b2.Add('Never').Put(1, 1, '3');
+  b2[1].Layout.Visibility := svHidden;
+  b2[2].Layout.Visibility := svVeryHidden;
+  SetLength(s2.Layout.PrintAreas, 2);
+  s2.Layout.PrintAreas[0].R1 := 1; s2.Layout.PrintAreas[0].C1 := 1; s2.Layout.PrintAreas[0].R2 := 9; s2.Layout.PrintAreas[0].C2 := 3;
+  s2.Layout.PrintAreas[1].R1 := 12; s2.Layout.PrintAreas[1].C1 := 2; s2.Layout.PrintAreas[1].R2 := 15; s2.Layout.PrintAreas[1].C2 := 4;
+  s2.Layout.TitleRow1 := 1; s2.Layout.TitleRow2 := 2; s2.Layout.TitleCol1 := 1; s2.Layout.TitleCol2 := 1;
+  SaveXlsx(b2, dir + 'hid.xlsx');
+  SaveOds(b2, dir + 'hid.ods');
+  b2.Free;
+  for r := 0 to 1 do
+  begin
+    b2 := TWorkbook.Create;
+    b2.Add('x');
+    if r = 0 then LoadXlsx(b2, dir + 'hid.xlsx') else LoadOds(b2, dir + 'hid.ods');
+    Check((b2[0].Layout.Visibility = svShown) and (b2[1].Layout.Visibility = svHidden) and (b2[2].Layout.Visibility = svVeryHidden), 'hidden sheets stay hidden');
+    s2 := b2[1];
+    Check((Length(s2.Layout.PrintAreas) = 2) and (s2.Layout.PrintAreas[0].R2 = 9) and (s2.Layout.PrintAreas[0].C2 = 3) and (s2.Layout.PrintAreas[1].R1 = 12), 'print areas');
+    Check((s2.Layout.TitleRow1 = 1) and (s2.Layout.TitleRow2 = 2) and (s2.Layout.TitleCol1 = 1) and (s2.Layout.TitleCol2 = 1), 'print titles');
+    Check((Length(b2[0].Layout.PrintAreas) = 0) and (b2[0].Layout.TitleRow1 = 0), 'and none where there were none');
+    b2.Free;
+  end;
+  b2 := TWorkbook.Create;
+  s1 := b2.Add('One');
+  SetLength(s1.Layout.PrintAreas, 1);
+  s1.Layout.PrintAreas[0].R1 := 3; s1.Layout.PrintAreas[0].C1 := 1; s1.Layout.PrintAreas[0].R2 := 9; s1.Layout.PrintAreas[0].C2 := 3;
+  s1.Layout.TitleRow1 := 2; s1.Layout.TitleRow2 := 2;
+  s1.Layout.InsertLines(True, 1, 2);
+  Check((s1.Layout.PrintAreas[0].R1 = 5) and (s1.Layout.PrintAreas[0].R2 = 11) and (s1.Layout.TitleRow1 = 4), 'they move down with inserted rows');
+  s1.Layout.DeleteLines(True, 4, 6);
+  Check((s1.Layout.PrintAreas[0].R1 = 4) and (s1.Layout.PrintAreas[0].R2 = 8) and (s1.Layout.TitleRow1 = 0), 'and shrink or go with deleted ones');
+  b2.Free;
   calc.Free;
   book.Free;
   FormulaDialect := fdClassic;
