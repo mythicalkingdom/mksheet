@@ -872,3 +872,70 @@ begin
     list.Free;
   end;
 end;
+
+{ ---- AutoFilter ---- }
+
+function AutoFilterXml(sh: TSheet): string;
+var
+  lay: TSheetLayout;
+  c, k: Integer;
+begin
+  Result := '';
+  lay := sh.Layout;
+  if not lay.AutoOn then exit;
+  Result := '<autoFilter ref="' + RangeRef(lay.AutoR1, lay.AutoC1, lay.AutoR2, lay.AutoC2) + '"';
+  c := 0;
+  for k := 0 to High(lay.AutoCols) do Inc(c);
+  if c = 0 then exit(Result + '/>');
+  Result := Result + '>';
+  { in the order of the columns }
+  for c := lay.AutoC1 to lay.AutoC2 do
+  begin
+    k := lay.AutoCrit(c);
+    if k < 0 then Continue;
+    Result := Result + '<filterColumn colId="' + IntToStr(c - lay.AutoC1) + '">';
+    if lay.AutoVals[k] = '' then Result := Result + '<filters blank="1"/>'
+    else Result := Result + '<filters><filter val="' + XmlEsc(lay.AutoVals[k]) + '"/></filters>';
+    Result := Result + '</filterColumn>';
+  end;
+  Result := Result + '</autoFilter>';
+end;
+
+procedure ReadAutoFilter(sh: TSheet; doc: TXMLDocument; left: TStrings);
+var
+  af, f, one: TDOMNode;
+  cols, values: TList;
+  rects: TRects;
+  i, col: Integer;
+  blank: Boolean;
+begin
+  af := Child(doc.DocumentElement, 'autoFilter');
+  if af = nil then exit;
+  rects := ReadSqref(Attr(af, 'ref'));
+  if rects = nil then exit;
+  sh.Layout.AutoR1 := rects[0].R1; sh.Layout.AutoC1 := rects[0].C1;
+  sh.Layout.AutoR2 := rects[0].R2; sh.Layout.AutoC2 := rects[0].C2;
+  cols := NodeChildren(af, 'filterColumn');
+  try
+    for i := 0 to cols.Count - 1 do
+    begin
+      col := rects[0].C1 + StrToIntDef(Attr(TDOMNode(cols[i]), 'colId'), -1);
+      f := Child(TDOMNode(cols[i]), 'filters');
+      values := NodeChildren(f, 'filter');
+      try
+        blank := (f <> nil) and ((Attr(f, 'blank') = '1') or (Attr(f, 'blank') = 'true'));
+        { one value a column is what there is here; the rows the file hides stay hidden }
+        if (f <> nil) and (col >= rects[0].C1) and (col <= rects[0].C2) and (values.Count + Ord(blank) = 1) then
+        begin
+          if blank then sh.Layout.SetAutoCrit(col, '', True)
+          else sh.Layout.SetAutoCrit(col, Attr(TDOMNode(values[0]), 'val'), True);
+        end
+        else if TDOMNode(cols[i]).FirstChild <> nil then LeftOut(left, 'filter choices');
+      finally
+        values.Free;
+      end;
+    end;
+  finally
+    cols.Free;
+  end;
+end;

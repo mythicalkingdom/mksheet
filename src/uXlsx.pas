@@ -39,6 +39,8 @@ uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, u
 const
   NsMain = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   NsRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  RelComments = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments';
+  RelVml = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing';
 
 function XmlEsc(const s: string): string;
 var
@@ -357,6 +359,9 @@ type
 function CondXml(sh: TSheet; dxfs: TStringList): string; forward;
 function ValidationsXml(sh: TSheet): string; forward;
 function DefinedNamesXml(book: TWorkbook): string; forward;
+function AutoFilterXml(sh: TSheet): string; forward;
+function CommentsXml(sh: TSheet): string; forward;
+function NotesVml(sh: TSheet; drawing: Integer): string; forward;
 
 function SheetXml(sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
@@ -366,6 +371,8 @@ var
   cell: TCell;
   m: TMerge;
   cols, rowsSet: TIntArray;
+  lastCol: Integer;
+  colsX: string;
   keys: TInt64Array;
   body, rowX, cx, ref, t, v, f, sattr: string;
   seen: TStringList;
@@ -373,6 +380,13 @@ var
   val: TValue;
   idx: Word;
   rowsOfCells: TStringList;
+
+  function RowAttr(rr: Integer): string;
+  begin
+    Result := '';
+    if lay.RowHeightIsSet(rr) then Result := ' ht="' + PtStr(lay.RowHeight(rr)) + '" customHeight="1"';
+    if lay.RowHidden(rr) then Result := Result + ' hidden="1"';
+  end;
 
   function CellXml(cl: TCell; rr, cc: Integer): string;
   begin
@@ -431,6 +445,8 @@ begin
     end;
     rowsSet := lay.RowsSet;
     for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
+    rowsSet := lay.HiddenRows;
+    for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
     lastRow := -1;
     rowX := '';
     for i := 0 to seen.Count - 1 do
@@ -442,8 +458,7 @@ begin
         if lastRow >= 0 then
         begin
           body := body + '<row r="' + IntToStr(lastRow) + '"';
-          if lay.RowHeightIsSet(lastRow) then body := body + ' ht="' + PtStr(lay.RowHeight(lastRow)) + '" customHeight="1"';
-          body := body + '>' + rowX + '</row>';
+          body := body + RowAttr(lastRow) + '>' + rowX + '</row>';
         end;
         lastRow := r;
         rowX := '';
@@ -454,8 +469,7 @@ begin
     if lastRow >= 0 then
     begin
       body := body + '<row r="' + IntToStr(lastRow) + '"';
-      if lay.RowHeightIsSet(lastRow) then body := body + ' ht="' + PtStr(lay.RowHeight(lastRow)) + '" customHeight="1"';
-      body := body + '>' + rowX + '</row>';
+      body := body + RowAttr(lastRow) + '>' + rowX + '</row>';
     end;
     Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">';
     Result := Result + '<sheetViews><sheetView workbookViewId="0"' + sel + '>';
@@ -468,15 +482,20 @@ begin
     end;
     Result := Result + '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>';
     cols := lay.ColsSet;
-    if Length(cols) > 0 then
-    begin
-      Result := Result + '<cols>';
-      for i := 0 to High(cols) do
-        Result := Result + '<col min="' + IntToStr(cols[i]) + '" max="' + IntToStr(cols[i]) + '" width="' +
-          PtStr((lay.ColWidth(cols[i]) / 0.75 - 5) / 7) + '" customWidth="1"/>';
-      Result := Result + '</cols>';
-    end;
-    Result := Result + '<sheetData>' + body + '</sheetData>';
+    lastCol := lay.LastHiddenCol;
+    for i := 0 to High(cols) do lastCol := Max(lastCol, cols[i]);
+    colsX := '';
+    for i := 1 to lastCol do
+      if lay.ColWidthIsSet(i) or lay.ColHidden(i) then
+      begin
+        colsX := colsX + '<col min="' + IntToStr(i) + '" max="' + IntToStr(i) + '" width="' +
+          PtStr((lay.ColWidth(i) / 0.75 - 5) / 7) + '"';
+        if lay.ColWidthIsSet(i) then colsX := colsX + ' customWidth="1"';
+        if lay.ColHidden(i) then colsX := colsX + ' hidden="1"';
+        colsX := colsX + '/>';
+      end;
+    if colsX <> '' then Result := Result + '<cols>' + colsX + '</cols>';
+    Result := Result + '<sheetData>' + body + '</sheetData>' + AutoFilterXml(sh);
     if lay.MergeCount > 0 then
     begin
       Result := Result + '<mergeCells count="' + IntToStr(lay.MergeCount) + '">';
@@ -489,6 +508,7 @@ begin
     end;
     Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh);
     if lay.ChartCount > 0 then Result := Result + '<drawing r:id="rId1"/>';
+    if lay.NoteCount > 0 then Result := Result + '<legacyDrawing r:id="rId3"/>';
     Result := Result + '</worksheet>'#10;
     k := 0;
     if k = 1 then;
@@ -507,7 +527,7 @@ var
   z: TZipper;
   streams: TList;
   strings, dxfs: TStringList;
-  i, k, drawings, charts: Integer;
+  i, k, drawings, charts, notes: Integer;
   ct, wb, rels, ss, drels: string;
 
   procedure AddText(const name, text: string);
@@ -544,16 +564,28 @@ begin
     rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
       '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>';
     wb := wb + '</sheets>' + DefinedNamesXml(book) + '</workbook>';
-    { a drawing for each sheet with charts, and a part for each chart }
+    { a drawing for each sheet with charts, and a part for each chart; a sheet with notes has a comments part and the old
+      kind of drawing that Excel wants to show them }
     drawings := 0;
     charts := 0;
+    notes := 0;
     for i := 0 to book.Count - 1 do
     begin
+      drels := '';
+      if book[i].Layout.ChartCount > 0 then drels := RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
+      if book[i].Layout.NoteCount > 0 then
+      begin
+        Inc(notes);
+        ct := ct + '<Override PartName="/xl/comments' + IntToStr(notes) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>';
+        AddText('xl/comments' + IntToStr(notes) + '.xml', CommentsXml(book[i]));
+        AddText('xl/drawings/vmlDrawing' + IntToStr(notes) + '.vml', NotesVml(book[i], notes));
+        drels := drels + RelXml(2, RelComments, '../comments' + IntToStr(notes) + '.xml') +
+          RelXml(3, RelVml, '../drawings/vmlDrawing' + IntToStr(notes) + '.vml');
+      end;
+      if drels <> '' then AddText('xl/worksheets/_rels/sheet' + IntToStr(i + 1) + '.xml.rels', RelsHead + drels + '</Relationships>');
       if book[i].Layout.ChartCount = 0 then continue;
       Inc(drawings);
       ct := ct + '<Override PartName="/xl/drawings/drawing' + IntToStr(drawings) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
-      AddText('xl/worksheets/_rels/sheet' + IntToStr(i + 1) + '.xml.rels', RelsHead +
-        RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings) + '.xml') + '</Relationships>');
       AddText('xl/drawings/drawing' + IntToStr(drawings) + '.xml', DrawingXml(book[i]));
       drels := RelsHead;
       for k := 0 to book[i].Layout.ChartCount - 1 do
@@ -565,6 +597,7 @@ begin
       end;
       AddText('xl/drawings/_rels/drawing' + IntToStr(drawings) + '.xml.rels', drels + '</Relationships>');
     end;
+    if notes > 0 then ct := ct + '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>';
     ct := ct + '</Types>';
     AddText('[Content_Types].xml', ct);
     AddText('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10 +
@@ -936,8 +969,11 @@ begin
         mn := StrToIntDef(Attr(cell, 'min'), 0);
         mx := StrToIntDef(Attr(cell, 'max'), 0);
         w := StrToFloatDef(Attr(cell, 'width'), 0, DefaultFormatSettings);
-        if (w > 0) and (mn > 0) and (mx - mn < 1100) then
+        { a width the file gives for a hidden column only keeps its place }
+        if (w > 0) and (mn > 0) and (mx - mn < 1100) and ((Attr(cell, 'hidden') <> '1') or (Attr(cell, 'customWidth') = '1')) then
           for k := mn to Min(mx, MaxCol) do sh.Layout.SetColWidth(k, (w * 7 + 5) * 0.75);
+        if ((Attr(cell, 'hidden') = '1') or (Attr(cell, 'hidden') = 'true')) and (mn > 0) then
+          for k := mn to Min(Min(mx, MaxCol), mn + 1100) do sh.Layout.SetColHidden(k, True);
       end;
       cell := cell.NextSibling;
     end;
@@ -964,6 +1000,7 @@ begin
         r := StrToIntDef(Attr(row, 'r'), 0);
         if (Attr(row, 'ht') <> '') and (r > 0) and (Attr(row, 'customHeight') <> '0') then
           sh.Layout.SetRowHeight(r, StrToFloatDef(Attr(row, 'ht'), 0, DefaultFormatSettings));
+        if ((Attr(row, 'hidden') = '1') or (Attr(row, 'hidden') = 'true')) and (r > 0) and (r <= MaxRow) then sh.Layout.SetRowHidden(r, True);
         cell := row.FirstChild;
         while cell <> nil do
         begin
@@ -1074,33 +1111,20 @@ end;
 
 {$I uXlsxRules.inc}
 
+{$I uXlsxNotes.inc}
+
 {$I uXlsxChartRead.inc}
 
 { what else the file holds that is not read }
 procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings);
 var
   list: TList;
-  n, e: TDOMNode;
+  n: TDOMNode;
   i, k: Integer;
-
-  procedure Hidden(node: TDOMNode; const tag: string);
-  var
-    l: TList;
-    j: Integer;
-  begin
-    l := NodeChildren(node, tag);
-    for j := 0 to l.Count - 1 do
-      if (Attr(TDOMNode(l[j]), 'hidden') = '1') or (Attr(TDOMNode(l[j]), 'hidden') = 'true') then LeftOut(left, 'hidden rows or columns');
-    l.Free;
-  end;
-
 begin
   if doc <> nil then
   begin
     n := doc.DocumentElement;
-    Hidden(Child(n, 'cols'), 'col');
-    Hidden(Child(n, 'sheetData'), 'row');
-    if Child(n, 'autoFilter') <> nil then LeftOut(left, 'filters');
     list := NodeChildren(Child(n, 'hyperlinks'), 'hyperlink');
     LeftOut(left, 'links', list.Count);
     list.Free;
@@ -1113,7 +1137,6 @@ begin
   list.Free;
   for k := 0 to sink.Names.Count - 1 do
   begin
-    if (Pos('xl/comments', sink.Names[k]) = 1) and (Pos('.xml', sink.Names[k]) > 0) then LeftOut(left, 'sheets with comments');
     if Pos('xl/media/', sink.Names[k]) = 1 then LeftOut(left, 'pictures');
     if (Pos('xl/pivotTables/', sink.Names[k]) = 1) and (Pos('_rels', sink.Names[k]) = 0) then LeftOut(left, 'pivot tables');
     if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros');
@@ -1224,6 +1247,8 @@ begin
         ReadSheetConds(book[i], shdoc, dxfs, leftOut);
         ReadSheetValidations(book[i], shdoc, leftOut);
         ReadLeftOut(wdoc, sink, shdoc, leftOut);
+        ReadAutoFilter(book[i], shdoc, leftOut);
+        ReadComments(book[i], sink, targets[i]);
       finally
         shdoc.Free;
       end;
