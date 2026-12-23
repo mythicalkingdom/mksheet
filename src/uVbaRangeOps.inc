@@ -13,6 +13,100 @@ begin
   Host.SetSelection(Sheet, s);
 end;
 
+{ Excel's "insert cut (or copied) cells".  Whole rows or columns of one sheet; anything else is refused rather than
+  putting in empty cells where the macro expects its own. }
+procedure TRangeObj.InsertClip;
+var
+  g, src, dst: TRange;
+  cols, rows: Boolean;
+  at, start, n, from, i, lastR, lastC: Integer;
+  size: array of Double;
+  msg: string;
+
+  procedure Check(const m: string);
+  begin
+    if m <> '' then VbaFail(1004, m);
+  end;
+
+begin
+  cols := False;
+  rows := False;
+  if (Length(Host.Clip) = 1) and (Length(Areas) = 1) and (Host.ClipSheet = Sheet) then
+  begin
+    g := Host.Clip[0];
+    cols := (g.R1 = 1) and (g.R2 >= MaxRow) and (First.R1 = 1) and (First.R2 >= MaxRow);
+    rows := (g.C1 = 1) and (g.C2 >= MaxCol) and (First.C1 = 1) and (First.C2 >= MaxCol);
+  end;
+  if not (cols or rows) then
+    VbaFail(1004, 'Inserting cut or copied cells is supported for whole rows or columns of the same sheet only');
+  if cols then begin at := First.C1; start := g.C1; n := g.C2 - g.C1 + 1; end
+  else begin at := First.R1; start := g.R1; n := g.R2 - g.R1 + 1; end;
+  { cut and put back where it already is }
+  if Host.ClipCut and (at >= start) and (at <= start + n) then
+  begin
+    Host.ClipSheet := nil;
+    exit;
+  end;
+  if not Host.ClipCut and (at > start) and (at < start + n) then VbaFail(1004, 'Cells cannot be inserted inside what is copied');
+  if (rows and (n > 20000)) or (cols and (n > 2000)) then VbaFail(7, 'Too much to insert at once');
+  { the sizes go along }
+  SetLength(size, n);
+  for i := 0 to n - 1 do
+    if cols then size[i] := Sheet.Layout.ColWidth(start + i) else size[i] := Sheet.Layout.RowHeight(start + i);
+  if cols then msg := InsertCols(Sheet, at, n) else msg := InsertRows(Sheet, at, n);
+  Check(msg);
+  from := start;
+  if from >= at then Inc(from, n);
+  lastR := 1;
+  lastC := 1;
+  UsedEnd(Sheet, lastR, lastC);
+  for i := 0 to n - 1 do
+    if cols then Sheet.Layout.SetColWidth(at + i, size[i]) else Sheet.Layout.SetRowHeight(at + i, size[i]);
+  if cols then
+  begin
+    src := NormRange(1, from, lastR, from + n - 1);
+    dst := NormRange(1, at, lastR, at + n - 1);
+  end
+  else
+  begin
+    src := NormRange(from, 1, from + n - 1, lastC);
+    dst := NormRange(at, 1, at + n - 1, lastC);
+  end;
+  if Host.ClipCut then
+  begin
+    { formulas that point at the moved cells follow them }
+    Check(MoveRange(Sheet, src, dst.R1, dst.C1));
+    if cols then msg := DeleteCols(Sheet, from, from + n - 1) else msg := DeleteRows(Sheet, from, from + n - 1);
+    Check(msg);
+    Host.ClipSheet := nil;
+  end
+  else
+    TRangeObj.CreateAreas(Host, Sheet, [src], rsCells).CopyTo(TRangeObj.CreateAreas(Host, Sheet, [dst], rsCells), -4104);
+  Sheet.MarkChanged;
+  Host.Wrote;
+end;
+
+{ cut and paste: on one sheet the formulas that point at the cells follow them }
+procedure TRangeObj.MoveHere(from: TSheet; const g: TRange);
+var
+  src: TRange;
+  msg: string;
+begin
+  src := TRangeObj.CreateAreas(Host, from, [g], rsCells).Clipped(g, True);
+  if from = Sheet then
+  begin
+    msg := MoveRange(Sheet, src, First.R1, First.C1);
+    if msg <> '' then VbaFail(1004, msg);
+    Sheet.MarkChanged;
+    Host.Wrote;
+  end
+  else
+  begin
+    TRangeObj.CreateAreas(Host, from, [src], rsCells).CopyTo(Self, -4104);
+    ClearCut(from, src, Self);
+  end;
+end;
+
 { whole rows or whole columns only: moving a block of cells about is not here yet }
 procedure TRangeObj.InsertOrDelete(insert_: Boolean; const args: TVbaArgs);
 var
@@ -22,6 +116,11 @@ var
   msg: string;
   order: TAreas;
 begin
+  if insert_ and (Host.ClipSheet <> nil) then
+  begin
+    InsertClip;
+    exit;
+  end;
   SetLength(order, Length(Areas));
   for i := 0 to High(Areas) do order[i] := Areas[i];
   { from the far end, so that the earlier areas stay where they are }
@@ -80,7 +179,7 @@ end;
 { Ctrl and an arrow key }
 function TRangeObj.EndOf(dir: Integer): TRangeObj;
 var
-  r, c, dr, dc, lastR, lastC: Integer;
+  r, c, dr, dc, lastR, lastC, y1, x1: Integer;
 
   function Full(y, x: Integer): Boolean;
   var
@@ -93,6 +192,23 @@ var
   function Inside(y, x: Integer): Boolean;
   begin
     Result := (y >= 1) and (x >= 1) and (y <= MaxRow) and (x <= MaxCol);
+  end;
+
+  { the next cell that shows in the direction of travel; false at the edge }
+  function Next_(var y, x: Integer): Boolean;
+  var
+    ny, nx: Integer;
+  begin
+    ny := y;
+    nx := x;
+    repeat
+      Inc(ny, dr);
+      Inc(nx, dc);
+      if not Inside(ny, nx) then exit(False);
+    until not (((dr <> 0) and Sheet.Layout.RowHidden(ny)) or ((dc <> 0) and Sheet.Layout.ColHidden(nx)));
+    y := ny;
+    x := nx;
+    Result := True;
   end;
 
 begin
@@ -111,26 +227,27 @@ begin
   lastR := 1;
   lastC := 1;
   UsedEnd(Sheet, lastR, lastC);
-  if Inside(r + dr, c + dc) then
-    if Full(r, c) and Full(r + dr, c + dc) then
+  y1 := r;
+  x1 := c;
+  if Next_(y1, x1) then
+    if Full(r, c) and Full(y1, x1) then
     begin
       { to the end of the filled run }
-      while Inside(r + dr, c + dc) and Full(r + dr, c + dc) do
-      begin
-        Inc(r, dr);
-        Inc(c, dc);
-      end;
+      repeat
+        r := y1;
+        c := x1;
+      until not Next_(y1, x1) or not Full(y1, x1);
     end
     else
     begin
       { over the gap to the next filled cell, else the edge of the sheet }
       repeat
-        Inc(r, dr);
-        Inc(c, dc);
+        r := y1;
+        c := x1;
         if Full(r, c) then break;
         if (dr > 0) and (r >= lastR) then begin r := MaxRow; break; end;
         if (dc > 0) and (c >= lastC) then begin c := MaxCol; break; end;
-      until not Inside(r + dr, c + dc);
+      until not Next_(y1, x1);
     end;
   Result := TRangeObj.CreateOne(Host, Sheet, r, c);
 end;
@@ -319,7 +436,13 @@ var
 
 begin
   lay := Sheet.Layout;
-  if Single then g := CurrentRegion.First else g := Clipped(First, False);
+  if Single then g := CurrentRegion.First
+  else
+  begin
+    g := Clipped(First, False);
+    { as Excel does: from a header row alone the list reaches as far down as the block around it }
+    if g.R1 = g.R2 then g.R2 := Max(g.R2, CurrentRegion.First.R2);
+  end;
   if (Length(args) = 0) and lay.AutoOn then
   begin
     Off;
@@ -840,8 +963,7 @@ begin
       begin
         x := Arg(args, 0, 'destination');
         if not ((x.K = vtObj) and (x.O is TRangeObj)) then VbaFail(13, 'Destination must be a range');
-        CopyTo(TRangeObj(x.O), -4104);
-        if name = 'cut' then ClearCut(Sheet, First, TRangeObj(x.O));
+        if name = 'cut' then TRangeObj(x.O).MoveHere(Sheet, First) else CopyTo(TRangeObj(x.O), -4104);
       end
       else
       begin

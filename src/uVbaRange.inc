@@ -86,6 +86,10 @@ type
     function Look(const what: string): TVal;
     procedure SelectIt;
     procedure InsertOrDelete(insert_: Boolean; const args: TVbaArgs);
+    { Insert while something is cut or copied: the cells go in at this place }
+    procedure InsertClip;
+    { what was cut goes to the top left of this range }
+    procedure MoveHere(from: TSheet; const g: TRange);
     function EndOf(dir: Integer): TRangeObj;
     function CurrentRegion: TRangeObj;
     procedure CopyTo(dst: TRangeObj; what: Integer);

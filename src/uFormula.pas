@@ -255,6 +255,12 @@ implementation
 
 uses Math;
 
+{ what a reference to deleted cells is written as, so that the formula can still be read }
+function LostRef: string;
+begin
+  if FormulaDialect = fdOpen then Result := '#REF!' else Result := '@ERR';
+end;
+
 type
   EFormula = class(Exception)
   public
@@ -569,7 +575,7 @@ function TRefNode.ToText: string;
 var
   sp: string;
 begin
-  if (Sheet <> 0) and (SheetPrefix(Sheet) = '') then exit('@ERR');
+  if (Sheet <> 0) and (SheetPrefix(Sheet) = '') then exit(LostRef);
   if FileForm then
   begin
     sp := SheetPrefix(Sheet);
@@ -592,7 +598,7 @@ function TRangeNode.ToText: string;
 var
   s: string;
 begin
-  if (A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '') then exit('@ERR');
+  if (A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '') then exit(LostRef);
   if FileForm then
   begin
     s := SheetPrefix(A.Sheet);
@@ -1113,7 +1119,7 @@ begin
   if (not m.Applies(Sheet)) or ((Sheet <> 0) and (SheetPrefix(Sheet) = '')) then exit(ToText);
   r := Row;
   c := Col;
-  if not m.MapCell(r, c, AbsRow, AbsCol) then exit('@ERR');
+  if not m.MapCell(r, c, AbsRow, AbsCol) then exit(LostRef);
   Result := SheetPrefix(Sheet) + RefText(r, c, AbsRow, AbsCol);
 end;
 
@@ -1123,7 +1129,7 @@ var
 begin
   if (not m.Applies(A.Sheet)) or ((A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '')) then exit(ToText);
   r1 := A.Row; c1 := A.Col; r2 := B.Row; c2 := B.Col;
-  if not m.MapRange(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol) then exit('@ERR');
+  if not m.MapRange(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol) then exit(LostRef);
   Result := SheetPrefix(A.Sheet) + RefText(r1, c1, A.AbsRow, A.AbsCol);
   if FormulaDialect = fdOpen then Result := Result + ':' else Result := Result + '..';
   Result := Result + RefText(r2, c2, B.AbsRow, B.AbsCol);

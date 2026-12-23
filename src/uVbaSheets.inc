@@ -141,12 +141,13 @@ begin
         a := Arg(args, 0, 'destination');
         if (a.K = vtObj) and (a.O is TRangeObj) then whole := TRangeObj(a.O)
         else whole := TRangeObj.CreateAreas(Host, Sheet, Host.Selection(Sheet).Areas, rsCells);
-        o.CopyTo(whole, -4104);
         if Host.ClipCut then
         begin
-          ClearCut(Host.ClipSheet, Host.Clip[0], whole);
+          whole.MoveHere(Host.ClipSheet, Host.Clip[0]);
           Host.ClipSheet := nil;
-        end;
+        end
+        else
+          o.CopyTo(whole, -4104);
       end;
     'autofiltermode': v := VBool(Sheet.Layout.AutoOn);
     'showalldata':

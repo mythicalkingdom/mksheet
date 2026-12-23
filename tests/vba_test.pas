@@ -261,6 +261,10 @@ begin
     'ActiveSheet.ShowAllData' + #10 + 'Range("A1:B3").AutoFilter', 'filtering by a rule, then copying and deleting');
   Same(Raw(2, 4) + Raw(3, 4) + Raw(4, 4) + '/' + Raw(2, 7) + Raw(3, 7), '23/23', 'only the rows that show are copied');
   Same(Raw(2, 1) + Raw(3, 1) + Raw(4, 1), '01', 'and deleted');
+  Ok('Range("A1") = "a": Range("B1") = "n"' + #10 + 'For i = 2 To 5: Cells(i, 1) = i: Cells(i, 2) = i - 2: Next' + #10 +
+    'Range("A1:B1").Select' + #10 + 'Selection.AutoFilter' + #10 + 'ActiveSheet.Range("$A$1:$B$5").AutoFilter Field:=2, Criteria1:=">1"',
+    'a filter turned on from the header row');
+  Check(sh.Layout.RowHidden(2) and sh.Layout.RowHidden(3) and not sh.Layout.RowHidden(4), 'takes the whole list');
   Ok('Range("A1") = "n"' + #10 + 'Range("A2") = "north east": Range("A3") = "south"' + #10 +
     'Range("A1:A3").AutoFilter 1, "*east*"', 'a wildcard');
   Check(not sh.Layout.RowHidden(2) and sh.Layout.RowHidden(3), 'filtered by it');
@@ -271,6 +275,26 @@ begin
   RoundTrip('<>');
   Check(Pos('another workbook', Go('Range("A1").Formula = "=VLOOKUP(A2,''C:\x\[b.xlsx]S''!A:B,2,0)"')) > 0, 'links to other files are refused');
 
+  { cut or copy, then Insert: the cells themselves go in, and formulas follow moved ones }
+  Ok('For i = 1 To 6: Cells(1, i) = i: Next' + #10 + 'Range("A2").Formula = "=D1*10"' + #10 + 'Columns("D:E").Select' + #10 +
+    'Selection.Cut' + #10 + 'Columns("B:B").Select' + #10 + 'Selection.Insert Shift:=xlToRight', 'inserting cut columns');
+  Same(Raw(1, 1) + Raw(1, 2) + Raw(1, 3) + Raw(1, 4) + Raw(1, 5) + Raw(1, 6), '145236', 'they move there');
+  Same(Raw(2, 1), '=B1*10', 'and the formula follows');
+  Ok('For i = 1 To 4: Cells(i, 1) = i: Next' + #10 + 'Rows(1).Cut' + #10 + 'Rows(4).Insert', 'cut rows downwards');
+  Same(Raw(1, 1) + Raw(2, 1) + Raw(3, 1) + Raw(4, 1), '2314', 'land before the target');
+  Ok('For i = 1 To 3: Cells(1, i) = i: Next' + #10 + 'Columns("C").Copy' + #10 + 'Columns("A").Insert', 'inserting copied columns');
+  Same(Raw(1, 1) + Raw(1, 2) + Raw(1, 3) + Raw(1, 4), '3123', 'a copy goes in');
+  Check(Pos('whole rows or columns', Go('Range("A1:B2").Copy' + #10 + 'Range("D1").Insert')) > 0, 'a block is refused, not left empty');
+  Ok('Range("A1") = 7: Range("B1").Formula = "=A1*2"' + #10 + 'Range("A1").Cut Range("D5")', 'cut to a destination');
+  Same(Raw(1, 2), '=D5*2', 'references follow');
+  Ok('For i = 1 To 6: Cells(i, 1) = i: Next' + #10 + 'Rows(3).Hidden = True: Rows(6).Hidden = True' + #10 +
+    'Range("C1") = Range("A1").End(xlDown).Row', 'End with hidden rows');
+  Same(Raw(1, 3), '5', 'passes over them');
+
+  { deleting what a formula reads leaves #REF!, and the formula still moves with its row }
+  Ok('For i = 1 To 4: Cells(i, 1) = i: Cells(i, 2) = i: Cells(i, 3).FormulaR1C1 = "=RC[-2]+RC[-1]": Next' + #10 +
+    'Columns("A").Delete' + #10 + 'Rows(2).Delete', 'deleting under a formula');
+  Same(Raw(2, 2), '=#REF!+A2', 'lost and moved references');
   Ok('Range("A1") = 1: Range("A2").Formula = "=A1+1"' + #10 + 'Range("A1:A2").Copy' + #10 + 'Range("C1").Select' + #10 +
     'ActiveSheet.Paste' + #10 + 'Range("A2").Copy Destination:=Range("B5")' + #10 + 'Range("A1:A2").Copy' + #10 +
     'Range("E1").PasteSpecial Paste:=xlPasteValues' + #10 + 'Application.CutCopyMode = False' + #10 + 'Range("A1:A2").Cut Range("G1")',

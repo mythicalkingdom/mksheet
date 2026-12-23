@@ -214,7 +214,7 @@ begin
   s1.Put(26, 1, '=IFERROR(A21;"x")');
   calc.Recalc;
   Check(T(s1, 26, 1) = 'x', 'IFERROR on an error value');
-  Check(Raw(s1, 25, 1) = '=@ERR', 'a deleted sheet in the text: ' + Raw(s1, 25, 1));
+  Check(Raw(s1, 25, 1) = '=#REF!', 'a deleted sheet in the text: ' + Raw(s1, 25, 1));
 
   { text typed at a prompt }
   Check(calc.EvalText('A1+1', ev) and (ev.Num = 11), 'a prompt formula without the equals sign');
