@@ -19,7 +19,8 @@
   Every sheet has a number that it keeps when it is renamed or moved; the formula tree
   holds the number, the formula text the name.  A workbook that is created with
   Names = True is the one formulas are read against (SheetDirectory in uFormula): one
-  such workbook at a time. }
+  such workbook at a time.  A program that holds several calls Activate before it works on
+  another one (making or loading a workbook activates it). }
 unit uWorkbook;
 {$mode objfpc}{$H+}
 
@@ -60,6 +61,8 @@ type
     Styles: TStyleTable;
     constructor Create(named: Boolean = True);
     destructor Destroy; override;
+    { formulas entered, shown or calculated from now on read their sheet names here }
+    procedure Activate;
     function IdOf(const name: string): Integer; override;
     function NameOf(id: Integer): string; override;
     { a new empty sheet; name '' gives Sheet1, Sheet2 ...; nil when the name is taken or not usable }
@@ -101,6 +104,11 @@ begin
   FNamed := named;
   Styles := TStyleTable.Create;
   if named then SheetDirectory := Self;
+end;
+
+procedure TWorkbook.Activate;
+begin
+  if FNamed then SheetDirectory := Self;
 end;
 
 destructor TWorkbook.Destroy;
