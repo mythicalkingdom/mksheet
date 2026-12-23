@@ -2,6 +2,7 @@
   of the data: Excel builds the table again when it opens the file. }
 
 const
+  PivotNearZero = '1E-07';          { as the totals are judged in uPivot }
   PivotSubtotals: array[TPivotFunc] of string = ('sum', 'count', 'average', 'min', 'max');
 
 { ---- reading ---- }
@@ -53,23 +54,22 @@ begin
   Result := v;
 end;
 
+{ "does not equal 0", as set in Excel, or the narrow "not between" that is written here }
 function IsZeroFilter(filters: TDOMNode): Boolean;
 var
   list: TList;
-  f, c: TDOMNode;
+  f: TDOMNode;
+  kind: string;
 begin
   list := NodeChildren(filters, 'filter');
-  Result := (list.Count = 1);
+  Result := list.Count = 1;
   if Result then
   begin
     f := TDOMNode(list[0]);
-    Result := (Attr(f, 'type') = 'valueNotEqual') and (StrToIntDef(Attr(f, 'iMeasureFld'), 0) = 0) and (Attr(f, 'stringValue1') = '0');
-    c := Child(f, 'autoFilter');
-    if Result and (c <> nil) then
-    begin
-      c := Child(Child(Child(c, 'filterColumn'), 'customFilters'), 'customFilter');
-      Result := (c <> nil) and (Attr(c, 'val') = '0');
-    end;
+    kind := Attr(f, 'type');
+    Result := (StrToIntDef(Attr(f, 'iMeasureFld'), 0) = 0) and
+      (((kind = 'valueNotEqual') and (Attr(f, 'stringValue1') = '0')) or
+       ((kind = 'valueNotBetween') and (Attr(f, 'stringValue1') = '-' + PivotNearZero) and (Attr(f, 'stringValue2') = PivotNearZero)));
   end;
   list.Free;
 end;
@@ -572,9 +572,11 @@ begin
     o.WriteString('</dataFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showLastColumn="1"/>');
     { lines that total zero: a filter on the values of the innermost row field }
     if def.HideZero and (Length(def.RowFields) > 0) and (FieldAt(def.RowFields[High(def.RowFields)]) >= 0) then
+      { not "does not equal 0": Excel keeps what money leaves when it cancels out, such as -1E-10 }
       o.WriteString('<filters count="1"><filter fld="' + IntToStr(FieldAt(def.RowFields[High(def.RowFields)])) +
-        '" type="valueNotEqual" evalOrder="-1" id="1" iMeasureFld="0" stringValue1="0"><autoFilter ref="A1"><filterColumn colId="0">' +
-        '<customFilters><customFilter operator="notEqual" val="0"/></customFilters></filterColumn></autoFilter></filter></filters>');
+        '" type="valueNotBetween" evalOrder="-1" id="1" iMeasureFld="0" stringValue1="-' + PivotNearZero + '" stringValue2="' + PivotNearZero +
+        '"><autoFilter ref="A1"><filterColumn colId="0"><customFilters><customFilter operator="lessThan" val="-' + PivotNearZero +
+        '"/><customFilter operator="greaterThan" val="' + PivotNearZero + '"/></customFilters></filterColumn></autoFilter></filter></filters>');
     o.WriteString('</pivotTableDefinition>');
     tableXml := o.DataString;
   finally
