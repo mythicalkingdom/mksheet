@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter;
+uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt;
 
 type
   TRelList = array of TKeptRel;

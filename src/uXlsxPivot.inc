@@ -83,6 +83,24 @@ begin
   Result := (r <> nil) and (Attr(r, 'field') = '4294967294') and (Child(r, 'x') <> nil) and (Attr(Child(r, 'x'), 'v') = '0');
 end;
 
+const
+  PivotGroupBy: array[TPivotPart] of string = ('', 'years', 'quarters', 'months');
+
+{ the part of a date a field of the cache is grouped by; ppNone when by something else, or not at all }
+function CachePart(field: TDOMNode): TPivotPart;
+var
+  r: TDOMNode;
+  by: string;
+  p: TPivotPart;
+begin
+  Result := ppNone;
+  r := Child(Child(field, 'fieldGroup'), 'rangePr');
+  if r = nil then exit;
+  by := Attr(r, 'groupBy');
+  for p := ppYear to ppMonth do
+    if by = PivotGroupBy[p] then Result := p;
+end;
+
 { one pivot table; why it cannot be used, or '' with def filled and home its sheet }
 function ReadPivot(book: TWorkbook; pt, cache: TXMLDocument; const tables: TTableRefs; out def: TPivotDef): string;
 var
@@ -91,7 +109,7 @@ var
   fields, pfields, list, ilist: TList;
   names, shared: TStringList;
   ours: TStringArray;
-  i, k, n, x, sheet, r1, c1, r2, c2: Integer;
+  i, k, n, x, ncols, sheet, r1, c1, r2, c2: Integer;
   s, sname, ref, sub: string;
   g: TRange;
   func, fn: TPivotFunc;
@@ -134,7 +152,8 @@ var
         end;
         if (idx < 0) or (idx > High(ours)) then exit('an unknown field');
         f := TDOMNode(fields[idx]);
-        if Child(f, 'fieldGroup') <> nil then exit('grouped dates or numbers');
+        if (ours[idx] = '') or ((Child(f, 'fieldGroup') <> nil) and (CachePart(f) = ppNone)) then
+          exit('grouped numbers, days or hand-made groups');
         if Attr(f, 'formula') <> '' then exit('a calculated field');
         into[count] := ours[idx];
         Inc(count);
@@ -202,6 +221,25 @@ begin
           if Pos(LowerCase(Trim(AutoText(book[sheet], def.SR1, def.SC1 + i))), LowerCase(Attr(TDOMNode(fields[i]), 'name'))) <> 1 then
             exit('data whose columns have changed');
 
+    { a field grouped by date stands for one part of it; the further parts are fields of their own behind the data's }
+    ncols := Length(ours);
+    SetLength(ours, fields.Count);
+    for i := 0 to fields.Count - 1 do
+    begin
+      e := TDOMNode(fields[i]);
+      if i < ncols then
+      begin
+        if CachePart(e) <> ppNone then ours[i] := PivotGrouped(ours[i], CachePart(e));
+      end
+      else
+      begin
+        x := StrToIntDef(Attr(Child(e, 'fieldGroup'), 'base'), -1);
+        if (x >= 0) and (x < ncols) and (CachePart(e) <> ppNone) then ours[i] := PivotGrouped(PivotBase(ours[x]), CachePart(e))
+        else ours[i] := '';
+      end;
+    end;
+    if pfields.Count > fields.Count then exit('data whose columns have changed');
+
     dataCount := list.Count;
     if dataCount = 0 then exit('no values');
     SetLength(def.Values, dataCount);
@@ -209,7 +247,7 @@ begin
     begin
       e := TDOMNode(list[i]);
       x := StrToIntDef(Attr(e, 'fld'), -1);
-      if (x < 0) or (x > High(ours)) then exit('a calculated field');
+      if (x < 0) or (x >= ncols) then exit('a calculated field');
       s := Attr(e, 'showDataAs');
       if (s <> '') and (s <> 'normal') then exit('values shown as percentages or differences');
       sub := Attr(e, 'subtotal');
@@ -219,23 +257,23 @@ begin
       for fn := Low(TPivotFunc) to High(TPivotFunc) do
         if PivotSubtotals[fn] = sub then begin func := fn; s := sub; end;
       if s = '' then exit('a kind of total mkcalc does not have');
-      def.Values[i].Field := ours[x];
+      def.Values[i].Field := PivotBase(ours[x]);
       def.Values[i].Func := func;
       def.Values[i].Title := Attr(e, 'name');
     end;
 
-    SetLength(def.RowFields, Length(ours));
+    SetLength(def.RowFields, pfields.Count);
     Result := Axis('rowFields', def.RowFields, n, False);
     SetLength(def.RowFields, n);
     if Result <> '' then exit;
-    SetLength(def.ColFields, Length(ours));
+    SetLength(def.ColFields, pfields.Count);
     Result := Axis('colFields', def.ColFields, n, True);
     SetLength(def.ColFields, n);
     if Result <> '' then exit;
     if (dataCount > 1) and (Attr(root, 'dataOnRows') = '1') then exit('several values as rows');
 
     { the items left out, and the filters' own choice }
-    for i := 0 to High(ours) do
+    for i := 0 to pfields.Count - 1 do
     begin
       pf := TDOMNode(pfields[i]);
       if Attr(pf, 'axis') <> '' then
@@ -248,8 +286,25 @@ begin
       if Attr(pf, 'autoShow') = '1' then exit('a top or bottom filter');
       items := Child(pf, 'items');
       if (items = nil) or (Attr(pf, 'axis') = '') then Continue;
+      if ours[i] = '' then Continue;
       shared.Clear;
-      e := Child(TDOMNode(fields[i]), 'sharedItems');
+      if PivotPart(ours[i]) <> ppNone then
+      begin
+        if Attr(pf, 'axis') = 'axisPage' then exit('a filter on grouped dates');
+        { the groups: before the first date, each part, after the last }
+        e := Child(Child(TDOMNode(fields[i]), 'fieldGroup'), 'groupItems');
+        it := nil;
+        if e <> nil then it := e.FirstChild;
+        while it <> nil do
+        begin
+          if it.NodeType = ELEMENT_NODE then
+            if PivotPart(ours[i]) = ppYear then shared.Add(Attr(it, 'v')) else shared.Add(IntToStr(shared.Count));
+          it := it.NextSibling;
+        end;
+        if shared.Count > 1 then begin shared[0] := #0; shared[shared.Count - 1] := #0; end;
+        e := nil;
+      end
+      else e := Child(TDOMNode(fields[i]), 'sharedItems');
       if e <> nil then
       begin
         it := e.FirstChild;
@@ -273,7 +328,7 @@ begin
           e := TDOMNode(ilist[n]);
           if Attr(e, 't') <> '' then Continue;
           x := StrToIntDef(Attr(e, 'x'), -1);
-          if (x < 0) or (x >= shared.Count) then Continue;
+          if (x < 0) or (x >= shared.Count) or (shared[x] = #0) then Continue;
           { a filter showing one item only leaves out all the others }
           if (Attr(e, 'h') = '1') or ((k >= 0) and (n <> k)) then Hide(ours[i], shared[x]);
         end;
@@ -377,14 +432,31 @@ begin
     if Trim(AutoText(src, def.SR1, c)) = '' then exit(False);
 end;
 
+{ whether a field of the rows or columns groups the dates of a heading; the finest part it does so by }
+function GroupedBy(const def: TPivotDef; const base: string; part: TPivotPart): Boolean;
+var
+  k: Integer;
+begin
+  Result := False;
+  for k := 0 to High(def.RowFields) do
+    if SameText(def.RowFields[k], PivotGrouped(base, part)) then exit(True);
+  for k := 0 to High(def.ColFields) do
+    if SameText(def.ColFields[k], PivotGrouped(base, part)) then exit(True);
+end;
+
 { the cache (which fields there are, and the items of those the table is arranged by) and the table itself }
 procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string);
 var
   src: TSheet;
   names: TStringArray;
+  keys: array of string;          { the fields of the cache as ours are named: the data's, then further date parts }
+  baseOf: array of Integer;       { the data column a field is of }
+  firstDay, lastDay: array of Double;
+  derived: string;
+  part: TPivotPart;
   items: array of TStringList;
   axis, sattr, s, t, title: string;
-  i, j, n, f, nv, pages, top: Integer;
+  i, j, n, f, nv, pages, top, parent, y, m, d: Integer;
   x: Double;
   fs: TFormatSettings;
   used, titles: TStringList;
@@ -396,9 +468,62 @@ var
   var
     k: Integer;
   begin
+    for k := 0 to High(keys) do
+      if SameText(keys[k], name) then exit(k);
+    { a value or a filter names the heading, though the field is grouped }
     for k := 0 to High(names) do
       if SameText(names[k], name) then exit(k);
     Result := -1;
+  end;
+
+  function IsoDate(x: Double): string;
+  var
+    y, m, d: Integer;
+  begin
+    if not SerialToDate(Trunc(x), y, m, d) then begin y := 1900; m := 1; d := 1; end;
+    Result := Format('%.4d-%.2d-%.2dT00:00:00', [y, m, d]);
+  end;
+
+  { the dates of a column as groups: before the first, each part, after the last }
+  function GroupXml(column: Integer; part: TPivotPart; parent: Integer): string;
+  var
+    k, y1, y2, m, d, count: Integer;
+    list: string;
+  begin
+    list := '<s v="&lt;' + IsoDate(firstDay[column]) + '"/>';
+    count := 2;
+    case part of
+      ppMonth: for k := 1 to 12 do begin list := list + '<s v="' + PivotMonths[k] + '"/>'; Inc(count); end;
+      ppQuarter: for k := 1 to 4 do begin list := list + '<s v="Qtr' + IntToStr(k) + '"/>'; Inc(count); end;
+    else
+      begin
+        SerialToDate(Trunc(firstDay[column]), y1, m, d);
+        SerialToDate(Trunc(lastDay[column]), y2, m, d);
+        for k := y1 to y2 do begin list := list + '<s v="' + IntToStr(k) + '"/>'; Inc(count); end;
+      end;
+    end;
+    list := list + '<s v="&gt;' + IsoDate(lastDay[column] + 1) + '"/>';
+    Result := '<fieldGroup';
+    if parent >= 0 then Result := Result + ' par="' + IntToStr(parent) + '"';
+    Result := Result + ' base="' + IntToStr(column) + '"><rangePr groupBy="' + PivotGroupBy[part] + '" startDate="' + IsoDate(firstDay[column]) +
+      '" endDate="' + IsoDate(lastDay[column] + 1) + '"/><groupItems count="' + IntToStr(count) + '">' + list + '</groupItems></fieldGroup>';
+  end;
+
+  { how many group items a grouped field has, the two ends included }
+  function GroupCount(column: Integer; part: TPivotPart): Integer;
+  var
+    y1, y2, m, d: Integer;
+  begin
+    case part of
+      ppMonth: Result := 14;
+      ppQuarter: Result := 6;
+    else
+      begin
+        SerialToDate(Trunc(firstDay[column]), y1, m, d);
+        SerialToDate(Trunc(lastDay[column]), y2, m, d);
+        Result := y2 - y1 + 3;
+      end;
+    end;
   end;
 
   function InList(const list: array of string; const name: string): Boolean;
@@ -441,6 +566,38 @@ begin
   nv := Length(def.Values);
   fs := DefaultFormatSettings;
   fs.DecimalSeparator := '.';
+  { a column grouped by date: its own field takes the finest part, each coarser one is a further field }
+  SetLength(keys, Length(names));
+  SetLength(baseOf, Length(names));
+  SetLength(firstDay, Length(names));
+  SetLength(lastDay, Length(names));
+  for i := 0 to High(names) do
+  begin
+    keys[i] := names[i];
+    baseOf[i] := i;
+    for part := ppMonth downto ppYear do
+      if GroupedBy(def, names[i], part) then
+        if keys[i] = names[i] then keys[i] := PivotGrouped(names[i], part)
+        else
+        begin
+          SetLength(keys, Length(keys) + 1);
+          SetLength(baseOf, Length(keys));
+          keys[High(keys)] := PivotGrouped(names[i], part);
+          baseOf[High(keys)] := i;
+        end;
+    if keys[i] <> names[i] then
+    begin
+      firstDay[i] := MaxSerial;
+      lastDay[i] := 1;
+      for j := def.SR1 + 1 to def.SR2 do
+        if (src.Find(j, def.SC1 + i) <> nil) and CellNumber(src.Find(j, def.SC1 + i), x) and (x >= 1) and (x <= MaxSerial) then
+        begin
+          firstDay[i] := Min(firstDay[i], x);
+          lastDay[i] := Max(lastDay[i], x);
+        end;
+      if lastDay[i] < firstDay[i] then firstDay[i] := lastDay[i];
+    end;
+  end;
   SetLength(items, Length(names));
   o := TStringStream.Create('');
   titles := TStringList.Create;
@@ -448,9 +605,25 @@ begin
     o.WriteString('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<pivotCacheDefinition xmlns="' + NsMain + '" xmlns:r="' + NsRel +
       '" saveData="0" refreshOnLoad="1" createdVersion="3" refreshedVersion="3" minRefreshableVersion="3">' +
       '<cacheSource type="worksheet"><worksheetSource ref="' + ColLetters(def.SC1) + IntToStr(def.SR1) + ':' + ColLetters(def.SC2) +
-      IntToStr(def.SR2) + '" sheet="' + XmlEsc(book.Names[book.IndexOf(src)]) + '"/></cacheSource><cacheFields count="' + IntToStr(Length(names)) + '">');
+      IntToStr(def.SR2) + '" sheet="' + XmlEsc(book.Names[book.IndexOf(src)]) + '"/></cacheSource><cacheFields count="' + IntToStr(Length(keys)) + '">');
     for i := 0 to High(names) do
     begin
+      if keys[i] <> names[i] then
+      begin
+        { dates that are grouped }
+        parent := -1;
+        for n := High(names) + 1 to High(keys) do
+          if (baseOf[n] = i) and (parent < 0) then parent := n;
+        { a column with empty cells says so, or Excel drops the grouping }
+        blank := False;
+        for j := def.SR1 + 1 to def.SR2 do
+          if (src.Find(j, def.SC1 + i) = nil) or (src.Find(j, def.SC1 + i).Raw = '') then blank := True;
+        if blank then sattr := 'containsNonDate="0" containsDate="1" containsString="0" containsBlank="1"'
+        else sattr := 'containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0"';
+        o.WriteString('<cacheField name="' + XmlEsc(names[i]) + '" numFmtId="14"><sharedItems ' + sattr + ' minDate="' + IsoDate(firstDay[i]) + '" maxDate="' + IsoDate(lastDay[i]) + '"/>' +
+          GroupXml(i, PivotPart(keys[i]), parent) + '</cacheField>');
+        Continue;
+      end;
       o.WriteString('<cacheField name="' + XmlEsc(names[i]) + '" numFmtId="0">');
       if InList(def.RowFields, names[i]) or InList(def.ColFields, names[i]) or (FilterOf(names[i]) >= 0) then
       begin
@@ -484,6 +657,17 @@ begin
       else o.WriteString('<sharedItems/>');
       o.WriteString('</cacheField>');
     end;
+    for i := High(names) + 1 to High(keys) do
+    begin
+      if PivotPart(keys[i]) = ppYear then derived := 'Years' else derived := 'Quarters';
+      for j := 0 to High(names) do
+        if SameText(names[j], derived) then derived := derived + ' (' + names[baseOf[i]] + ')';
+      n := 1;
+      while titles.IndexOf(derived) >= 0 do begin Inc(n); derived := derived + ' ' + IntToStr(n); end;
+      titles.Add(derived);
+      o.WriteString('<cacheField name="' + XmlEsc(derived) + '" numFmtId="0" databaseField="0">' +
+        GroupXml(baseOf[i], PivotPart(keys[i]), -1) + '</cacheField>');
+    end;
     o.WriteString('</cacheFields></pivotCacheDefinition>');
     cacheXml := o.DataString;
     o.Size := 0;
@@ -503,15 +687,16 @@ begin
       'minRefreshableVersion="3" createdVersion="3" useAutoFormatting="1" itemPrintTitles="1" indent="0" compact="0" compactData="0" ' +
       'outline="0" outlineData="0" multipleFieldFilters="0"><location ref="' + ColLetters(def.C) + IntToStr(top) + ':' +
       ColLetters(def.C + Max(1, def.Cols) - 1) + IntToStr(top + Max(2, def.Rows) - 1) + '" firstHeaderRow="1" firstDataRow="1" firstDataCol="' +
-      IntToStr(Max(1, Length(def.RowFields))) + '"' + s + '/><pivotFields count="' + IntToStr(Length(names)) + '">');
-    for i := 0 to High(names) do
+      IntToStr(Max(1, Length(def.RowFields))) + '"' + s + '/><pivotFields count="' + IntToStr(Length(keys)) + '">');
+    for i := 0 to High(keys) do
     begin
       axis := '';
-      if InList(def.RowFields, names[i]) then axis := 'axisRow'
-      else if InList(def.ColFields, names[i]) then axis := 'axisCol'
-      else if FilterOf(names[i]) >= 0 then axis := 'axisPage';
+      if InList(def.RowFields, keys[i]) then axis := 'axisRow'
+      else if InList(def.ColFields, keys[i]) then axis := 'axisCol'
+      else if (i <= High(names)) and (keys[i] = names[i]) and (FilterOf(names[i]) >= 0) then axis := 'axisPage';
       isData := False;
-      for j := 0 to nv - 1 do isData := isData or SameText(def.Values[j].Field, names[i]);
+      if i <= High(names) then
+        for j := 0 to nv - 1 do isData := isData or SameText(def.Values[j].Field, names[i]);
       o.WriteString('<pivotField');
       if axis <> '' then o.WriteString(' axis="' + axis + '"');
       if isData then o.WriteString(' dataField="1"');
@@ -520,13 +705,29 @@ begin
       if (axis = 'axisRow') and (def.Sort = psLargest) then o.WriteString(' sortType="descending"');
       if axis = '' then begin o.WriteString('/>'); Continue; end;
       hide := nil;
-      f := FilterOf(names[i]);
+      f := FilterOf(keys[i]);
       if (f >= 0) and (def.Filters[f].Hidden <> PivotAllItems) then
       begin
         hide := def.Filters[f].Hidden.Split([#10]);
         if Length(hide) = 0 then hide := [''];
       end;
       if (axis = 'axisPage') and (Length(hide) > 0) then o.WriteString(' multipleItemSelectionAllowed="1"');
+      if PivotPart(keys[i]) <> ppNone then
+      begin
+        n := GroupCount(baseOf[i], PivotPart(keys[i]));
+        o.WriteString('><items count="' + IntToStr(n + 1) + '">');
+        SerialToDate(Trunc(firstDay[baseOf[i]]), y, m, d);
+        for j := 0 to n - 1 do
+        begin
+          s := '';
+          for f := 0 to High(hide) do
+            if (j > 0) and (j < n - 1) and (((PivotPart(keys[i]) = ppYear) and (hide[f] = IntToStr(y + j - 1))) or
+               ((PivotPart(keys[i]) <> ppYear) and (hide[f] = IntToStr(j)))) then s := ' h="1"';
+          o.WriteString('<item' + s + ' x="' + IntToStr(j) + '"/>');
+        end;
+      end
+      else
+      begin
       o.WriteString('><items count="' + IntToStr(items[i].Count + 1) + '">');
       for j := 0 to items[i].Count - 1 do
       begin
@@ -534,6 +735,7 @@ begin
         for n := 0 to High(hide) do
           if AnsiSameText(hide[n], items[i][j]) then s := ' h="1"';
         o.WriteString('<item' + s + ' x="' + IntToStr(j) + '"/>');
+      end;
       end;
       o.WriteString('<item t="default"/></items>');
       if (axis = 'axisRow') and (def.Sort <> psLabel) then

@@ -74,6 +74,7 @@ var
   left: TPivotDef;
   lo, o: string;
   j, k: Integer;
+  st: TCellStyle;
   w: TWorkbook;
 begin
   MaxCol := HardMaxCol; MaxRow := HardMaxRow; FormulaDialect := fdOpen;
@@ -139,6 +140,47 @@ begin
   d.SR2 := 7;
   for k := 8 to 13 do
     for j := 1 to 3 do data.Remove(k, j);
+
+  { grouped by date: 2024 and 2025, one row with no date }
+  data.Put(1, 4, '''When');
+  data.Put(2, 4, '45306'); data.Put(3, 4, '45400'); data.Put(4, 4, '45672'); data.Put(5, 4, '45306'); data.Put(6, 4, '45950');
+  for k := 2 to 6 do
+  begin
+    st := data.Layout.StyleOf(k, 4);
+    st.NumFmt := 'yyyy-mm-dd';
+    data.Layout.SetStyle(k, 4, st);
+  end;
+  d.SC2 := 4;
+  Check(PivotHasDates(data, d, 'When') and not PivotHasDates(data, d, 'Region'), 'which columns hold dates');
+  Make(PivotGrouped('When', ppYear), '', pfSum, '');
+  Check(s = 'When (year)|Sum of Qty/2024|11/2025|4/(blank)|10/Grand total|25/', 'by year: ' + s);
+  Make(PivotGrouped('When', ppQuarter), '', pfSum, '');
+  Check(s = 'When (quarter)|Sum of Qty/Qtr1|12/Qtr2|2/Qtr4|1/(blank)|10/Grand total|25/', 'by quarter: ' + s);
+  Make(PivotGrouped('When', ppYear) + ',' + PivotGrouped('When', ppMonth), '', pfSum, '');
+  Check(Pos('When (year)|When (month)|Sum of Qty/2024|Jan|9/|Apr|2/2024 total||11/2025|Jan|3/|Oct|1/', s) = 1, 'years then months: ' + s);
+  Make('Region', PivotGrouped('When', ppMonth), pfSum, '');
+  Check(Pos('When (month)|Jan|Apr|Oct|', s) = 1, 'months across, in the order of the year: ' + s);
+  SetLength(out_.Layout.Pivots, 1);
+  out_.Layout.Pivots[0] := d;
+  SaveOds(b, dir + 'g.ods');
+  w := TWorkbook.Create; w.Add('x');
+  LoadOds(w, dir + 'g.ods');
+  Check((Length(w[1].Layout.Pivots) = 1) and (w[1].Layout.Pivots[0].ColFields[0] = PivotGrouped('When', ppMonth)), 'the grouping is kept in .ods');
+  w.Free;
+  { LibreOffice puts a date format on the column, not on each cell }
+  if FileExists('/usr/bin/soffice') then
+  begin
+    RunCommand('/usr/bin/soffice', ['--headless', '--convert-to', 'ods', '--outdir', dir + 'lodates', dir + 'g.ods'], s);
+    w := TWorkbook.Create; w.Add('x');
+    LoadOds(w, dir + 'lodates/g.ods');
+    Check(PivotHasDates(w[0], d, 'When'), 'dates saved by LibreOffice are still dates');
+    w.Free;
+  end;
+  SheetDirectory := b;             { loading the other book took this over }
+  out_.Layout.Pivots := nil;
+  d.SC2 := 3;
+  for k := 1 to 6 do data.Remove(k, 4);
+  Make('Region', '', pfSum, '');
 
   { rows put into the data, and a column before it, move the source }
   SetLength(out_.Layout.Pivots, 1);

@@ -856,6 +856,21 @@ var
     else if d.Sort = psLargest then Result := Result + ' mk:sort="descending"';
   end;
 
+  { a grouped field says so, with what it leaves out (other programs see the field alone) }
+  function GroupAttr(const d: TPivotDef; const field: string): string;
+  const
+    Words: array[TPivotPart] of string = ('', 'year', 'quarter', 'month');
+  var
+    k: Integer;
+  begin
+    Result := '';
+    if PivotPart(field) = ppNone then exit;
+    Result := ' mk:group="' + Words[PivotPart(field)] + '"';
+    for k := 0 to High(d.Filters) do
+      if d.Filters[k].Field = field then
+        Result := Result + ' mk:hidden="' + XmlEsc(StringReplace(d.Filters[k].Hidden, #10, ' ', [rfReplaceAll])) + '"';
+  end;
+
   function TitleAttr(const title: string): string;
   begin
     if title = '' then Result := '' else Result := ' mk:title="' + XmlEsc(title) + '"';
@@ -897,8 +912,8 @@ begin
           end;
       if cond <> '' then Result := Result + '<table:filter><table:filter-and>' + cond + '</table:filter-and></table:filter>';
       Result := Result + '</table:source-cell-range>';
-      for j := 0 to High(d.RowFields) do Result := Result + Field(d.RowFields[j], 'row', '');
-      for j := 0 to High(d.ColFields) do Result := Result + Field(d.ColFields[j], 'column', '');
+      for j := 0 to High(d.RowFields) do Result := Result + Field(PivotBase(d.RowFields[j]), 'row', GroupAttr(d, d.RowFields[j]));
+      for j := 0 to High(d.ColFields) do Result := Result + Field(PivotBase(d.ColFields[j]), 'column', GroupAttr(d, d.ColFields[j]));
       for j := 0 to High(d.Values) do
         Result := Result + Field(d.Values[j].Field, 'data', ' table:function="' + OdsPivotFuncs[d.Values[j].Func] + '"' + TitleAttr(d.Values[j].Title));
       if Length(d.Values) > 1 then Result := Result + Field('', 'column', ' table:is-data-layout-field="true"');
@@ -2457,12 +2472,17 @@ begin
   GValCells.Clear;
 end;
 
+var
+  { the style a column of the sheet being read gives its cells that name none (LibreOffice puts date formats there) }
+  GColStyle: array of string;
+
 procedure ReadCells(sh: TSheet; rowNode: TDOMNode; r: Integer; first: Boolean);
 var
   cn, an, pn: TDOMNode;
   col, crep, j, sc, sr: Integer;
   raw, nm, sn: string;
   idx: Word;
+  filled: Boolean;
 begin
   col := 0;
   cn := rowNode.FirstChild;
@@ -2475,6 +2495,7 @@ begin
       crep := StrToIntDef(Attr(cn, 'table:number-columns-repeated'), 1);
       raw := '';
       if nm = 'table:table-cell' then raw := CellRaw(cn);
+      filled := raw <> '';
       if raw <> '' then
       begin
         if crep > 1000 then crep := 1;                 { a long run of the same cell: the first only }
@@ -2509,6 +2530,8 @@ begin
         end;
       end;
       sn := Attr(cn, 'table:style-name');
+      { only for cells that hold something, not the whole column }
+      if (sn = '') and filled and (col < Length(GColStyle)) then sn := GColStyle[col];
       if sn <> '' then
       begin
         idx := StyleNumber(sn);
@@ -2593,6 +2616,12 @@ begin
             ch := ch.NextSibling;
           end;
         end;
+      end;
+      sn := Attr(n, 'table:default-cell-style-name');
+      if (sn <> '') and (sn <> 'Default') and (col < MaxCol) then
+      begin
+        if Length(GColStyle) < Min(col + rep, MaxCol) then SetLength(GColStyle, Min(col + rep, MaxCol));
+        for i := col to Min(col + rep, MaxCol) - 1 do GColStyle[i] := sn;
       end;
       Inc(col, rep);
     end
@@ -2796,7 +2825,7 @@ var
   home, i, r2, c2, n: Integer;
   names: TStringArray;
   data: TSheet;
-  s, fn: string;
+  s, fn, hidden: string;
   func: TPivotFunc;
   conds: TStringList;
 
@@ -2903,6 +2932,11 @@ begin
             begin
               fn := Attr(f, 'table:source-field-name');
               s := Attr(f, 'table:orientation');
+              if Attr(f, 'mk:group') = 'year' then fn := PivotGrouped(fn, ppYear)
+              else if Attr(f, 'mk:group') = 'quarter' then fn := PivotGrouped(fn, ppQuarter)
+              else if Attr(f, 'mk:group') = 'month' then fn := PivotGrouped(fn, ppMonth);
+              if Attr(f, 'mk:hidden') <> '' then
+                for hidden in Attr(f, 'mk:hidden').Split([' ']) do Hide(fn, hidden);
               if s = 'row' then Insert(fn, d.RowFields, Length(d.RowFields))
               else if s = 'column' then Insert(fn, d.ColFields, Length(d.ColFields))
               else if s = 'data' then
@@ -3293,6 +3327,7 @@ begin
       col := 0;
       book[i].Layout.Clear;
       GValCells.Clear;
+      GColStyle := nil;
       ReadColumns(book[i], TDOMNode(tables[i]), col);
       ReadRows(book[i], TDOMNode(tables[i]), row);
       FlushValidations(book[i]);

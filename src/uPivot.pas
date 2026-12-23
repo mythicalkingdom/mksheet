@@ -12,7 +12,11 @@ const
   MaxPivotCells = 200000;
   PivotAllItems = #1;      { the Hidden of a filter that leaves nothing out ('' is the empty item) }
 
+  PivotGroupMark = #2;     { a row or column field grouped by date is "heading" + this + 'Y', 'Q' or 'M' }
+  PivotMonths: array[1..12] of string = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec');
+
 type
+  TPivotPart = (ppNone, ppYear, ppQuarter, ppMonth);
   TPivotCellKind = (pcEmpty, pcText, pcNumber);
   TPivotCell = record
     Kind: TPivotCellKind;
@@ -32,6 +36,19 @@ function PivotPageCount(const def: TPivotDef): Integer;
 { takes into the data the rows added directly below it, as far as the first empty one; a line of totals and a pivot
   table end it too.  The number of rows taken. }
 function PivotGrowSource(book: TWorkbook; var def: TPivotDef): Integer;
+{ the heading a field stands for, and the part of its dates it groups by }
+function PivotBase(const field: string): string;
+function PivotPart(const field: string): TPivotPart;
+function PivotGrouped(const base: string; part: TPivotPart): string;
+{ "Date (year)" for a grouped field, else the heading }
+function PivotCaption(const field: string): string;
+{ what a cell of the data counts as for a field: its value, or the number of the year, quarter or month ('' when it
+  holds no date) }
+function PivotItemText(sh: TSheet; r, c: Integer; const field: string): string;
+{ how an item reads: 'Jan', 'Qtr1' }
+function PivotItemLabel(const field, item: string): string;
+{ whether the column of the data holds dates }
+function PivotHasDates(sh: TSheet; const def: TPivotDef; const field: string): Boolean;
 procedure PivotItems(sh: TSheet; const def: TPivotDef; const field: string; list: TStrings);
 { the table of def as cells; '' or why it cannot be made }
 function PivotCompute(book: TWorkbook; const def: TPivotDef; out grid: TPivotGrid): string;
@@ -44,7 +61,7 @@ procedure PivotClear(sh: TSheet; const def: TPivotDef);
 
 implementation
 
-uses Math, uLimits, uFilter, uCellFmt, uFormula;
+uses Math, uLimits, uFilter, uCellFmt, uFormula, uDates, uNumFmt;
 
 function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
 var
@@ -124,13 +141,96 @@ begin
   end;
 end;
 
+function PivotBase(const field: string): string;
+var
+  p: Integer;
+begin
+  p := Pos(PivotGroupMark, field);
+  if p = 0 then Result := field else Result := Copy(field, 1, p - 1);
+end;
+
+function PivotPart(const field: string): TPivotPart;
+var
+  p: Integer;
+begin
+  Result := ppNone;
+  p := Pos(PivotGroupMark, field);
+  if (p = 0) or (p = Length(field)) then exit;
+  case field[p + 1] of
+    'Y': Result := ppYear;
+    'Q': Result := ppQuarter;
+    'M': Result := ppMonth;
+  end;
+end;
+
+function PivotGrouped(const base: string; part: TPivotPart): string;
+const
+  Marks: array[TPivotPart] of string = ('', 'Y', 'Q', 'M');
+begin
+  if part = ppNone then Result := base else Result := base + PivotGroupMark + Marks[part];
+end;
+
+function PivotCaption(const field: string): string;
+const
+  Words: array[TPivotPart] of string = ('', ' (year)', ' (quarter)', ' (month)');
+begin
+  Result := PivotBase(field) + Words[PivotPart(field)];
+end;
+
+function PivotItemText(sh: TSheet; r, c: Integer; const field: string): string;
+var
+  cell: TCell;
+  x: Double;
+  y, m, d: Integer;
+begin
+  if PivotPart(field) = ppNone then exit(AutoText(sh, r, c));
+  Result := '';
+  cell := sh.Find(r, c);
+  if (cell = nil) or not CellNumber(cell, x) then exit;
+  if (x < 1) or (x > MaxSerial) or not SerialToDate(Trunc(x), y, m, d) then exit;
+  case PivotPart(field) of
+    ppYear: Result := IntToStr(y);
+    ppQuarter: Result := IntToStr((m - 1) div 3 + 1);
+  else
+    Result := IntToStr(m);
+  end;
+end;
+
+function PivotItemLabel(const field, item: string): string;
+var
+  n: Integer;
+begin
+  Result := item;
+  n := StrToIntDef(item, 0);
+  if (PivotPart(field) = ppQuarter) and (n > 0) then Result := 'Qtr' + item
+  else if (PivotPart(field) = ppMonth) and (n >= 1) and (n <= 12) then Result := PivotMonths[n];
+end;
+
 function FieldColumn(const names: TStringArray; const def: TPivotDef; const field: string): Integer;
 var
   i: Integer;
 begin
   for i := 0 to High(names) do
-    if SameText(names[i], field) then exit(def.SC1 + i);
+    if SameText(names[i], PivotBase(field)) then exit(def.SC1 + i);
   Result := 0;
+end;
+
+{ the first thing in the column is a number shown as a date }
+function PivotHasDates(sh: TSheet; const def: TPivotDef; const field: string): Boolean;
+var
+  r, c: Integer;
+  cell: TCell;
+  x: Double;
+begin
+  Result := False;
+  c := FieldColumn(PivotFieldNames(sh, def.SR1, def.SC1, def.SR2, def.SC2), def, field);
+  if c = 0 then exit;
+  for r := def.SR1 + 1 to def.SR2 do
+  begin
+    cell := sh.Find(r, c);
+    if (cell = nil) or (cell.Raw = '') then continue;
+    exit(CellNumber(cell, x) and IsDateCode(sh.Layout.StyleOf(r, c).NumFmt));
+  end;
 end;
 
 { numbers first and as numbers, then texts without regard to case, empty last }
@@ -177,7 +277,7 @@ begin
     seen.CaseSensitive := True;
     for r := def.SR1 + 1 to def.SR2 do
     begin
-      s := AutoText(sh, r, c);
+      s := PivotItemText(sh, r, c, field);
       key := AnsiLowerCase(s);
       if not seen.Find(key, p) then
       begin
@@ -255,7 +355,7 @@ var
     if (cols[k] = 0) and (Result = '') then Result := 'The source has no column "' + field + '".';
   end;
 
-  procedure Group(const cols: array of Integer; r: Integer; seen: TStringList; groups: TList; out found: TGroup);
+  procedure Group(const cols: array of Integer; const fields: array of string; r: Integer; seen: TStringList; groups: TList; out found: TGroup);
   var
     i, p: Integer;
     key: string;
@@ -265,13 +365,13 @@ var
     for i := 0 to High(cols) do
     begin
       { an item typed in different cases is one, spelt as it was met first }
-      key := IntToStr(cols[i]) + #1 + AnsiLowerCase(AutoText(src, r, cols[i]));
+      key := fields[i] + #1 + AnsiLowerCase(PivotItemText(src, r, cols[i], fields[i]));
       if not spelt.Find(key, p) then
       begin
         spelt.AddObject(key, TObject(PtrInt(r)));
         spelt.Find(key, p);
       end;
-      found.Items[i] := AutoText(src, PtrInt(spelt.Objects[p]), cols[i]);
+      found.Items[i] := PivotItemText(src, PtrInt(spelt.Objects[p]), cols[i], fields[i]);
     end;
     key := GroupKey(found.Items, Length(cols));
     if seen.Find(key, p) then
@@ -319,7 +419,7 @@ var
   end;
 
   { an item as a label: a number stays a number }
-  procedure PutItem(r, c: Integer; const s: string; col: Integer; bold: Boolean);
+  procedure PutItem(r, c: Integer; const field, s: string; col: Integer; bold: Boolean);
   var
     x: Double;
     fs: TFormatSettings;
@@ -327,11 +427,13 @@ var
     fs := DefaultFormatSettings;
     fs.DecimalSeparator := '.';
     if s = '' then PutText(r, c, '(blank)', bold)
+    else if PivotPart(field) in [ppQuarter, ppMonth] then PutText(r, c, PivotItemLabel(field, s), bold)
     else if TryStrToFloat(s, x, fs) then
     begin
       grid[r][c].Kind := pcNumber;
       grid[r][c].Num := x;
-      grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, col).NumFmt;
+      { a year is a plain number, not one more date }
+      if PivotPart(field) = ppNone then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, col).NumFmt;
       grid[r][c].Bold := bold;
     end
     else PutText(r, c, s, bold);
@@ -490,11 +592,11 @@ begin
       end;
       for i := 0 to High(def.Filters) do
         for k := 0 to hidden[i].Count - 1 do
-          if AnsiSameText(hidden[i][k], AutoText(src, r, filterCols[i])) then keep := False;
+          if AnsiSameText(hidden[i][k], PivotItemText(src, r, filterCols[i], def.Filters[i].Field)) then keep := False;
       if not keep then Continue;
       items := nil;
-      if nr > 0 then begin Group(rowCols, r, rowSeen, rowGroups, g); items := g.Items; end;
-      if nc > 0 then Group(colCols, r, colSeen, colGroups, g);
+      if nr > 0 then begin Group(rowCols, def.RowFields, r, rowSeen, rowGroups, g); items := g.Items; end;
+      if nc > 0 then Group(colCols, def.ColFields, r, colSeen, colGroups, g);
       for i := 0 to nv - 1 do
       begin
         cell := src.Find(r, valCols[i]);
@@ -534,23 +636,23 @@ begin
     SetLength(grid, totalRows, labelCols + dataCols);
 
     { headings }
-    for i := 0 to nr - 1 do PutText(headRows - 1, i, def.RowFields[i], True);
+    for i := 0 to nr - 1 do PutText(headRows - 1, i, PivotCaption(def.RowFields[i]), True);
     if nc = 0 then
       for i := 0 to nv - 1 do PutText(0, labelCols + i, ValueTitle(i), True)
     else
     begin
-      for i := 0 to nc - 1 do PutText(i, 0, def.ColFields[i], True);
+      for i := 0 to nc - 1 do PutText(i, 0, PivotCaption(def.ColFields[i]), True);
       for j := 0 to colGroups.Count - 1 do
       begin
         for i := SameAs(colGroups, j, nc) to nc - 1 do
-          PutItem(i, labelCols + j * nv, TGroup(colGroups[j]).Items[i], colCols[i], True);
+          PutItem(i, labelCols + j * nv, def.ColFields[i], TGroup(colGroups[j]).Items[i], colCols[i], True);
         for k := 0 to nv - 1 do PutText(headRows - 1, labelCols + j * nv + k, ValueTitle(k), True);
       end;
       PutText(0, labelCols + colGroups.Count * nv, 'Total', True);
       for k := 0 to nv - 1 do PutText(headRows - 1, labelCols + colGroups.Count * nv + k, ValueTitle(k), True);
       { the names of the column fields share their rows with the row headings }
       if nr > 0 then
-        for i := 0 to nr - 1 do PutText(headRows - 1, i, def.RowFields[i], True);
+        for i := 0 to nr - 1 do PutText(headRows - 1, i, PivotCaption(def.RowFields[i]), True);
     end;
 
     { the body }
@@ -559,7 +661,7 @@ begin
       for i := 0 to rowGroups.Count - 1 do
       begin
         g := TGroup(rowGroups[i]);
-        for at := Min(SameAs(rowGroups, i, nr), nr - 1) to nr - 1 do PutItem(line, at, g.Items[at], rowCols[at], False);
+        for at := Min(SameAs(rowGroups, i, nr), nr - 1) to nr - 1 do PutItem(line, at, def.RowFields[at], g.Items[at], rowCols[at], False);
         FigureRow(line, GroupKey(g.Items, nr), False);
         Inc(line);
         level := 0;
@@ -571,7 +673,7 @@ begin
           level := i;
           while (level > 0) and (SameAs(rowGroups, level, at) >= at) do Dec(level);
           if g.Items[at - 1] = '' then PutText(line, at - 1, '(blank) total', True)
-          else PutText(line, at - 1, TGroup(rowGroups[level]).Items[at - 1] + ' total', True);
+          else PutText(line, at - 1, PivotItemLabel(def.RowFields[at - 1], TGroup(rowGroups[level]).Items[at - 1]) + ' total', True);
           FigureRow(line, GroupKey(g.Items, at), True);
           Inc(line);
         end;
