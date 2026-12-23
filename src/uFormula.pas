@@ -65,6 +65,8 @@ type
   public
     function IdOf(const name: string): Integer; virtual; abstract;      { 0: no such sheet }
     function NameOf(id: Integer): string; virtual; abstract;            { '': no such sheet }
+    { for a sheet of another file, as an .ods file names it: 'file:///dir/x.ods'#$Sheet; '' for one's own }
+    function FileSheet(id: Integer): string; virtual;
   end;
 
   { Supplies cell contents to a formula while it is evaluated.  Active is the sheet that
@@ -517,6 +519,7 @@ begin
 end;
 
 function SheetPrefix(id: Integer): string; forward;
+function FilePrefix(id: Integer): string; forward;
 function RefText(r, c: Integer; absR, absC: Boolean): string; forward;
 
 { ------------------------------------------------------------------ evaluation }
@@ -587,8 +590,7 @@ begin
   if (Sheet <> 0) and (SheetPrefix(Sheet) = '') then exit(LostRef);
   if FileForm then
   begin
-    sp := SheetPrefix(Sheet);
-    if sp <> '' then sp := '$' + Copy(sp, 1, Length(sp) - 1);
+    sp := FilePrefix(Sheet);
     exit('[' + sp + '.' + RefText(Row, Col, AbsRow, AbsCol) + ']');
   end;
   Result := SheetPrefix(Sheet);
@@ -638,8 +640,7 @@ begin
   if (A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '') then exit(LostRef);
   if FileForm then
   begin
-    s := SheetPrefix(A.Sheet);
-    if s <> '' then s := '$' + Copy(s, 1, Length(s) - 1);
+    s := FilePrefix(A.Sheet);
     exit('[' + s + '.' + RefText(A.Row, A.Col, A.AbsRow, A.AbsCol) + ':.' + RefText(B.Row, B.Col, B.AbsRow, B.AbsCol) + ']');
   end;
   s := LinesText(A.Row, A.Col, B.Row, B.Col, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol);
@@ -923,6 +924,11 @@ begin
   Result := refSheet = Sheet;
 end;
 
+function TSheetDirectory.FileSheet(id: Integer): string;
+begin
+  Result := '';
+end;
+
 { Sheet. or 'Sheet name'. in front of a reference; '' for the own sheet }
 function SheetPrefix(id: Integer): string;
 var
@@ -938,6 +944,16 @@ begin
     if not (UpCase(n[i]) in ['A'..'Z', '0'..'9', '_']) then plain := False;
   if plain and not IsCellAddress(n) then Result := n + '.'
   else Result := '''' + StringReplace(n, '''', '''''', [rfReplaceAll]) + '''.';
+end;
+
+{ the sheet part of a reference as a file has it }
+function FilePrefix(id: Integer): string;
+begin
+  Result := '';
+  if (id <> 0) and (SheetDirectory <> nil) then Result := SheetDirectory.FileSheet(id);
+  if Result <> '' then exit;
+  Result := SheetPrefix(id);
+  if Result <> '' then Result := '$' + Copy(Result, 1, Length(Result) - 1);
 end;
 
 function RefText(r, c: Integer; absR, absC: Boolean): string;
@@ -1543,11 +1559,30 @@ begin
   Result := True;
 end;
 
+function PercentDecode(const s: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(s) do
+  begin
+    if (s[i] = '%') and (i + 2 <= Length(s)) and (StrToIntDef('$' + Copy(s, i + 1, 2), -1) >= 0) then
+    begin
+      Result := Result + Chr(StrToInt('$' + Copy(s, i + 1, 2)));
+      Inc(i, 3);
+      continue;
+    end;
+    Result := Result + s[i];
+    Inc(i);
+  end;
+end;
+
 { Name. or 'Name'. or $Name. in front of a reference, when it names a sheet }
 function TParser.TrySheet(out id: Integer): Boolean;
 var
   q, st: Integer;
-  n: string;
+  n, path: string;
 begin
   Result := False;
   id := 0;
@@ -1571,6 +1606,34 @@ begin
     end;
     if (q > Length(S)) or (S[q] <> '''') then exit;
     Inc(q);
+    { 'file:///dir/x.ods'#$Sheet. as .ods files name another file's sheet }
+    if (q < Length(S)) and (S[q] = '#') then
+    begin
+      path := n;
+      if Copy(path, 1, 7) = 'file://' then Delete(path, 1, 7);
+      path := PercentDecode(path);
+      Inc(q);
+      if S[q] = '$' then Inc(q);
+      n := '';
+      if (q <= Length(S)) and (S[q] = '''') then
+      begin
+        Inc(q);
+        while q <= Length(S) do
+        begin
+          if S[q] = '''' then
+          begin
+            if (q < Length(S)) and (S[q + 1] = '''') then begin n := n + ''''; Inc(q, 2); continue; end;
+            Inc(q);
+            break;
+          end;
+          n := n + S[q];
+          Inc(q);
+        end;
+      end
+      else
+        while (q <= Length(S)) and (S[q] <> '.') do begin n := n + S[q]; Inc(q); end;
+      n := '[' + path + ']' + n;
+    end;
   end
   else
   begin

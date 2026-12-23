@@ -706,6 +706,100 @@ begin
 end;
 
 { takes the place of the rules read from the cells }
+{ what is known of the cells of other files (only those that are read), kept with the file: they are what the formulas
+  show while the other file is not open }
+function LinksJson(book: TWorkbook): string;
+var
+  i, k: Integer;
+  e: TExternalSheet;
+  all, one, c: TJSONArray;
+  o: TJSONObject;
+  cells: TList;
+  cell: TCell;
+begin
+  Result := '';
+  all := TJSONArray.Create;
+  cells := TList.Create;
+  try
+    for i := 0 to book.ExternalCount - 1 do
+    begin
+      e := book.Externals[i];
+      if e.Data = nil then continue;
+      cells.Clear;
+      e.Data.EachCell(@CollectAll, cells);
+      cells.Sort(@ByRowCol);
+      one := TJSONArray.Create;
+      for k := 0 to cells.Count - 1 do
+      begin
+        cell := TCell(cells[k]);
+        c := TJSONArray.Create;
+        c.Add(cell.Row);
+        c.Add(cell.Col);
+        c.Add(cell.Raw);
+        one.Add(c);
+      end;
+      o := TJSONObject.Create;
+      o.Add('path', e.Path);
+      o.Add('book', e.Book);
+      o.Add('sheet', e.Sheet);
+      o.Add('cells', one);
+      all.Add(o);
+    end;
+    if all.Count > 0 then Result := all.AsJSON;
+  finally
+    cells.Free;
+    all.Free;
+  end;
+end;
+
+procedure ReadLinksJson(book: TWorkbook; const s: string);
+var
+  d: TJSONData;
+  o: TJSONObject;
+  cells, c: TJSONArray;
+  e: TExternalSheet;
+  i, k: Integer;
+  raw, path: string;
+  made: TCell;
+begin
+  if s = '' then exit;
+  d := nil;
+  try
+    try
+      d := GetJSON(s);
+      for i := 0 to d.Count - 1 do
+      begin
+        o := TJSONObject(d.Items[i]);
+        path := o.Get('path', '');
+        if path = '' then path := o.Get('book', '');
+        e := book.ExternalFor(path, o.Get('sheet', ''));
+        if e.Data = nil then
+        begin
+          e.Data := TSheet.Create;
+          e.Data.SheetId := e.Id;
+        end;
+        cells := o.Arrays['cells'];
+        for k := 0 to cells.Count - 1 do
+        begin
+          c := cells.Arrays[k];
+          raw := c.Strings[2];
+          if (c.Integers[0] < 1) or (c.Integers[0] > MaxRow) or (c.Integers[1] < 1) or (c.Integers[1] > MaxCol) or (raw = '') then continue;
+          made := e.Data.Put(c.Integers[0], c.Integers[1], raw);
+          if made.Formula <> nil then
+          begin
+            made.Val := ErrValueOf(ecRef);      { only error values are kept as formulas }
+            made.Dirty := False;
+          end;
+        end;
+      end;
+    except
+      { a damaged note: the values come back when the other file is open }
+    end;
+  finally
+    d.Free;
+  end;
+end;
+
 procedure ReadValidationsJson(sh: TSheet; const s: string);
 var
   d, x: TJSONData;
@@ -1559,6 +1653,7 @@ begin
     if lay.LastHiddenCol > maxc then maxc := lay.LastHiddenCol;
     extra := HelperRunsJson(sh);
     if extra <> '' then extra := ' mk:helpers="' + XmlEsc(extra) + '"';
+    if (sh = book[0]) and (LinksJson(book) <> '') then extra := extra + ' mk:links="' + XmlEsc(LinksJson(book)) + '"';
     if ValidationsJson(sh) <> '' then extra := extra + ' mk:validations="' + XmlEsc(ValidationsJson(sh)) + '"';
     if lay.Visibility <> svShown then extra := extra + ' table:style-name="taHidden"';
     if lay.Visibility = svVeryHidden then extra := extra + ' mk:very-hidden="true"';
@@ -1673,6 +1768,7 @@ var
   streams: TList;
   ms2: TMemoryStream;
 begin
+  book.BaseFile := ExpandFileName(fileName);
   mset := TMemoryStream.Create;
   sett := '';
   mc := TMemoryStream.Create;
@@ -3597,6 +3693,7 @@ begin
     end;
     if tables.Count = 0 then raise Exception.Create('The file has no sheet');
     { an empty workbook of the sheets of the file first (formulas may name any sheet), then the cells }
+    book.BaseFile := ExpandFileName(fileName);
     while book.Count > 1 do book.Delete(book[book.Count - 1]);
     book[0].Clear;
     book[0].Layout.Clear;
@@ -3631,6 +3728,7 @@ begin
         ReadHelperRuns(book[i], Attr(TDOMNode(tables[i]), 'mk:helpers'));
         ReadValidationsJson(book[i], Attr(TDOMNode(tables[i]), 'mk:validations'));
       end;
+    ReadLinksJson(book, Attr(TDOMNode(tables[0]), 'mk:links'));
     ReadDatabaseRanges(book, ss);
     ReadPivotTables(book, ss);
     for i := 0 to tables.Count - 1 do ReadCharts(book, book[i], TDOMNode(tables[i]), sink);

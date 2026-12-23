@@ -38,6 +38,17 @@ type
     Sheet: Integer;
   end;
 
+  { a sheet of another file that formulas here read: '[Prices.xlsx]Sheet1'.A1.  Data holds only the cells that are read,
+    as their values; nil until something is known of it (the formulas are #REF! then) }
+  TExternalSheet = class
+    Book, Path, Sheet: string;      { the file's name, its full path ('' not known), the sheet in it }
+    Id: Integer;                    { a sheet number like those of this workbook's own sheets }
+    Data: TSheet;
+    destructor Destroy; override;
+    { the values as they are to be from now on; takes NewData over; True when they differ }
+    function SetData(NewData: TSheet): Boolean;
+  end;
+
   TWorkbook = class(TSheetDirectory)
   private
     FSheets: TList;
@@ -45,11 +56,16 @@ type
     FOwned: array of Boolean;
     FNextId: Integer;
     FNamed: Boolean;
+    FExternals: TList;
     function GetCount: Integer;
+    function GetExternal(i: Integer): TExternalSheet;
+    function GetExternalCount: Integer;
     function GetSheet(i: Integer): TSheet;
     function GetName(i: Integer): string;
     procedure Retext;
   public
+    { the folder that relative names of other files are read against: the file being loaded or saved }
+    BaseFile: string;
     KeptNames: array of TKeptName;
     { the macro project of an Excel file (never run or looked into), written back to a .xlsm; and the name macros know
       the workbook by }
@@ -61,10 +77,16 @@ type
     Styles: TStyleTable;
     constructor Create(named: Boolean = True);
     destructor Destroy; override;
+    { the entry for a sheet of another file, made when it is new; book may be a path }
+    function ExternalFor(const book, sheet: string): TExternalSheet;
+    function ExternalById(id: Integer): TExternalSheet;
+    property ExternalCount: Integer read GetExternalCount;
+    property Externals[i: Integer]: TExternalSheet read GetExternal;
     { formulas entered, shown or calculated from now on read their sheet names here }
     procedure Activate;
     function IdOf(const name: string): Integer; override;
     function NameOf(id: Integer): string; override;
+    function FileSheet(id: Integer): string; override;
     { a new empty sheet; name '' gives Sheet1, Sheet2 ...; nil when the name is taken or not usable }
     function Add(const name: string = ''): TSheet;
     { takes a sheet that exists (not owned: the caller frees it) }
@@ -100,6 +122,7 @@ begin
   inherited Create;
   FSheets := TList.Create;
   FNames := TStringList.Create;
+  FExternals := TList.Create;
   FNextId := 1;
   FNamed := named;
   Styles := TStyleTable.Create;
@@ -111,6 +134,94 @@ begin
   if FNamed then SheetDirectory := Self;
 end;
 
+destructor TExternalSheet.Destroy;
+begin
+  Data.Free;
+  inherited Destroy;
+end;
+
+procedure CellText_(cell: TCell; data: Pointer);
+begin
+  TStringList(data).Add(IntToStr(cell.Row) + ':' + IntToStr(cell.Col) + '=' + cell.Raw);
+end;
+
+function TExternalSheet.SetData(NewData: TSheet): Boolean;
+var
+  a, b: TStringList;
+begin
+  Result := (Data = nil) <> (NewData = nil);
+  if (Data <> nil) and (NewData <> nil) then
+  begin
+    a := TStringList.Create;
+    b := TStringList.Create;
+    try
+      Data.EachCell(@CellText_, a);
+      NewData.EachCell(@CellText_, b);
+      a.Sort;
+      b.Sort;
+      Result := a.Text <> b.Text;
+    finally
+      a.Free;
+      b.Free;
+    end;
+  end;
+  Data.Free;
+  Data := NewData;
+  if Data <> nil then Data.SheetId := Id;
+end;
+
+function TWorkbook.GetExternalCount: Integer;
+begin
+  Result := FExternals.Count;
+end;
+
+function TWorkbook.GetExternal(i: Integer): TExternalSheet;
+begin
+  Result := TExternalSheet(FExternals[i]);
+end;
+
+function TWorkbook.ExternalById(id: Integer): TExternalSheet;
+var
+  i: Integer;
+begin
+  for i := 0 to FExternals.Count - 1 do
+    if TExternalSheet(FExternals[i]).Id = id then exit(TExternalSheet(FExternals[i]));
+  Result := nil;
+end;
+
+function TWorkbook.ExternalFor(const book, sheet: string): TExternalSheet;
+var
+  i: Integer;
+  name, path: string;
+begin
+  name := ExtractFileName(StringReplace(book, '\', '/', [rfReplaceAll]));
+  path := '';
+  if name <> book then
+  begin
+    path := StringReplace(book, '\', '/', [rfReplaceAll]);
+    { LibreOffice counts from the file itself, so that ../x is a neighbour of it }
+    if (path <> '') and (path[1] <> '/') and (Pos(':', path) = 0) then
+      if Copy(path, 1, 3) = '../' then path := ExpandFileName(IncludeTrailingPathDelimiter(BaseFile) + path)
+      else path := ExpandFileName(ExtractFilePath(BaseFile) + path);
+  end;
+  for i := 0 to FExternals.Count - 1 do
+  begin
+    Result := TExternalSheet(FExternals[i]);
+    if SameText(Result.Book, name) and SameText(Result.Sheet, sheet) then
+    begin
+      if Result.Path = '' then Result.Path := path;
+      exit;
+    end;
+  end;
+  Result := TExternalSheet.Create;
+  Result.Book := name;
+  Result.Path := path;
+  Result.Sheet := sheet;
+  Result.Id := FNextId;
+  Inc(FNextId);
+  FExternals.Add(Result);
+end;
+
 destructor TWorkbook.Destroy;
 var
   i: Integer;
@@ -120,6 +231,8 @@ begin
     if FOwned[i] then TSheet(FSheets[i]).Free;
   FSheets.Free;
   FNames.Free;
+  for i := 0 to FExternals.Count - 1 do TExternalSheet(FExternals[i]).Free;
+  FExternals.Free;
   Styles.Free;
   inherited Destroy;
 end;
@@ -146,6 +259,10 @@ begin
   for i := 0 to FNames.Count - 1 do
     if SameText(FNames[i], name) then exit(TSheet(FSheets[i]).SheetId);
   Result := 0;
+  { '[file]Sheet' is a sheet of another file }
+  i := LastDelimiter(']', name);
+  if (Length(name) > 3) and (name[1] = '[') and (i > 2) and (i < Length(name)) then
+    Result := ExternalFor(Copy(name, 2, i - 2), Copy(name, i + 1, MaxInt)).Id;
 end;
 
 function TWorkbook.NameOf(id: Integer): string;
@@ -155,6 +272,27 @@ begin
   for i := 0 to FSheets.Count - 1 do
     if TSheet(FSheets[i]).SheetId = id then exit(FNames[i]);
   Result := '';
+  if ExternalById(id) <> nil then
+    with ExternalById(id) do Result := '[' + Book + ']' + Sheet;
+end;
+
+function TWorkbook.FileSheet(id: Integer): string;
+var
+  e: TExternalSheet;
+  p: string;
+begin
+  e := ExternalById(id);
+  if e = nil then exit('');
+  p := e.Path;
+  if p = '' then p := ExtractFilePath(BaseFile) + e.Book;
+  if (p <> '') and (p[1] = '/') then p := 'file://' + p;
+  p := StringReplace(p, '%', '%25', [rfReplaceAll]);
+  p := StringReplace(p, ' ', '%20', [rfReplaceAll]);
+  p := StringReplace(p, '#', '%23', [rfReplaceAll]);
+  p := StringReplace(p, '''', '%27', [rfReplaceAll]);
+  Result := '''' + p + '''#$' + e.Sheet;
+  if (Pos(' ', e.Sheet) > 0) or (Pos('.', e.Sheet) > 0) or (Pos('''', e.Sheet) > 0) then
+    Result := '''' + p + '''#$''' + StringReplace(e.Sheet, '''', '''''', [rfReplaceAll]) + '''';
 end;
 
 function TWorkbook.UsableName(const name: string): Boolean;
@@ -217,6 +355,7 @@ begin
   for i := 0 to FSheets.Count - 1 do
     if TSheet(FSheets[i]).SheetId = id then exit(TSheet(FSheets[i]));
   Result := nil;
+  if ExternalById(id) <> nil then Result := ExternalById(id).Data;
 end;
 
 function TWorkbook.Find(const name: string): TSheet;

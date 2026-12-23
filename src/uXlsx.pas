@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt;
+uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
 
 type
   TRelList = array of TKeptRel;
@@ -174,6 +174,102 @@ end;
 function OpenToExcelFormula(const f: string): string;
 begin
   Result := Translate(f, True);
+end;
+
+{ ---- other workbooks: an Excel formula names them by number, [1]Sheet1!A1 }
+
+var
+  LinkFiles: array of string;      { the files of the links of the workbook being read, [1] first }
+  LinkMarks: array of record Named, Numbered: string; end;     { while one is written }
+
+{ [1]Sheet!A1 and '[1]A sheet'!A1 with the file's name for its number }
+function NameLinks(const f: string): string;
+var
+  i, j, k, n, num: Integer;
+  quoted: Boolean;
+  sheet: string;
+begin
+  if (Length(LinkFiles) = 0) or (Pos('[', f) = 0) then exit(f);
+  Result := '';
+  n := Length(f);
+  i := 1;
+  while i <= n do
+  begin
+    if f[i] = '"' then
+    begin
+      j := i + 1;
+      while (j <= n) and (f[j] <> '"') do Inc(j);
+      Result := Result + Copy(f, i, j - i + 1);
+      i := j + 1;
+      continue;
+    end;
+    quoted := (f[i] = '''') and (i < n) and (f[i + 1] = '[');
+    if quoted or (f[i] = '[') then
+    begin
+      j := i + Ord(quoted) + 1;
+      num := 0;
+      while (j <= n) and (f[j] in ['0'..'9']) do begin num := num * 10 + Ord(f[j]) - 48; Inc(j); end;
+      if (j <= n) and (f[j] = ']') and (num >= 1) and (num <= Length(LinkFiles)) then
+      begin
+        { the sheet: to the ! (quotes inside a quoted name are doubled and stay so) }
+        k := j + 1;
+        while (k <= n) and (f[k] <> '!') do Inc(k);
+        sheet := Copy(f, j + 1, k - j - 1);
+        if quoted and (sheet <> '') and (sheet[Length(sheet)] = '''') then SetLength(sheet, Length(sheet) - 1);
+        if (k <= n) and (sheet <> '') then
+        begin
+          if not quoted then sheet := StringReplace(sheet, '''', '''''', [rfReplaceAll]);
+          Result := Result + '''[' + StringReplace(LinkFiles[num - 1], '''', '''''', [rfReplaceAll]) + ']' + sheet + '''!';
+          i := k + 1;
+          continue;
+        end;
+      end;
+    end;
+    Result := Result + f[i];
+    Inc(i);
+  end;
+end;
+
+{ and back again, as a formula is written }
+function NumberLinks(const f: string): string;
+var
+  i: Integer;
+begin
+  Result := f;
+  if Pos('[', f) = 0 then exit;
+  for i := 0 to High(LinkMarks) do
+    Result := StringReplace(Result, LinkMarks[i].Named, LinkMarks[i].Numbered, [rfReplaceAll, rfIgnoreCase]);
+end;
+
+{ the file as a link part names it: a neighbour by its name alone }
+function LinkTarget(const path, fileName, savedAs: string): string;
+begin
+  if (path = '') or SameText(ExtractFilePath(path), ExtractFilePath(ExpandFileName(savedAs))) then Result := fileName
+  else Result := 'file://' + path;
+  Result := StringReplace(Result, '%', '%25', [rfReplaceAll]);
+  Result := StringReplace(Result, ' ', '%20', [rfReplaceAll]);
+  Result := StringReplace(Result, '#', '%23', [rfReplaceAll]);
+end;
+
+function LinkPath(target: string): string;
+var
+  i: Integer;
+begin
+  if Copy(target, 1, 8) = 'file:///' then Delete(target, 1, 7);
+  Result := '';
+  i := 1;
+  while i <= Length(target) do
+    if (target[i] = '%') and (i + 2 <= Length(target)) and (StrToIntDef('$' + Copy(target, i + 1, 2), -1) >= 0) then
+    begin
+      Result := Result + Chr(StrToInt('$' + Copy(target, i + 1, 2)));
+      Inc(i, 3);
+    end
+    else
+    begin
+      Result := Result + target[i];
+      Inc(i);
+    end;
+  Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
 end;
 
 function ExcelToOpenFormula(const f: string): string;
@@ -465,7 +561,7 @@ var
     if cl = nil then exit('<c r="' + ref + '"' + sattr + '/>');
     if cl.Formula <> nil then
     begin
-      f := OpenToExcelFormula(Copy(cl.Formula.Text, 2, MaxInt));
+      f := NumberLinks(OpenToExcelFormula(Copy(cl.Formula.Text, 2, MaxInt)));
       val := cl.Val;
       case val.Kind of
         vkNum:
@@ -598,8 +694,75 @@ end;
 
 {$I uXlsxChart.inc}
 
+function PlainSheetName(const s: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := (s <> '') and not (s[1] in ['0'..'9']);
+  for i := 1 to Length(s) do
+    if not (s[i] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) then Result := False;
+end;
+
+{ one externalLink part: the sheets of the file that are read, and what is known of their cells }
+function ExternalXml(book: TWorkbook; const fileName: string): string;
+var
+  i, k, n, row: Integer;
+  e: TExternalSheet;
+  names, data, t, v: string;
+  list: TList;
+  cell: TCell;
+  p: Char;
+  s: string;
+  d: Double;
+begin
+  names := '';
+  data := '';
+  n := 0;
+  list := TList.Create;
+  try
+    for i := 0 to book.ExternalCount - 1 do
+    begin
+      e := book.Externals[i];
+      if not SameText(e.Book, fileName) then continue;
+      names := names + '<sheetName val="' + XmlEsc(e.Sheet) + '"/>';
+      data := data + '<sheetData sheetId="' + IntToStr(n) + '">';
+      Inc(n);
+      list.Clear;
+      if e.Data <> nil then e.Data.EachCell(@CollectAll, list);
+      list.Sort(@ByRowCol);
+      row := 0;
+      for k := 0 to list.Count - 1 do
+      begin
+        cell := TCell(list[k]);
+        if cell.Raw = '' then continue;
+        t := '';
+        if CellNumber(cell, d) then v := Num(d)
+        else if TextOf(cell, p, s) then begin t := ' t="str"'; v := XmlEsc(s); end
+        else begin t := ' t="e"'; v := XmlEsc(ErrText(cell.Val)); end;
+        if cell.Row <> row then
+        begin
+          if row <> 0 then data := data + '</row>';
+          row := cell.Row;
+          data := data + '<row r="' + IntToStr(row) + '">';
+        end;
+        data := data + '<cell r="' + ColLetters(cell.Col) + IntToStr(cell.Row) + '"' + t + '><v>' + v + '</v></cell>';
+      end;
+      if row <> 0 then data := data + '</row>';
+      data := data + '</sheetData>';
+    end;
+  finally
+    list.Free;
+  end;
+  Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<externalLink xmlns="' + NsMain + '"><externalBook xmlns:r="' +
+    NsRel + '" r:id="rId1"><sheetNames>' + names + '</sheetNames><sheetDataSet>' + data + '</sheetDataSet></externalBook></externalLink>';
+end;
+
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
+  links: Integer;
+  linkRefs, sn: string;
+  e: TExternalSheet;
+  known: Boolean;
   state: string;
   z: TZipper;
   streams: TList;
@@ -708,7 +871,46 @@ begin
       end;
     end;
     if pcaches <> '' then pcaches := '<pivotCaches>' + pcaches + '</pivotCaches>';
-    wb := wb + '</sheets>' + DefinedNamesXml(book) + pcaches + '</workbook>';
+    { the other workbooks that are read: a part for each file, with the cells of it that are known }
+    linkRefs := '';
+    LinkMarks := nil;
+    links := 0;
+    for i := 0 to book.ExternalCount - 1 do
+    begin
+      e := book.Externals[i];
+      { once for each file, at its first sheet; not for one that was only named }
+      k := 0;
+      while (k < i) and not SameText(book.Externals[k].Book, e.Book) do Inc(k);
+      if k < i then continue;
+      known := False;
+      for k := i to book.ExternalCount - 1 do
+        if SameText(book.Externals[k].Book, e.Book) then
+          known := known or (book.Externals[k].Data <> nil) or ReadsFile(book, e.Book);
+      if not known then continue;
+      Inc(links);
+      AddText('xl/externalLinks/externalLink' + IntToStr(links) + '.xml', ExternalXml(book, e.Book));
+      AddText('xl/externalLinks/_rels/externalLink' + IntToStr(links) + '.xml.rels', RelsHead +
+        '<Relationship Id="rId1" Type="' + NsRel + '/externalLinkPath" Target="' + XmlEsc(LinkTarget(e.Path, e.Book, fileName)) +
+        '" TargetMode="External"/></Relationships>');
+      ct := ct + '<Override PartName="/xl/externalLinks/externalLink' + IntToStr(links) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/>';
+      rels := StringReplace(rels, '</Relationships>', '<Relationship Id="rIdX' + IntToStr(links) + '" Type="' + NsRel +
+        '/externalLink" Target="externalLinks/externalLink' + IntToStr(links) + '.xml"/></Relationships>', []);
+      linkRefs := linkRefs + '<externalReference r:id="rIdX' + IntToStr(links) + '"/>';
+      for k := i to book.ExternalCount - 1 do
+        if SameText(book.Externals[k].Book, e.Book) then
+        begin
+          SetLength(LinkMarks, Length(LinkMarks) + 1);
+          with LinkMarks[High(LinkMarks)] do
+          begin
+            sn := StringReplace(book.Externals[k].Sheet, '''', '''''', [rfReplaceAll]);
+            Named := '''[' + StringReplace(e.Book, '''', '''''', [rfReplaceAll]) + ']' + sn + '''!';
+            if PlainSheetName(book.Externals[k].Sheet) then Numbered := '[' + IntToStr(links) + ']' + sn + '!'
+            else Numbered := '''[' + IntToStr(links) + ']' + sn + '''!';
+          end;
+        end;
+    end;
+    if linkRefs <> '' then linkRefs := '<externalReferences>' + linkRefs + '</externalReferences>';
+    wb := wb + '</sheets>' + linkRefs + DefinedNamesXml(book) + pcaches + '</workbook>';
     { a drawing for each sheet with charts, and a part for each chart; a sheet with notes has a comments part and the old
       kind of drawing that Excel wants to show them }
     drawings := 0;
@@ -1217,7 +1419,7 @@ begin
               else if vtext <> '' then cached := vtext;
               if f <> nil then
               begin
-                ftext := AllText(f);
+                ftext := NameLinks(AllText(f));
                 fType := Attr(f, 't');
                 si := Attr(f, 'si');
                 if fType = 'shared' then
@@ -1326,6 +1528,113 @@ begin
   end;
 end;
 
+{ the links of the workbook being read: their files, and the cells kept with them }
+procedure ReadExternals(book: TWorkbook; wdoc: TXMLDocument; sink: TZipSink; rels: TStringList; const fileName: string);
+var
+  refs, n, eb, sd, rw, cl, x: TDOMNode;
+  doc, rdoc: TXMLDocument;
+  target, part, path, name, base, t, v, ref: string;
+  sheets: TStringList;
+  e: TExternalSheet;
+  idx, r, c: Integer;
+  made: TCell;
+begin
+  LinkFiles := nil;
+  refs := Child(wdoc.DocumentElement, 'externalReferences');
+  if refs = nil then exit;
+  sheets := TStringList.Create;
+  n := refs.FirstChild;
+  while n <> nil do
+  begin
+    if n.NodeType = ELEMENT_NODE then
+    begin
+      { every link keeps its place, as formulas and names count them }
+      SetLength(LinkFiles, Length(LinkFiles) + 1);
+      LinkFiles[High(LinkFiles)] := 'link' + IntToStr(Length(LinkFiles));
+      target := rels.Values[Attr(n, 'r:id')];
+      if (target <> '') and (target[1] = '/') then target := Copy(target, 2, MaxInt) else target := 'xl/' + target;
+      part := target;
+      path := '';
+      base := ExtractFileName(part);
+      t := Copy(part, 1, Length(part) - Length(base)) + '_rels/' + base + '.rels';
+      if (sink.Get(part) <> nil) and (sink.Get(t) <> nil) then
+      begin
+        rdoc := ParseXml(sink.Get(t));
+        x := rdoc.DocumentElement.FirstChild;
+        while x <> nil do
+        begin
+          if (x.NodeType = ELEMENT_NODE) and (path = '') then path := LinkPath(Attr(x, 'Target'));
+          x := x.NextSibling;
+        end;
+        rdoc.Free;
+      end;
+      if path <> '' then
+      begin
+        name := ExtractFileName(path);
+        if (path[1] <> '/') and (Pos(':', path) = 0) then path := ExpandFileName(ExtractFilePath(fileName) + path);
+        LinkFiles[High(LinkFiles)] := name;
+        doc := ParseXml(sink.Get(part));
+        eb := Child(doc.DocumentElement, 'externalBook');
+        sheets.Clear;
+        if (eb <> nil) and (Child(eb, 'sheetNames') <> nil) then
+        begin
+          x := Child(eb, 'sheetNames').FirstChild;
+          while x <> nil do
+          begin
+            if x.NodeType = ELEMENT_NODE then sheets.Add(Attr(x, 'val'));
+            x := x.NextSibling;
+          end;
+        end;
+        sd := nil;
+        if (eb <> nil) and (Child(eb, 'sheetDataSet') <> nil) then sd := Child(eb, 'sheetDataSet').FirstChild;
+        while sd <> nil do
+        begin
+          if sd.NodeType = ELEMENT_NODE then
+          begin
+            idx := StrToIntDef(Attr(sd, 'sheetId'), -1);
+            if (idx >= 0) and (idx < sheets.Count) then
+            begin
+              e := book.ExternalFor(path, sheets[idx]);
+              if e.Data = nil then
+              begin
+                e.Data := TSheet.Create;
+                e.Data.SheetId := e.Id;
+              end;
+              rw := sd.FirstChild;
+              while rw <> nil do
+              begin
+                cl := rw.FirstChild;
+                while cl <> nil do
+                begin
+                  if (cl.NodeType = ELEMENT_NODE) and ParseRef(Attr(cl, 'r'), r, c) and (Child(cl, 'v') <> nil) then
+                  begin
+                    v := AllText(Child(cl, 'v'));
+                    t := Attr(cl, 't');
+                    if t = 'str' then e.Data.Put(r, c, '''' + v)
+                    else if t = 'e' then
+                    begin
+                      made := e.Data.Put(r, c, '=' + v);
+                      made.Val := ErrValueOf(ecRef);
+                      made.Dirty := False;
+                    end
+                    else e.Data.Put(r, c, v);
+                  end;
+                  cl := cl.NextSibling;
+                end;
+                rw := rw.NextSibling;
+              end;
+            end;
+          end;
+          sd := sd.NextSibling;
+        end;
+        doc.Free;
+      end;
+    end;
+    n := n.NextSibling;
+  end;
+  sheets.Free;
+end;
+
 procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings);
 var
   srels: TRelList;
@@ -1340,7 +1649,7 @@ var
   xf: TIntArray;
   dxfs: TCondList;
   i: Integer;
-  target, rid, base: string;
+  target, rid: string;
   sh: TSheet;
   unread: Integer = 0;
   states: string = '';
@@ -1404,6 +1713,8 @@ begin
       end;
     end;
     if names.Count = 0 then raise Exception.Create('The workbook has no sheet');
+    book.BaseFile := ExpandFileName(fileName);
+    ReadExternals(book, wdoc, sink, rels, ExpandFileName(fileName));
     book.Macros := '';
     if sink.Get('xl/vbaProject.bin') <> nil then
       SetString(book.Macros, PAnsiChar(sink.Get('xl/vbaProject.bin').Memory), sink.Get('xl/vbaProject.bin').Size);
@@ -1476,8 +1787,7 @@ begin
     uz.Free;
     sink.Free;
   end;
-  base := '';
-  if base = '' then;
+  LinkFiles := nil;
 end;
 
 end.
