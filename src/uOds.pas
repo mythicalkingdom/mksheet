@@ -848,6 +848,14 @@ var
     Result := sheet + '.' + ColName(c) + IntToStr(r);
   end;
 
+  function Choices(const d: TPivotDef): string;
+  begin
+    Result := '';
+    if d.HideZero then Result := ' mk:hide-zero="true"';
+    if d.Sort = psSmallest then Result := Result + ' mk:sort="ascending"'
+    else if d.Sort = psLargest then Result := Result + ' mk:sort="descending"';
+  end;
+
   function TitleAttr(const title: string): string;
   begin
     if title = '' then Result := '' else Result := ' mk:title="' + XmlEsc(title) + '"';
@@ -874,7 +882,7 @@ begin
       names := PivotFieldNames(src, d.SR1, d.SC1, d.SR2, d.SC2);
       Result := Result + '<table:data-pilot-table table:name="' + XmlEsc(d.Name) + '" table:target-range-address="' +
         XmlEsc(Addr(on, d.R, d.C) + ':' + Addr(on, d.R + Max(1, d.Rows) - 1, d.C + Max(1, d.Cols) - 1)) +
-        '"><table:source-cell-range table:cell-range-address="' + XmlEsc(Addr(sn, d.SR1, d.SC1) + ':' + Addr(sn, d.SR2, d.SC2)) + '">';
+        '"' + Choices(d) + '><table:source-cell-range table:cell-range-address="' + XmlEsc(Addr(sn, d.SR1, d.SC1) + ':' + Addr(sn, d.SR2, d.SC2)) + '">';
       { the items left out }
       cond := '';
       for j := 0 to High(d.Filters) do
@@ -2871,6 +2879,9 @@ begin
     begin
       d := Default(TPivotDef);
       d.Name := Attr(t, 'table:name');
+      d.HideZero := Attr(t, 'mk:hide-zero') = 'true';
+      if Attr(t, 'mk:sort') = 'ascending' then d.Sort := psSmallest
+      else if Attr(t, 'mk:sort') = 'descending' then d.Sort := psLargest;
       if Range(Attr(src, 'table:cell-range-address'), i, d.SR1, d.SC1, d.SR2, d.SC2) then
       begin
         data := book[i];

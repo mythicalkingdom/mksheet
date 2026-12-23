@@ -119,6 +119,8 @@ type
     Field: string;
     Hidden: string;                         { the items left out, separated by #10; '' for an empty one }
   end;
+  { the order of the lines: by their labels, or by the total of the first value }
+  TPivotSort = (psLabel, psSmallest, psLargest);
   TPivotDef = record
     Name: string;
     SourceSheet, SR1, SC1, SR2, SC2: Integer;   { SourceSheet 0: the block is gone }
@@ -126,6 +128,8 @@ type
     RowFields, ColFields: array of string;
     Values: array of TPivotValue;
     Filters: array of TPivotFilter;
+    Sort: TPivotSort;
+    HideZero: Boolean;                      { lines whose first value totals zero are left out }
   end;
   TPivotDefArray = array of TPivotDef;
 

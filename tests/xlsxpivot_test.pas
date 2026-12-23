@@ -53,6 +53,11 @@ begin
   SetLength(d.RowFields, 1); d.RowFields[0] := 'Region';
   SetLength(d.Values, 1); d.Values[0].Field := 'Qty'; d.Values[0].Func := pfSum;
   Add(1, 'Plain', 1, 1);
+  { a line that comes to nothing, ordered by total }
+  Row(8, 'East', 'apple', 7); Row(9, 'East', 'pear', -7);
+  d.SR2 := 9; d.HideZero := True; d.Sort := psLargest;
+  Add(1, 'Tidy', 12, 1);
+  d.SR2 := 7; d.HideZero := False; d.Sort := psLabel;
   SetLength(d.ColFields, 1); d.ColFields[0] := 'Item';
   SetLength(d.Values, 2); d.Values[1].Field := 'Qty'; d.Values[1].Func := pfCount; d.Values[1].Title := 'How many';
   SetLength(d.Filters, 1); d.Filters[0].Field := 'Year'; d.Filters[0].Hidden := '2024';
@@ -65,7 +70,8 @@ begin
   Add(2, 'Two deep', 20, 1);
 end;
 
-function Same(const a, b: TPivotDef): string;
+{ ordered: LibreOffice drops the order by total and the zero-line filter when it saves a .xlsx }
+function Same(const a, b: TPivotDef; ordered: Boolean): string;
 var
   i: Integer;
 begin
@@ -73,6 +79,8 @@ begin
   if String.Join(',', a.RowFields) <> String.Join(',', b.RowFields) then Result := 'rows ' + String.Join(',', b.RowFields)
   else if String.Join(',', a.ColFields) <> String.Join(',', b.ColFields) then Result := 'columns ' + String.Join(',', b.ColFields)
   else if Length(a.Values) <> Length(b.Values) then Result := 'values'
+  else if ordered and (a.Sort <> b.Sort) then Result := 'order'
+  else if ordered and (a.HideZero <> b.HideZero) then Result := 'zero lines'
   else if (a.SR2 <> b.SR2) or (a.SC2 <> b.SC2) then Result := 'source';
   if Result <> '' then exit;
   for i := 0 to High(a.Values) do
@@ -112,7 +120,7 @@ begin
         begin
           found := True;
           b := got[i].Layout.Pivots[k];
-          Check(Same(a, b) = '', what + ': ' + a.Name + ' ' + Same(a, b));
+          Check(Same(a, b, what <> 'LibreOffice') = '', what + ': ' + a.Name + ' ' + Same(a, b, what <> 'LibreOffice'));
           if rebuilt then
           begin
             { Excel lays it out its own way: the grand total is the bottom right figure of its block }

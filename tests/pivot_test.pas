@@ -108,6 +108,23 @@ begin
   Check(s = '|Sum of Qty/Grand total|25/', 'no row field: ' + s);
   Make('Region', '', pfSum, '');
 
+  { order by total, and lines that come to nothing }
+  Row(8, 'East', 'apple', 7); Row(9, 'East', 'pear', -7);
+  d.SR2 := 9;
+  d.Sort := psLargest;
+  Make('Region', '', pfSum, '');
+  Check(s = 'Region|Sum of Qty/(blank)|10/North|9/South|6/East|0/Grand total|25/', 'largest first: ' + s);
+  d.Sort := psSmallest; d.HideZero := True;
+  Make('Region', '', pfSum, '');
+  Check(s = 'Region|Sum of Qty/South|6/North|9/(blank)|10/Grand total|25/', 'smallest first, without the zero line: ' + s);
+  Make('Region,Item', '', pfSum, '');
+  Check(Pos('South|apple|2/|pear|4/South total||6/North|pear|3/|apple|6/', s) > 0, 'ordered within and between groups: ' + s);
+  Check((Pos('East|pear|-7', s) > 0) and (Pos('East total||0', s) > 0), 'a group of zero whose lines are not zero stays: ' + s);
+  d.Sort := psLabel; d.HideZero := False;
+  d.SR2 := 7;
+  data.Remove(8, 1); data.Remove(8, 2); data.Remove(8, 3); data.Remove(9, 1); data.Remove(9, 2); data.Remove(9, 3);
+  Make('Region', '', pfSum, '');
+
   { rows put into the data, and a column before it, move the source }
   SetLength(out_.Layout.Pivots, 1);
   out_.Layout.Pivots[0] := d;

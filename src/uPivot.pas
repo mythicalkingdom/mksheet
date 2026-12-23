@@ -165,6 +165,8 @@ type
   { one group of rows or columns: the items of its levels }
   TGroup = class
     Items: array of string;
+    Totals: array of Double;      { for sorting: the first value of the group of each depth this one is in }
+    Order: Integer;               { 1 smallest first, -1 largest first, 0 by labels }
   end;
 
 function CompareGroups(a, b: Pointer): Integer;
@@ -173,6 +175,12 @@ var
 begin
   for i := 0 to High(TGroup(a).Items) do
   begin
+    { two groups that part here are ordered by their totals at this depth, then by their labels }
+    if (TGroup(a).Order <> 0) and (CompareItems(TGroup(a).Items[i], TGroup(b).Items[i]) <> 0) then
+    begin
+      if TGroup(a).Totals[i] < TGroup(b).Totals[i] then exit(-TGroup(a).Order);
+      if TGroup(a).Totals[i] > TGroup(b).Totals[i] then exit(TGroup(a).Order);
+    end;
     Result := CompareItems(TGroup(a).Items[i], TGroup(b).Items[i]);
     if Result <> 0 then exit;
   end;
@@ -194,7 +202,7 @@ var
   rowCols, colCols, valCols, filterCols: array of Integer;
   hidden: array of TStringList;
   rowGroups, colGroups: TList;
-  rowSeen, colSeen, sums: TStringList;
+  rowSeen, colSeen, sums, spelt: TStringList;
   figures: array of TFigures;
   nr, nc, nv, headRows, labelCols, dataCols, totalRows, i, j, k, r, at, level, line: Integer;
   g: TGroup;
@@ -216,7 +224,17 @@ var
   begin
     found := TGroup.Create;
     SetLength(found.Items, Length(cols));
-    for i := 0 to High(cols) do found.Items[i] := AutoText(src, r, cols[i]);
+    for i := 0 to High(cols) do
+    begin
+      { an item typed in different cases is one, spelt as it was met first }
+      key := IntToStr(cols[i]) + #1 + AnsiLowerCase(AutoText(src, r, cols[i]));
+      if not spelt.Find(key, p) then
+      begin
+        spelt.AddObject(key, TObject(PtrInt(r)));
+        spelt.Find(key, p);
+      end;
+      found.Items[i] := AutoText(src, PtrInt(spelt.Objects[p]), cols[i]);
+    end;
     key := GroupKey(found.Items, Length(cols));
     if seen.Find(key, p) then
     begin
@@ -306,6 +324,51 @@ var
     if func <> pfCount then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, valCols[v]).NumFmt;
   end;
 
+  { the first value over the rows of a group }
+  function GroupTotal(const rowKey: string; out x: Double): Boolean;
+  var
+    p: Integer;
+    f: TFigures;
+  begin
+    x := 0;
+    Result := sums.Find(rowKey + #2 + '*' + #2 + '0', p);
+    if not Result then exit;
+    f := figures[PtrInt(sums.Objects[p])];
+    case def.Values[0].Func of
+      pfSum: x := f.Sum;
+      pfCount: x := f.Filled;
+      pfAverage: if f.Numbers > 0 then x := f.Sum / f.Numbers;
+      pfMin: x := f.Low;
+    else
+      x := f.High;
+    end;
+  end;
+
+  { leaves out the lines that total zero and puts the rest in order }
+  procedure Arrange;
+  var
+    i, level: Integer;
+    g: TGroup;
+    x: Double;
+  begin
+    for i := rowGroups.Count - 1 downto 0 do
+    begin
+      g := TGroup(rowGroups[i]);
+      { a sum of money that cancels out can leave a crumb behind }
+      if def.HideZero and GroupTotal(GroupKey(g.Items, nr), x) and (Abs(x) < 1e-7) then
+      begin
+        rowGroups.Delete(i);
+        g.Free;
+        Continue;
+      end;
+      g.Order := 0;
+      if def.Sort = psSmallest then g.Order := 1
+      else if def.Sort = psLargest then g.Order := -1;
+      SetLength(g.Totals, nr);
+      for level := 0 to nr - 1 do GroupTotal(GroupKey(g.Items, level + 1), g.Totals[level]);
+    end;
+  end;
+
   function ValueTitle(v: Integer): string;
   begin
     Result := PivotValueTitle(def.Values[v]);
@@ -361,11 +424,13 @@ begin
   rowSeen := TStringList.Create;
   colSeen := TStringList.Create;
   sums := TStringList.Create;
+  spelt := TStringList.Create;
   SetLength(hidden, Length(def.Filters));
   try
     rowSeen.Sorted := True; rowSeen.CaseSensitive := True;
     colSeen.Sorted := True; colSeen.CaseSensitive := True;
     sums.Sorted := True; sums.CaseSensitive := True;
+    spelt.Sorted := True; spelt.CaseSensitive := True;
     for i := 0 to High(def.Filters) do
     begin
       hidden[i] := TStringList.Create;
@@ -405,6 +470,7 @@ begin
       if Int64(Max(1, rowGroups.Count)) * Max(1, colGroups.Count) * nv > MaxPivotCells then
         exit('The table would be too large: put fewer fields in Rows and Columns.');
     end;
+    if nr > 0 then Arrange;
     rowGroups.Sort(@CompareGroups);
     colGroups.Sort(@CompareGroups);
 
@@ -483,6 +549,7 @@ begin
     rowSeen.Free;
     colSeen.Free;
     sums.Free;
+    spelt.Free;
   end;
 end;
 

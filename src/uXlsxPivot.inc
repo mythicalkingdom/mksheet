@@ -53,6 +53,36 @@ begin
   Result := v;
 end;
 
+function IsZeroFilter(filters: TDOMNode): Boolean;
+var
+  list: TList;
+  f, c: TDOMNode;
+begin
+  list := NodeChildren(filters, 'filter');
+  Result := (list.Count = 1);
+  if Result then
+  begin
+    f := TDOMNode(list[0]);
+    Result := (Attr(f, 'type') = 'valueNotEqual') and (StrToIntDef(Attr(f, 'iMeasureFld'), 0) = 0) and (Attr(f, 'stringValue1') = '0');
+    c := Child(f, 'autoFilter');
+    if Result and (c <> nil) then
+    begin
+      c := Child(Child(Child(c, 'filterColumn'), 'customFilters'), 'customFilter');
+      Result := (c <> nil) and (Attr(c, 'val') = '0');
+    end;
+  end;
+  list.Free;
+end;
+
+{ whether a sort scope names the first of the values }
+function ByFirstValue(scope: TDOMNode): Boolean;
+var
+  r: TDOMNode;
+begin
+  r := Child(Child(Child(scope, 'pivotArea'), 'references'), 'reference');
+  Result := (r <> nil) and (Attr(r, 'field') = '4294967294') and (Child(r, 'x') <> nil) and (Attr(Child(r, 'x'), 'v') = '0');
+end;
+
 { one pivot table; why it cannot be used, or '' with def filled and home its sheet }
 function ReadPivot(book: TWorkbook; pt, cache: TXMLDocument; const tables: TTableRefs; out def: TPivotDef): string;
 var
@@ -151,7 +181,12 @@ begin
   e := Child(root, 'location');
   if (e = nil) or not ParseArea(Attr(e, 'ref'), r1, c1, r2, c2) then exit('no place on its sheet');
   def.R := r1; def.C := c1; def.Rows := r2 - r1 + 1; def.Cols := c2 - c1 + 1;
-  if Child(root, 'filters') <> nil then exit('label or value filters');
+  { the one filter read is "leave out what totals zero" }
+  if Child(root, 'filters') <> nil then
+  begin
+    if not IsZeroFilter(Child(root, 'filters')) then exit('label or value filters');
+    def.HideZero := True;
+  end;
 
   ours := PivotFieldNames(book[sheet], def.SR1, def.SC1, def.SR2, def.SC2);
   fields := NodeChildren(Child(cache.DocumentElement, 'cacheFields'), 'cacheField');
@@ -203,8 +238,13 @@ begin
     for i := 0 to High(ours) do
     begin
       pf := TDOMNode(pfields[i]);
-      if (Attr(pf, 'axis') <> '') and ((Attr(pf, 'sortType') = 'descending') or (Child(pf, 'autoSortScope') <> nil)) then
-        exit('sorting by value or largest first');
+      if Attr(pf, 'axis') <> '' then
+        if Child(pf, 'autoSortScope') <> nil then
+        begin
+          if (Attr(pf, 'axis') <> 'axisRow') or not ByFirstValue(Child(pf, 'autoSortScope')) then exit('sorting by another value or by columns');
+          if Attr(pf, 'sortType') = 'descending' then def.Sort := psLargest else def.Sort := psSmallest;
+        end
+        else if Attr(pf, 'sortType') = 'descending' then exit('labels sorted Z to A');
       if Attr(pf, 'autoShow') = '1' then exit('a top or bottom filter');
       items := Child(pf, 'items');
       if (items = nil) or (Attr(pf, 'axis') = '') then Continue;
@@ -476,6 +516,8 @@ begin
       if axis <> '' then o.WriteString(' axis="' + axis + '"');
       if isData then o.WriteString(' dataField="1"');
       o.WriteString(' compact="0" outline="0" showAll="0"');
+      if (axis = 'axisRow') and (def.Sort = psSmallest) then o.WriteString(' sortType="ascending"');
+      if (axis = 'axisRow') and (def.Sort = psLargest) then o.WriteString(' sortType="descending"');
       if axis = '' then begin o.WriteString('/>'); Continue; end;
       hide := nil;
       f := FilterOf(names[i]);
@@ -493,7 +535,12 @@ begin
           if AnsiSameText(hide[n], items[i][j]) then s := ' h="1"';
         o.WriteString('<item' + s + ' x="' + IntToStr(j) + '"/>');
       end;
-      o.WriteString('<item t="default"/></items></pivotField>');
+      o.WriteString('<item t="default"/></items>');
+      if (axis = 'axisRow') and (def.Sort <> psLabel) then
+        { the order is that of the first value }
+        o.WriteString('<autoSortScope><pivotArea dataOnly="0" outline="0" fieldPosition="0"><references count="1"><reference field="4294967294" ' +
+          'count="1" selected="0"><x v="0"/></reference></references></pivotArea></autoSortScope>');
+      o.WriteString('</pivotField>');
     end;
     o.WriteString('</pivotFields>' + Fields('rowFields', def.RowFields, False) + Fields('colFields', def.ColFields, nv > 1));
     if pages > 0 then
@@ -522,7 +569,13 @@ begin
       if def.Values[j].Func <> pfSum then o.WriteString(' subtotal="' + PivotSubtotals[def.Values[j].Func] + '"');
       o.WriteString(' baseField="0" baseItem="0"/>');
     end;
-    o.WriteString('</dataFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showLastColumn="1"/></pivotTableDefinition>');
+    o.WriteString('</dataFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showLastColumn="1"/>');
+    { lines that total zero: a filter on the values of the innermost row field }
+    if def.HideZero and (Length(def.RowFields) > 0) and (FieldAt(def.RowFields[High(def.RowFields)]) >= 0) then
+      o.WriteString('<filters count="1"><filter fld="' + IntToStr(FieldAt(def.RowFields[High(def.RowFields)])) +
+        '" type="valueNotEqual" evalOrder="-1" id="1" iMeasureFld="0" stringValue1="0"><autoFilter ref="A1"><filterColumn colId="0">' +
+        '<customFilters><customFilter operator="notEqual" val="0"/></customFilters></filterColumn></autoFilter></filter></filters>');
+    o.WriteString('</pivotTableDefinition>');
     tableXml := o.DataString;
   finally
     for i := 0 to High(items) do items[i].Free;
