@@ -106,6 +106,8 @@ type
     Along: Integer;
     function Applies(refSheet: Integer): Boolean; virtual;
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; virtual; abstract;
+    { what a range name is written as: itself, unless it goes somewhere that does not have it }
+    function NameText(const name: string): string; virtual;
     { default: map both corners with MapCell, then put them in order }
     function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; virtual;
   end;
@@ -594,7 +596,7 @@ begin
     exit('[' + sp + '.' + RefText(Row, Col, AbsRow, AbsCol) + ']');
   end;
   Result := SheetPrefix(Sheet);
-  if AbsCol then Result := '$';
+  if AbsCol then Result := Result + '$';
   Result := Result + ColText(Col);
   if AbsRow then Result := Result + '$';
   Result := Result + IntToStr(Row);
@@ -918,6 +920,11 @@ begin
   AddRange(r1, c1, r2, c2);
 end;
 
+function TRefMapper.NameText(const name: string): string;
+begin
+  Result := name;
+end;
+
 function TRefMapper.Applies(refSheet: Integer): Boolean;
 begin
   if refSheet = 0 then refSheet := Home;
@@ -1171,7 +1178,7 @@ end;
 
 function TNameNode.Mapped(m: TRefMapper): string;
 begin
-  Result := Name;
+  Result := m.NameText(Name);
 end;
 
 function TNumNode.Mapped(m: TRefMapper): string;

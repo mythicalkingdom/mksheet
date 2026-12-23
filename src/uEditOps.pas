@@ -51,6 +51,14 @@ function ReorderRows(sh: TSheet; const g: TRange; const order: array of Integer)
   shifted like /Copy does; with asValues they are replaced by their values.
   Column widths of fully copied columns come along when copyWidths is set. }
 type
+  TCopyMapper = class(TRefMapper)
+  public
+    DR, DC: Integer;
+    OwnOnly: Boolean;         { leave references that name another sheet as they are (sorting) }
+    function Applies(refSheet: Integer): Boolean; override;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+  end;
+
   TRefsMoved = procedure(sh: TSheet; m: TRefMapper) of object;
 
 { told after the formulas followed cells of sh that moved, so that other workbooks can follow too }
@@ -82,12 +90,6 @@ type
 { ---------------------------------------------------------------- mappers }
 
 type
-  TCopyMapper = class(TRefMapper)
-  public
-    DR, DC: Integer;
-    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
-  end;
-
   TMoveMapper = class(TRefMapper)
   public
     Src, Dst: TRange;
@@ -118,6 +120,12 @@ type
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
     function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; override;
   end;
+
+{ copying shifts every relative reference, whichever sheet it names }
+function TCopyMapper.Applies(refSheet: Integer): Boolean;
+begin
+  Result := not OwnOnly or inherited Applies(refSheet);
+end;
 
 function TCopyMapper.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
 begin
@@ -484,6 +492,7 @@ begin
   end;
   m := TCopyMapper.Create;
   try
+    m.OwnOnly := True;
     m.DC := 0;
     for i := 0 to High(order) do
     begin

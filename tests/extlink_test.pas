@@ -88,6 +88,68 @@ var
     dc.Recalc;
   end;
 
+  { cells copied from one workbook to another }
+  procedure Copying;
+  var
+    a: TAcrossCopy;
+    from, into: TWorkbook;
+    f, t: TSheet;
+    fc, tc: TCalc;
+    g: TRange;
+
+    function Got(const raw: string): string;
+    var
+      x: TCell;
+    begin
+      from.Activate;
+      f.Put(5, 5, raw);
+      fc.Recalc;
+      CopyCellAcross(a, 5, 5, 6, 6);
+      x := t.Find(6, 6);
+      if x = nil then Result := '' else Result := x.Raw;
+    end;
+
+    procedure Want(const raw, want: string);
+    var
+      have: string;
+    begin
+      have := Got(raw);
+      Check(have = want, raw + ' copied gives ' + have + ', not ' + want);
+    end;
+
+  begin
+    from := TWorkbook.Create; f := from.Add('Sheet1'); from.Add('Rates'); from[1].Put(1, 1, '7');
+    fc := TCalc.CreateBook(from);
+    into := TWorkbook.Create; t := into.Add('Totals');
+    tc := TCalc.CreateBook(into);
+    from.Activate;
+    f.SetName('rate', NormRange(1, 1, 1, 1));
+    f.SetName('near', NormRange(5, 1, 5, 1));
+    a.SrcBook := from; a.SrcSheet := f; a.DstBook := into; a.DstSheet := t;
+    a.SrcFile := '/tmp/x/From.xlsx'; a.DstFile := '/tmp/x/Into.xlsx';
+    a.Cell := NormRange(5, 1, 5, 5); a.AsValues := False; a.KeptAsValue := 0;
+    Want('=A1+$A$1', '=B2+$A$1');
+    Want('=Rates.A1', '=''[From.xlsx]Rates''.B2');
+    Want('=SUM(Rates.$A$1:$A$2)', '=SUM(''[From.xlsx]Rates''.$A$1:$A$2)');
+    Want('=''[Into.xlsx]Totals''.A1', '=Totals.B2');
+    Want('=''[Third.xlsx]S''.A1', '=''[Third.xlsx]S''.B2');
+    Want('=rate*2', '=''[From.xlsx]Sheet1''.$A$1*2');
+    Want('=near*2', '=NEAR*2');
+    Check(t.FindName('near', g) and (g.R1 = 6) and (g.C1 = 2), 'a name copied with its cells');
+    Check(a.KeptAsValue = 0, 'all linked');
+    { a sheet name stays in front of a $ when formulas are written again }
+    from.Activate;
+    f.Put(8, 1, '=Rates.$A$1+Rates.$A1');
+    from.Rename(from[1], 'Prices');
+    Check(f.Find(8, 1).Raw = '=Prices.$A$1+Prices.$A1', 'renamed, with $: ' + f.Find(8, 1).Raw);
+    from.Rename(from[1], 'Rates');
+    a.SrcFile := '';
+    Want('=A1+1', '=B2+1');
+    Want('=Rates.A1*2', '14');
+    Check(a.KeptAsValue = 1, 'a source never saved cannot be linked to');
+    tc.Free; fc.Free; into.Free; from.Free;
+  end;
+
 begin
   FormulaDialect := fdOpen;
   MaxRow := HardMaxRow;
@@ -126,6 +188,7 @@ begin
     'the .ods spelling is read');
   Check(d.Find(1, 4).Formula.FileText = '=[''file:///tmp/a%20b/Other.ods''#$Data.C3]', 'and written: ' + d.Find(1, 4).Formula.FileText);
   dc.Free; sc.Free; dst.Free; src.Free;
+  Copying;
   WriteLn(total - bad, '/', total, ' checks passed');
   if bad > 0 then Halt(1);
 end.
