@@ -112,6 +112,10 @@ type
     { the formula of a cell as a file takes it: [@Column] with its table's name, or (asRanges) every table
       reference as the cells it means }
     function TableFormula(sheet: TSheet; cell: TCell; asRanges: Boolean): string;
+    { gives a table another name, the formulas following; '' or why that name will not do }
+    function RenameTable(sheet: TSheet; index: Integer; const newName: string): string;
+    { turns a table back into plain cells: formulas that named it name the cells, and its colours stay with them }
+    procedure ConvertTable(sheet: TSheet; index: Integer);
     function FindName(home: TSheet; const name: string; out sheet: TSheet; out r: TRange): Boolean;
     { like Delete, but the sheet lives on with the caller, who may Attach it again; owned: the book was to free it }
     function Detach(sheet: TSheet; out owned: Boolean): Boolean;
@@ -583,6 +587,161 @@ begin
   end;
 end;
 
+procedure CollectFormula(cell: TCell; data: Pointer);
+begin
+  if cell.Formula <> nil then TList(data).Add(cell);
+end;
+
+type
+  { the references of one table as cells; those of other tables stay }
+  TTableUnmaker = class(TTableSpeller)
+    function NameText(const name: string): string; override;
+  end;
+
+function TTableUnmaker.NameText(const name: string): string;
+var
+  ref: TTableRef;
+  i: Integer;
+begin
+  Result := name;
+  if not IsTableRef(name) or not ParseTableRef(name, ref) then exit;
+  if (ref.Table = '') and not Inside then exit;
+  if (ref.Table <> '') and not SameText(ref.Table, Table) then exit;
+  Result := inherited NameText(name);
+  { a reference to the same row goes on following its row when copied }
+  if ref.Items = [tiThisRow] then
+  begin
+    i := Length(Result);
+    while i > 1 do
+    begin
+      if (Result[i] = '$') and (Result[i + 1] in ['0'..'9']) then Delete(Result, i, 1);
+      Dec(i);
+    end;
+  end;
+end;
+
+procedure TWorkbook.ConvertTable(sheet: TSheet; index: Integer);
+var
+  lay: TSheetLayout;
+  d: TTableDef;
+  m: TTableUnmaker;
+  i, k, r, c, n, back, font: Integer;
+  strong, changed: Boolean;
+  sh: TSheet;
+  cells: TList;
+  cell: TCell;
+  s: string;
+  st: TCellStyle;
+  old: TSheetDirectory;
+begin
+  lay := sheet.Layout;
+  d := lay.Tables[index];
+  old := SheetDirectory;
+  SheetDirectory := Self;
+  m := TTableUnmaker.Create;
+  cells := TList.Create;
+  try
+    m.Book := Self;
+    m.Table := d.Name;
+    m.AsRanges := True;
+    for i := 0 to FSheets.Count - 1 do
+    begin
+      sh := TSheet(FSheets[i]);
+      cells.Clear;
+      sh.EachCell(@CollectFormula, Pointer(cells));
+      for k := 0 to cells.Count - 1 do
+      begin
+        cell := TCell(cells[k]);
+        if Pos('[', cell.Raw) = 0 then continue;
+        m.At := sh;
+        m.Row := cell.Row;
+        m.Col := cell.Col;
+        m.Inside := (sh = sheet) and (lay.TableAt(cell.Row, cell.Col) = index);
+        s := cell.Formula.MappedText(m);
+        if s <> cell.Formula.Text then sh.Put(cell.Row, cell.Col, s);
+      end;
+    end;
+  finally
+    cells.Free;
+    m.Free;
+    SheetDirectory := old;
+  end;
+  for r := d.R1 to d.R2 do
+    for c := d.C1 to d.C2 do
+    begin
+      TableLook(d, r, c, False, back, font, strong);
+      if (back < 0) and (font < 0) and not strong then continue;
+      st := lay.StyleOf(r, c);
+      changed := False;
+      if (back >= 0) and (st.BackColor < 0) then begin st.BackColor := back; changed := True; end;
+      if (font >= 0) and (st.FontColor < 0) then begin st.FontColor := font; changed := True; end;
+      if strong and not st.Bold then begin st.Bold := True; changed := True; end;
+      if changed then lay.SetStyle(r, c, st);
+    end;
+  { rows its filter hid are shown }
+  for c := 0 to High(d.Columns) do
+    if d.Columns[c].Filtered or (d.Columns[c].FilterRaw <> '') then
+    begin
+      for r := d.R1 + Ord(d.Header) to d.R2 - Ord(d.Totals) do lay.SetRowHidden(r, False);
+      break;
+    end;
+  n := Length(lay.Tables);
+  for i := index to n - 2 do lay.Tables[i] := lay.Tables[i + 1];
+  SetLength(lay.Tables, n - 1);
+  Inc(lay.TablesVersion);
+end;
+
+function TWorkbook.RenameTable(sheet: TSheet; index: Integer; const newName: string): string;
+var
+  m: TTableRenamer;
+  old: string;
+  sh: TSheet;
+  g: TRange;
+  i, k, letters: Integer;
+  upper: string;
+
+  function Digits(const s: string): Boolean;
+  var
+    j: Integer;
+  begin
+    for j := 1 to Length(s) do
+      if not (s[j] in ['0'..'9']) then exit(False);
+    Result := True;
+  end;
+
+begin
+  Result := '';
+  old := sheet.Layout.Tables[index].Name;
+  if newName = old then exit;
+  if (newName = '') or (Length(newName) > 255) then exit('A table needs a name of up to 255 characters');
+  if not (newName[1] in ['A'..'Z', 'a'..'z', '_', #128..#255]) then exit('A table name starts with a letter or _');
+  for i := 1 to Length(newName) do
+    if not (newName[i] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', #128..#255]) then
+      exit('A table name has letters, digits, _ and . only');
+  { nothing that reads as a cell: A1, XFD5, R, C, R2C3 }
+  upper := UpperCase(newName);
+  letters := 0;
+  while (letters < Length(upper)) and (upper[letters + 1] in ['A'..'Z']) do Inc(letters);
+  if ((letters in [1..3]) and (letters < Length(upper)) and Digits(Copy(upper, letters + 1, MaxInt)))
+    or (upper = 'R') or (upper = 'C') then exit('That name reads as a cell address');
+  if (upper[1] = 'R') and (Pos('C', upper) > 0) and Digits(Copy(upper, 2, Pos('C', upper) - 2))
+    and Digits(Copy(upper, Pos('C', upper) + 1, MaxInt)) then exit('That name reads as a cell address');
+  if FindTable(newName, sh, k) and ((sh <> sheet) or (k <> index)) then exit('Another table has that name');
+  for i := 0 to FSheets.Count - 1 do
+    if TSheet(FSheets[i]).FindName(newName, g) then exit('A named range has that name');
+  m := TTableRenamer.Create;
+  try
+    m.Table := old;
+    m.NewTable := newName;
+    sheet.Layout.Tables[index].Name := newName;
+    Inc(sheet.Layout.TablesVersion);
+    RewriteTables(m, nil, sheet, index);
+    ForgetColumnFormulas;
+  finally
+    m.Free;
+  end;
+end;
+
 function TWorkbook.TableFormula(sheet: TSheet; cell: TCell; asRanges: Boolean): string;
 var
   m: TTableSpeller;
@@ -604,11 +763,6 @@ begin
     m.Free;
     SheetDirectory := old;
   end;
-end;
-
-procedure CollectFormula(cell: TCell; data: Pointer);
-begin
-  if cell.Formula <> nil then TList(data).Add(cell);
 end;
 
 { the formulas of the sheets given (nil: all) rewritten by m; only is the table a formula has to be in to count as inside }

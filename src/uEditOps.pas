@@ -36,6 +36,11 @@ function TableBelow(sh: TSheet; r, c: Integer): Integer;
 { makes it that row longer, before the cell is filled: the formatting of the row above comes down, and the formula
   of each column that has one in every row of the data }
 procedure ExtendTable(sh: TSheet; t, typedCol: Integer);
+{ the same to the right: typing beside a table, where its rows have nothing yet, adds a column }
+function TableBeside(sh: TSheet; r, c: Integer): Integer;
+procedure WidenTable(sh: TSheet; t: Integer);
+{ puts a totals row under the table, or takes it away.  '' or why it cannot be done. }
+function SetTableTotals(sh: TSheet; t: Integer; on_: Boolean): string;
 
 { Makes the cells of g a table called name.  Without a header row one is put in, the cells below moving down
   (g comes back as what the table covers).  '' or why it cannot be done. }
@@ -581,6 +586,107 @@ begin
     else if (lay.StyleIndex(last + 1, c) = 0) and (lay.StyleIndex(last, c) <> 0) then
       lay.SetStyle(last + 1, c, lay.StyleOf(last, c));
   end;
+end;
+
+function TableBeside(sh: TSheet; r, c: Integer): Integer;
+var
+  t, row: Integer;
+  cell: TCell;
+  m: TMerge;
+begin
+  Result := -1;
+  if sh.Layout.TableAt(r, c) >= 0 then exit;
+  for t := 0 to High(sh.Layout.Tables) do
+    with sh.Layout.Tables[t] do
+      if (C2 = c - 1) and (r >= R1) and (r <= R2 - Ord(Totals)) then
+      begin
+        for row := R1 to R2 do
+        begin
+          cell := sh.Find(row, c);
+          if (cell <> nil) and ((cell.Formula <> nil) or (cell.Raw <> '')) then exit;
+          if (sh.Layout.TableAt(row, c) >= 0) or sh.Layout.MergeAt(row, c, m) then exit;
+        end;
+        exit(t);
+      end;
+end;
+
+procedure WidenTable(sh: TSheet; t: Integer);
+var
+  lay: TSheetLayout;
+  cols: array of TTableColumn;
+  n: Integer;
+begin
+  lay := sh.Layout;
+  n := Length(lay.Tables[t].Columns);
+  cols := Copy(lay.Tables[t].Columns);
+  SetLength(cols, n + 1);
+  cols[n] := Default(TTableColumn);      { (named from its header cell by the workbook) }
+  lay.Tables[t].Columns := cols;
+  Inc(lay.Tables[t].C2);
+  Inc(lay.TablesVersion);
+end;
+
+function SetTableTotals(sh: TSheet; t: Integer; on_: Boolean): string;
+var
+  lay: TSheetLayout;
+  d: TTableDef;
+  r, c, i: Integer;
+  cell: TCell;
+  m: TMerge;
+  free, numbers: Boolean;
+  v: Double;
+  ref: TTableRef;
+  code: string;
+begin
+  Result := '';
+  lay := sh.Layout;
+  d := lay.Tables[t];
+  if d.Totals = on_ then exit;
+  if not on_ then
+  begin
+    for c := d.C1 to d.C2 do
+    begin
+      sh.Put(d.R2, c, '');
+      if lay.StyleIndex(d.R2, c) <> 0 then lay.SetStyle(d.R2, c, DefaultCellStyle);
+    end;
+    lay.Tables[t].Totals := False;
+    Dec(lay.Tables[t].R2);
+    Inc(lay.TablesVersion);
+    exit;
+  end;
+  r := d.R2 + 1;
+  if r > MaxRow then exit('There is no room below for a totals row');
+  free := True;
+  for c := d.C1 to d.C2 do
+  begin
+    cell := sh.Find(r, c);
+    if (cell <> nil) and ((cell.Formula <> nil) or (cell.Raw <> '')) then free := False;
+    if (lay.TableAt(r, c) >= 0) or lay.MergeAt(r, c, m) then free := False;
+  end;
+  if not free then
+  begin
+    Result := InsertCells(sh, NormRange(r, d.C1, r, d.C2), True);
+    if Result <> '' then exit;
+  end;
+  lay.Tables[t].Totals := True;
+  lay.Tables[t].R2 := r;
+  Inc(lay.TablesVersion);
+  { as Excel does: a word at the left, and the last column added up, or counted when it is not all numbers }
+  if d.C2 > d.C1 then sh.Put(r, d.C1, '''Total');
+  numbers := True;
+  for i := d.R1 + Ord(d.Header) to d.R2 do
+  begin
+    cell := sh.Find(i, d.C2);
+    if cell = nil then continue;
+    if cell.Formula <> nil then numbers := numbers and (cell.Val.Kind = vkNum)
+    else if cell.Raw <> '' then numbers := numbers and IsNumberLiteral(cell.Raw, v);
+  end;
+  if numbers then code := '109' else code := '103';
+  ref := Default(TTableRef);
+  ref.Table := d.Name;
+  ref.Col1 := d.Columns[d.C2 - d.C1].Name;
+  sh.Put(r, d.C2, '=SUBTOTAL(' + code + ';' + TableRefText(ref, ';') + ')');
+  if (d.R2 > d.R1) and (lay.StyleIndex(d.R2, d.C2) <> 0) then lay.SetStyle(r, d.C2, lay.StyleOf(d.R2, d.C2));
 end;
 
 function CanMakeTable(sh: TSheet; const g: TRange; hasHeader: Boolean): string;

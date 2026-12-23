@@ -261,6 +261,24 @@ begin
   Check((MakeTable(sh, g, True, 'Table3') = '') and (sh.Layout.Tables[2].R2 = 13), 'names alone get an empty row of data');
   b.SyncTables;
   SaveXlsx(b, dir + 'h.xlsx');
+  { settings: a totals row, another name, and back to plain cells }
+  Check(SetTableTotals(sh, 0, True) = '', 'a totals row');
+  Check((sh.Layout.Tables[0].R2 = 4) and (sh.Find(4, 1).Raw = '''Total') and (sh.Find(4, 2).Formula <> nil), 'added up');
+  sh.Put(20, 1, '=SUM(Table1[2025])+ROWS(Table2[#All])');
+  Check(b.RenameTable(sh, 0, 'Table2') <> '', 'not another table''s name');
+  Check((b.RenameTable(sh, 0, 'R2C3') <> '') and (b.RenameTable(sh, 0, 'my table') <> ''), 'nor a cell or a space');
+  Check((b.RenameTable(sh, 0, 'Fruit') = '') and (sh.Find(20, 1).Formula.Text = '=SUM(Fruit[2025])+ROWS(Table2[#All])'),
+    'renamed: ' + sh.Find(20, 1).Formula.Text);
+  SaveXlsx(b, dir + 'i.xlsx');
+  b.ConvertTable(sh, 0);
+  Check((Length(sh.Layout.Tables) = 2) and (sh.Find(20, 1).Formula.Text = '=SUM($B$2:$B$3)+ROWS(Table2[#All])'),
+    'converted: ' + sh.Find(20, 1).Formula.Text);
+  calc := TCalc.CreateBook(b);
+  calc.Recalc;
+  Check(Num(sh, 20, 1) = 13, 'and they still add up: ' + FloatToStr(Num(sh, 20, 1)));
+  Check((SetTableTotals(sh, 0, True) = '') and (SetTableTotals(sh, 0, False) = '') and (sh.Layout.Tables[0].R2 = 8),
+    'a totals row on and off again');
+  SaveXlsx(b, dir + 'j.xlsx');
 
 
   WriteLn(total - bad, '/', total, ' checks passed');
