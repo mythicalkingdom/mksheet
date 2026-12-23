@@ -70,6 +70,19 @@ begin
   s := Block(out_, d);
 end;
 
+{ one filter on the labels or the values of a row field }
+procedure Cond(const field: string; byValue: Boolean; op: TPivotOp; const a, bb: string);
+begin
+  SetLength(d.Conds, 1);
+  d.Conds[0] := Default(TPivotCond);
+  d.Conds[0].Field := field;
+  d.Conds[0].ByValue := byValue;
+  d.Conds[0].Op := op;
+  d.Conds[0].A := a;
+  d.Conds[0].B := bb;
+  Make(field, '', pfSum, '');
+end;
+
 var
   left: TPivotDef;
   lo, o: string;
@@ -140,6 +153,25 @@ begin
   d.SR2 := 7;
   for k := 8 to 13 do
     for j := 1 to 3 do data.Remove(k, j);
+
+  { filters on labels and on values }
+  Make('Region', '', pfSum, '');
+  Check(s = 'Region|Sum of Qty/North|9/South|6/(blank)|10/Grand total|25/', 'unfiltered: ' + s);
+  Cond('Region', False, poBegins, 'no', '');
+  Check(s = 'Region|Sum of Qty/North|9/Grand total|9/', 'label begins: ' + s);
+  Cond('Region', False, poNotContains, 'ORT', '');
+  Check(s = 'Region|Sum of Qty/South|6/(blank)|10/Grand total|16/', 'label does not contain: ' + s);
+  Cond('Region', False, poLess, 'p', '');
+  Check(s = 'Region|Sum of Qty/North|9/Grand total|9/', 'label before: ' + s);
+  Cond('Region', True, poGreater, '8', '');
+  Check(s = 'Region|Sum of Qty/North|9/(blank)|10/Grand total|19/', 'value greater: ' + s);
+  Cond('Region', True, poBetween, '6', '9');
+  Check(s = 'Region|Sum of Qty/North|9/South|6/Grand total|15/', 'value between: ' + s);
+  Cond('Region', True, poTop, '1', '');
+  Check(s = 'Region|Sum of Qty/(blank)|10/Grand total|10/', 'top 1: ' + s);
+  Cond('Region', True, poBottom, '2', '');
+  Check(s = 'Region|Sum of Qty/North|9/South|6/Grand total|15/', 'bottom 2: ' + s);
+  d.Conds := nil;
 
   { grouped by date: 2024 and 2025, one row with no date }
   data.Put(1, 4, '''When');

@@ -830,6 +830,10 @@ begin
 end;
 
 const
+  OdsCondOps: array[TPivotOp] of string = ('equals', 'not-equals', 'greater', 'greater-equal', 'less', 'less-equal',
+    'between', 'not-between', 'begins', 'not-begins', 'ends', 'not-ends', 'contains', 'not-contains', 'top', 'bottom');
+
+const
   OdsPivotFuncs: array[TPivotFunc] of string = ('sum', 'count', 'average', 'min', 'max');
 
 { pivot tables, as ODF's data pilot tables }
@@ -849,8 +853,20 @@ var
   end;
 
   function Choices(const d: TPivotDef): string;
+  var
+    k: Integer;
+    n: string;
   begin
     Result := '';
+    { filters on labels and values: other programs have no use for these }
+    for k := 0 to High(d.Conds) do
+    begin
+      n := ' mk:cond' + IntToStr(k + 1);
+      Result := Result + n + '="' + OdsCondOps[d.Conds[k].Op] + '"' + n + '-field="' + XmlEsc(PivotBase(d.Conds[k].Field)) + '"' +
+        n + '-part="' + IntToStr(Ord(PivotPart(d.Conds[k].Field))) + '"' + n + '-a="' + XmlEsc(d.Conds[k].A) + '"' +
+        n + '-b="' + XmlEsc(d.Conds[k].B) + '"';
+      if d.Conds[k].ByValue then Result := Result + n + '-value="' + IntToStr(d.Conds[k].Value) + '"';
+    end;
     if d.HideZero then Result := ' mk:hide-zero="true"';
     if d.Sort = psSmallest then Result := Result + ' mk:sort="ascending"'
     else if d.Sort = psLargest then Result := Result + ' mk:sort="descending"';
@@ -2820,6 +2836,8 @@ end;
 { the AutoFilter ranges of the workbook }
 procedure ReadPivotTables(book: TWorkbook; ss: TDOMNode);
 var
+  cond: TPivotCond;
+  op: TPivotOp;
   list, t, src, f, filt: TDOMNode;
   d: TPivotDef;
   home, i, r2, c2, n: Integer;
@@ -2909,6 +2927,21 @@ begin
       d := Default(TPivotDef);
       d.Name := Attr(t, 'table:name');
       d.HideZero := Attr(t, 'mk:hide-zero') = 'true';
+      n := 1;
+      while Attr(t, 'mk:cond' + IntToStr(n)) <> '' do
+      begin
+        s := 'mk:cond' + IntToStr(n);
+        cond := Default(TPivotCond);
+        for op := Low(TPivotOp) to High(TPivotOp) do
+          if OdsCondOps[op] = Attr(t, s) then cond.Op := op;
+        cond.Field := PivotGrouped(Attr(t, s + '-field'), TPivotPart(EnsureRange(StrToIntDef(Attr(t, s + '-part'), 0), 0, Ord(High(TPivotPart)))));
+        cond.A := Attr(t, s + '-a');
+        cond.B := Attr(t, s + '-b');
+        cond.ByValue := Attr(t, s + '-value') <> '';
+        cond.Value := StrToIntDef(Attr(t, s + '-value'), 0);
+        Insert(cond, d.Conds, Length(d.Conds));
+        Inc(n);
+      end;
       if Attr(t, 'mk:sort') = 'ascending' then d.Sort := psSmallest
       else if Attr(t, 'mk:sort') = 'descending' then d.Sort := psLargest;
       if Range(Attr(src, 'table:cell-range-address'), i, d.SR1, d.SC1, d.SR2, d.SC2) then

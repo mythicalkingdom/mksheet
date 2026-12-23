@@ -54,24 +54,68 @@ begin
   Result := v;
 end;
 
-{ "does not equal 0", as set in Excel, or the narrow "not between" that is written here }
-function IsZeroFilter(filters: TDOMNode): Boolean;
+const
+  { marks a table that leaves out zero lines though its one value filter is another }
+  PivotZeroExt = '{6D6B6361-6C63-4E5A-8000-000000000001}';
+
+  { the filter types of the format, label then value, in the order of TPivotOp ('' none) }
+  LabelFilterTypes: array[TPivotOp] of string = ('captionEqual', 'captionNotEqual', 'captionGreaterThan',
+    'captionGreaterThanOrEqual', 'captionLessThan', 'captionLessThanOrEqual', 'captionBetween', 'captionNotBetween',
+    'captionBeginsWith', 'captionNotBeginsWith', 'captionEndsWith', 'captionNotEndsWith', 'captionContains',
+    'captionNotContains', '', '');
+  ValueFilterTypes: array[TPivotOp] of string = ('valueEqual', 'valueNotEqual', 'valueGreaterThan',
+    'valueGreaterThanOrEqual', 'valueLessThan', 'valueLessThanOrEqual', 'valueBetween', 'valueNotBetween',
+    '', '', '', '', '', '', 'count', 'count');
+
+{ one filter of a table as a condition on the field named; False when it is of a kind mkcalc does not have }
+function ReadCond(f: TDOMNode; const field: string; out cond: TPivotCond): Boolean;
 var
-  list: TList;
-  f: TDOMNode;
   kind: string;
+  op: TPivotOp;
+  col, e: TDOMNode;
+  list: TList;
 begin
-  list := NodeChildren(filters, 'filter');
-  Result := list.Count = 1;
-  if Result then
+  cond := Default(TPivotCond);
+  cond.Field := field;
+  kind := Attr(f, 'type');
+  Result := False;
+  if kind = '' then exit;
+  for op := Low(TPivotOp) to High(TPivotOp) do
+    if (LabelFilterTypes[op] = kind) or (ValueFilterTypes[op] = kind) then
+    begin
+      Result := True;
+      cond.Op := op;
+      cond.ByValue := ValueFilterTypes[op] = kind;
+      break;
+    end;
+  if not Result then exit;
+  cond.Value := StrToIntDef(Attr(f, 'iMeasureFld'), 0);
+  cond.A := Attr(f, 'stringValue1');
+  cond.B := Attr(f, 'stringValue2');
+  col := Child(Child(f, 'autoFilter'), 'filterColumn');
+  if kind = 'count' then
   begin
-    f := TDOMNode(list[0]);
-    kind := Attr(f, 'type');
-    Result := (StrToIntDef(Attr(f, 'iMeasureFld'), 0) = 0) and
-      (((kind = 'valueNotEqual') and (Attr(f, 'stringValue1') = '0')) or
-       ((kind = 'valueNotBetween') and (Attr(f, 'stringValue1') = '-' + PivotNearZero) and (Attr(f, 'stringValue2') = PivotNearZero)));
+    e := Child(col, 'top10');
+    if (e = nil) or (Attr(e, 'percent') = '1') then exit(False);
+    cond.A := Attr(e, 'val');
+    if Attr(e, 'top') = '0' then cond.Op := poBottom else cond.Op := poTop;
+  end
+  else if cond.ByValue and (cond.A = '') and (Child(col, 'customFilters') <> nil) then
+  begin
+    { Excel keeps the figures of a value filter here only }
+    list := NodeChildren(Child(col, 'customFilters'), 'customFilter');
+    if list.Count > 0 then cond.A := Attr(TDOMNode(list[0]), 'val');
+    if list.Count > 1 then cond.B := Attr(TDOMNode(list[1]), 'val');
+    list.Free;
   end;
-  list.Free;
+end;
+
+{ "does not equal 0", as set in Excel, or the narrow "not between" that is written here }
+function IsZeroCond(const cond: TPivotCond): Boolean;
+begin
+  Result := cond.ByValue and (cond.Value = 0) and
+    (((cond.Op = poNotEquals) and (cond.A = '0')) or
+     ((cond.Op = poNotBetween) and (cond.A = '-' + PivotNearZero) and (cond.B = PivotNearZero)));
 end;
 
 { whether a sort scope names the first of the values }
@@ -104,6 +148,7 @@ end;
 { one pivot table; why it cannot be used, or '' with def filled and home its sheet }
 function ReadPivot(book: TWorkbook; pt, cache: TXMLDocument; const tables: TTableRefs; out def: TPivotDef): string;
 var
+  cond: TPivotCond;
   home, holder: TSheet;
   root, e, src, pf, items, it: TDOMNode;
   fields, pfields, list, ilist: TList;
@@ -200,13 +245,6 @@ begin
   e := Child(root, 'location');
   if (e = nil) or not ParseArea(Attr(e, 'ref'), r1, c1, r2, c2) then exit('no place on its sheet');
   def.R := r1; def.C := c1; def.Rows := r2 - r1 + 1; def.Cols := c2 - c1 + 1;
-  { the one filter read is "leave out what totals zero" }
-  if Child(root, 'filters') <> nil then
-  begin
-    if not IsZeroFilter(Child(root, 'filters')) then exit('label or value filters');
-    def.HideZero := True;
-  end;
-
   ours := PivotFieldNames(book[sheet], def.SR1, def.SC1, def.SR2, def.SC2);
   fields := NodeChildren(Child(cache.DocumentElement, 'cacheFields'), 'cacheField');
   pfields := NodeChildren(Child(root, 'pivotFields'), 'pivotField');
@@ -272,6 +310,37 @@ begin
     if Result <> '' then exit;
     if (dataCount > 1) and (Attr(root, 'dataOnRows') = '1') then exit('several values as rows');
 
+    { the filters on labels and on values; "not zero" on the innermost row field is a setting of the table }
+    if Child(root, 'filters') <> nil then
+    begin
+      ilist := NodeChildren(Child(root, 'filters'), 'filter');
+      try
+        for n := 0 to ilist.Count - 1 do
+        begin
+          x := StrToIntDef(Attr(TDOMNode(ilist[n]), 'fld'), -1);
+          if (x < 0) or (x > High(ours)) or (ours[x] = '') then exit('label or value filters on fields it does not group by');
+          if not ReadCond(TDOMNode(ilist[n]), ours[x], cond) then exit('date, percent or sum filters');
+          if (cond.Value < 0) or (cond.Value >= dataCount) then exit('a filter on an unknown value');
+          if IsZeroCond(cond) and (Length(def.RowFields) > 0) and (cond.Field = def.RowFields[High(def.RowFields)]) then
+            def.HideZero := True
+          else
+          begin
+            SetLength(def.Conds, Length(def.Conds) + 1);
+            def.Conds[High(def.Conds)] := cond;
+          end;
+        end;
+      finally
+        ilist.Free;
+      end;
+    end;
+
+    e := Child(Child(root, 'extLst'), 'ext');
+    while e <> nil do
+    begin
+      if (e.NodeType = ELEMENT_NODE) and (Attr(e, 'uri') = PivotZeroExt) then def.HideZero := True;
+      e := e.NextSibling;
+    end;
+
     { the items left out, and the filters' own choice }
     for i := 0 to pfields.Count - 1 do
     begin
@@ -301,7 +370,8 @@ begin
             if PivotPart(ours[i]) = ppYear then shared.Add(Attr(it, 'v')) else shared.Add(IntToStr(shared.Count));
           it := it.NextSibling;
         end;
-        if shared.Count > 1 then begin shared[0] := #0; shared[shared.Count - 1] := #0; end;
+        { the first group holds the rows with no date }
+        if shared.Count > 1 then begin shared[0] := ''; shared[shared.Count - 1] := #0; end;
         e := nil;
       end
       else e := Child(TDOMNode(fields[i]), 'sharedItems');
@@ -452,6 +522,7 @@ var
   keys: array of string;          { the fields of the cache as ours are named: the data's, then further date parts }
   baseOf: array of Integer;       { the data column a field is of }
   firstDay, lastDay: array of Double;
+  word: string;
   derived: string;
   part: TPivotPart;
   items: array of TStringList;
@@ -558,6 +629,129 @@ var
       end;
     if values then begin Result := Result + '<field x="-2"/>'; Inc(count); end;
     if count > 0 then Result := '<' + tag + ' count="' + IntToStr(count) + '">' + Result + '</' + tag + '>';
+  end;
+
+  { the filters on labels and values, and "leave out what totals zero" as a filter on the innermost row field }
+  function FiltersXml: string;
+  var
+    k, fld, id: Integer;
+    c: TPivotCond;
+    zeroDone: Boolean;
+
+    function Custom(const op, val: string): string;
+    begin
+      Result := '<customFilter';
+      if op <> '' then Result := Result + ' operator="' + op + '"';
+      Result := Result + ' val="' + XmlEsc(val) + '"/>';
+    end;
+
+    { * and ? stand for themselves }
+    function Plain(const s: string): string;
+    begin
+      Result := StringReplace(StringReplace(StringReplace(s, '~', '~~', [rfReplaceAll]), '*', '~*', [rfReplaceAll]),
+        '?', '~?', [rfReplaceAll]);
+    end;
+
+    procedure Add(const c: TPivotCond);
+    var
+      kind, a, b, body, strings: string;
+      x: Double;
+    begin
+      a := c.A;
+      b := c.B;
+      if c.ByValue then
+      begin
+        kind := ValueFilterTypes[c.Op];
+        if PivotNumber(c.A, x) then a := NumToRaw(x);
+        if PivotNumber(c.B, x) then b := NumToRaw(x);
+      end
+      else kind := LabelFilterTypes[c.Op];
+      if kind = '' then exit;
+      strings := ' stringValue1="' + XmlEsc(a) + '"';
+      if c.Op in [poBetween, poNotBetween] then strings := strings + ' stringValue2="' + XmlEsc(b) + '"';
+      case c.Op of
+        poEquals: if c.ByValue then body := Custom('', a) else body := Custom('', Plain(a));
+        poNotEquals: if c.ByValue then body := Custom('notEqual', a) else body := Custom('notEqual', Plain(a));
+        poGreater: body := Custom('greaterThan', a);
+        poGreaterEq: body := Custom('greaterThanOrEqual', a);
+        poLess: body := Custom('lessThan', a);
+        poLessEq: body := Custom('lessThanOrEqual', a);
+        poBetween: body := Custom('greaterThanOrEqual', a) + Custom('lessThanOrEqual', b);
+        poNotBetween: body := Custom('lessThan', a) + Custom('greaterThan', b);
+        poBegins: body := Custom('', Plain(a) + '*');
+        poNotBegins: body := Custom('notEqual', Plain(a) + '*');
+        poEnds: body := Custom('', '*' + Plain(a));
+        poNotEnds: body := Custom('notEqual', '*' + Plain(a));
+        poContains: body := Custom('', '*' + Plain(a) + '*');
+        poNotContains: body := Custom('notEqual', '*' + Plain(a) + '*');
+      end;
+      if c.Op in [poTop, poBottom] then
+      begin
+        body := '<top10 val="' + XmlEsc(a) + '" filterVal="' + XmlEsc(a) + '"';
+        if c.Op = poBottom then body := body + ' top="0"';
+        body := body + '/>';
+        strings := '';
+      end
+      else if c.Op = poBetween then body := '<customFilters and="1">' + body + '</customFilters>'
+      else body := '<customFilters>' + body + '</customFilters>';
+      Inc(id);
+      Result := Result + '<filter fld="' + IntToStr(fld) + '" type="' + kind + '" evalOrder="-1" id="' + IntToStr(id) + '"';
+      if c.ByValue then Result := Result + ' iMeasureFld="' + IntToStr(c.Value) + '"';
+      Result := Result + strings + '><autoFilter ref="A1"><filterColumn colId="0">' + body + '</filterColumn></autoFilter></filter>';
+    end;
+
+  begin
+    Result := '';
+    id := 0;
+    zeroDone := False;
+    for k := 0 to High(def.Conds) do
+    begin
+      fld := FieldAt(def.Conds[k].Field);
+      if (fld < 0) or not (InList(def.RowFields, def.Conds[k].Field) or InList(def.ColFields, def.Conds[k].Field)) then continue;
+      if not def.Conds[k].ByValue and (PivotPart(def.Conds[k].Field) <> ppNone) then continue;
+      Add(def.Conds[k]);
+      { a field takes one filter on values: that one stands for "not zero" too }
+      if def.Conds[k].ByValue and (Length(def.RowFields) > 0) and (def.Conds[k].Field = def.RowFields[High(def.RowFields)]) then
+        zeroDone := True;
+    end;
+    if def.HideZero and not zeroDone and (Length(def.RowFields) > 0) then
+    begin
+      fld := FieldAt(def.RowFields[High(def.RowFields)]);
+      if fld >= 0 then
+      begin
+        { not "does not equal 0": Excel keeps what money leaves when it cancels out, such as -1E-10 }
+        c := Default(TPivotCond);
+        c.ByValue := True;
+        c.Op := poNotBetween;
+        c.A := '-' + PivotNearZero;
+        c.B := PivotNearZero;
+        Inc(id);
+        Result := Result + '<filter fld="' + IntToStr(fld) + '" type="valueNotBetween" evalOrder="-1" id="' + IntToStr(id) +
+          '" iMeasureFld="0" stringValue1="' + c.A + '" stringValue2="' + c.B + '"><autoFilter ref="A1"><filterColumn colId="0">' +
+          '<customFilters>' + Custom('lessThan', c.A) + Custom('greaterThan', c.B) + '</customFilters></filterColumn></autoFilter></filter>';
+      end;
+    end;
+    if Result <> '' then Result := '<filters count="' + IntToStr(id) + '">' + Result + '</filters>';
+  end;
+
+  function ZeroDisplaced: Boolean;
+  var
+    k: Integer;
+  begin
+    Result := False;
+    for k := 0 to High(def.Conds) do
+      if def.Conds[k].ByValue and (Length(def.RowFields) > 0) and (def.Conds[k].Field = def.RowFields[High(def.RowFields)]) then exit(True);
+  end;
+
+  { whether a field has filters of both kinds, which the file has to say is allowed }
+  function TwoKinds: Boolean;
+  var
+    j, k: Integer;
+  begin
+    Result := False;
+    for j := 0 to High(def.Conds) do
+      for k := 0 to High(def.Conds) do
+        if (def.Conds[j].Field = def.Conds[k].Field) and (def.Conds[j].ByValue <> def.Conds[k].ByValue) then exit(True);
   end;
 
 begin
@@ -685,7 +879,7 @@ begin
       XmlEsc(def.Name) + '" cacheId="' + IntToStr(cacheId) + '" applyNumberFormats="0" applyBorderFormats="0" applyFontFormats="0" ' +
       'applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="1" dataCaption="Values" updatedVersion="3" ' +
       'minRefreshableVersion="3" createdVersion="3" useAutoFormatting="1" itemPrintTitles="1" indent="0" compact="0" compactData="0" ' +
-      'outline="0" outlineData="0" multipleFieldFilters="0"><location ref="' + ColLetters(def.C) + IntToStr(top) + ':' +
+      'outline="0" outlineData="0" multipleFieldFilters="' + IntToStr(Ord(TwoKinds)) + '"><location ref="' + ColLetters(def.C) + IntToStr(top) + ':' +
       ColLetters(def.C + Max(1, def.Cols) - 1) + IntToStr(top + Max(2, def.Rows) - 1) + '" firstHeaderRow="1" firstDataRow="1" firstDataCol="' +
       IntToStr(Max(1, Length(def.RowFields))) + '"' + s + '/><pivotFields count="' + IntToStr(Length(keys)) + '">');
     for i := 0 to High(keys) do
@@ -723,6 +917,16 @@ begin
           for f := 0 to High(hide) do
             if (j > 0) and (j < n - 1) and (((PivotPart(keys[i]) = ppYear) and (hide[f] = IntToStr(y + j - 1))) or
                ((PivotPart(keys[i]) <> ppYear) and (hide[f] = IntToStr(j)))) then s := ' h="1"';
+          { Excel takes no filter on the labels of grouped dates: what it leaves out is unticked instead }
+          for f := 0 to High(def.Conds) do
+            if (def.Conds[f].Field = keys[i]) and not def.Conds[f].ByValue then
+            begin
+              if j = 0 then word := ''
+              else if PivotPart(keys[i]) = ppYear then word := IntToStr(y + j - 1)
+              else word := IntToStr(j);
+              if (j < n - 1) and not PivotGroupPasses(def.Conds[f], word) then s := ' h="1"';
+            end;
+          f := -1;
           o.WriteString('<item' + s + ' x="' + IntToStr(j) + '"/>');
         end;
       end
@@ -772,13 +976,9 @@ begin
       o.WriteString(' baseField="0" baseItem="0"/>');
     end;
     o.WriteString('</dataFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showLastColumn="1"/>');
-    { lines that total zero: a filter on the values of the innermost row field }
-    if def.HideZero and (Length(def.RowFields) > 0) and (FieldAt(def.RowFields[High(def.RowFields)]) >= 0) then
-      { not "does not equal 0": Excel keeps what money leaves when it cancels out, such as -1E-10 }
-      o.WriteString('<filters count="1"><filter fld="' + IntToStr(FieldAt(def.RowFields[High(def.RowFields)])) +
-        '" type="valueNotBetween" evalOrder="-1" id="1" iMeasureFld="0" stringValue1="-' + PivotNearZero + '" stringValue2="' + PivotNearZero +
-        '"><autoFilter ref="A1"><filterColumn colId="0"><customFilters><customFilter operator="lessThan" val="-' + PivotNearZero +
-        '"/><customFilter operator="greaterThan" val="' + PivotNearZero + '"/></customFilters></filterColumn></autoFilter></filter></filters>');
+    o.WriteString(FiltersXml);
+    { "not zero" is a filter on values too, and a field takes one: noted beside it when the field has another }
+    if def.HideZero and ZeroDisplaced then o.WriteString('<extLst><ext uri="' + PivotZeroExt + '"/></extLst>');
     o.WriteString('</pivotTableDefinition>');
     tableXml := o.DataString;
   finally

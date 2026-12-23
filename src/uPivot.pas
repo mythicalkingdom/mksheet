@@ -47,6 +47,10 @@ function PivotCaption(const field: string): string;
 function PivotItemText(sh: TSheet; r, c: Integer; const field: string): string;
 { how an item reads: 'Jan', 'Qtr1' }
 function PivotItemLabel(const field, item: string): string;
+{ a typed figure, date or percentage as its number }
+function PivotNumber(const s: string; out x: Double): Boolean;
+{ whether an item of a grouped field (the number of its year, quarter or month; '' none) passes a filter on labels }
+function PivotGroupPasses(const cond: TPivotCond; const item: string): Boolean;
 { whether the column of the data holds dates }
 function PivotHasDates(sh: TSheet; const def: TPivotDef; const field: string): Boolean;
 procedure PivotItems(sh: TSheet; const def: TPivotDef; const field: string; list: TStrings);
@@ -61,7 +65,7 @@ procedure PivotClear(sh: TSheet; const def: TPivotDef);
 
 implementation
 
-uses Math, uLimits, uFilter, uCellFmt, uFormula, uDates, uNumFmt;
+uses Math, uLimits, uFilter, uCellFmt, uFormula, uDates, uNumFmt, uCsv;
 
 function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
 var
@@ -333,6 +337,226 @@ begin
   for i := 0 to levels - 1 do Result := Result + AnsiLowerCase(items[i]) + #1;
 end;
 
+function PivotNumber(const s: string; out x: Double): Boolean;
+var
+  raw, fmt: string;
+  fs: TFormatSettings;
+begin
+  x := 0;
+  if Trim(s) = '' then exit(False);
+  raw := EntryToRaw(Trim(s), True, False, fmt);
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  Result := (raw <> '') and (raw[1] <> '''') and TryStrToFloat(raw, x, fs);
+end;
+
+function Compares(op: TPivotOp; x, a, b: Double): Boolean;
+var
+  eps: Double;
+begin
+  { sums of money do not come out to the last bit }
+  eps := 1e-7;
+  case op of
+    poEquals: Result := Abs(x - a) < eps;
+    poNotEquals: Result := Abs(x - a) >= eps;
+    poGreater: Result := x > a + eps;
+    poGreaterEq: Result := x > a - eps;
+    poLess: Result := x < a - eps;
+    poLessEq: Result := x < a + eps;
+    poBetween: Result := (x > Min(a, b) - eps) and (x < Max(a, b) + eps);
+    poNotBetween: Result := (x <= Min(a, b) - eps) or (x >= Max(a, b) + eps);
+  else
+    Result := True;
+  end;
+end;
+
+{ whether an item passes a filter on labels; isNum: x is the number it stands for, compared as such }
+function ItemPasses(const cond: TPivotCond; const item: string; isNum: Boolean; x: Double): Boolean;
+var
+  text, a: string;
+  na, nb: Double;
+  i: Integer;
+
+  { 'Mar' and 'Qtr2' stand for their numbers in a grouped field }
+  function Operand(const s: string; out v: Double): Boolean;
+  var
+    k: Integer;
+    t: string;
+  begin
+    t := Trim(s);
+    if PivotPart(cond.Field) = ppMonth then
+      for k := 1 to 12 do
+        if SameText(Copy(t, 1, 3), PivotMonths[k]) then begin v := k; exit(True); end;
+    if (PivotPart(cond.Field) = ppQuarter) and SameText(Copy(t, 1, 3), 'Qtr') then t := Copy(t, 4, MaxInt);
+    Result := PivotNumber(t, v);
+  end;
+
+begin
+  text := AnsiLowerCase(PivotItemLabel(cond.Field, item));
+  a := AnsiLowerCase(cond.A);
+  case cond.Op of
+    poBegins: Result := Copy(text, 1, Length(a)) = a;
+    poNotBegins: Result := Copy(text, 1, Length(a)) <> a;
+    poEnds: Result := Copy(text, Length(text) - Length(a) + 1, MaxInt) = a;
+    poNotEnds: Result := Copy(text, Length(text) - Length(a) + 1, MaxInt) <> a;
+    poContains: Result := Pos(a, text) > 0;
+    poNotContains: Result := Pos(a, text) = 0;
+    poTop, poBottom: Result := True;
+  else
+    if isNum and Operand(cond.A, na) then
+    begin
+      if not Operand(cond.B, nb) then nb := na;
+      Result := Compares(cond.Op, x, na, nb);
+    end
+    else
+    begin
+      { by the alphabet; an empty item is neither before nor after anything }
+      if (item = '') and not (cond.Op in [poEquals, poNotEquals]) then exit(False);
+      i := AnsiCompareText(text, a);
+      case cond.Op of
+        poEquals: Result := i = 0;
+        poNotEquals: Result := i <> 0;
+        poGreater: Result := i > 0;
+        poGreaterEq: Result := i >= 0;
+        poLess: Result := i < 0;
+        poLessEq: Result := i <= 0;
+        poBetween: Result := (i >= 0) and (AnsiCompareText(text, AnsiLowerCase(cond.B)) <= 0);
+      else
+        Result := (i < 0) or (AnsiCompareText(text, AnsiLowerCase(cond.B)) > 0);
+      end;
+    end;
+  end;
+end;
+
+function PivotGroupPasses(const cond: TPivotCond; const item: string): Boolean;
+var
+  x: Double;
+  isNum: Boolean;
+begin
+  isNum := PivotNumber(item, x);
+  Result := ItemPasses(cond, item, isNum, x);
+end;
+
+{ whether the item of row r passes a filter on labels.  Numbers and dates are compared as such. }
+function LabelPasses(sh: TSheet; r, c: Integer; const cond: TPivotCond): Boolean;
+var
+  item: string;
+  x: Double;
+  cell: TCell;
+begin
+  item := PivotItemText(sh, r, c, cond.Field);
+  if PivotPart(cond.Field) <> ppNone then exit(PivotGroupPasses(cond, item));
+  cell := sh.Find(r, c);
+  x := 0;
+  Result := ItemPasses(cond, item, (cell <> nil) and CellNumber(cell, x), x);
+end;
+
+type
+  { what a value filter adds up for one item among its neighbours }
+  TTally = class
+    Parent: string;
+    Sum, Low, High, Total: Double;
+    Numbers, Filled: Integer;
+    Keep: Boolean;
+  end;
+
+function TallyByParent(a, b: Pointer): Integer;
+begin
+  Result := CompareStr(TTally(a).Parent, TTally(b).Parent);
+  if Result = 0 then
+    if TTally(a).Total > TTally(b).Total then Result := -1
+    else if TTally(a).Total < TTally(b).Total then Result := 1;
+end;
+
+{ leaves in rows[0..count-1] only those whose item of the field passes: each item is judged by what it totals within
+  the items of the fields before it (fields, cols: the axis; level: the field's place in it) }
+procedure ValueFilter(src: TSheet; const def: TPivotDef; const cond: TPivotCond; const fields: array of string;
+  const cols: array of Integer; level, valueCol: Integer; var rows: array of Integer; var count: Integer);
+var
+  seen: TStringList;
+  list: TList;
+  t: TTally;
+  i, k, p, n, rank, kept: Integer;
+  parent, key: string;
+  a, b, d: Double;
+  cell: TCell;
+  of_: array of TTally;
+begin
+  if not PivotNumber(cond.A, a) then exit;
+  if not PivotNumber(cond.B, b) then b := a;
+  seen := TStringList.Create;
+  list := TList.Create;
+  try
+    seen.Sorted := True;
+    seen.CaseSensitive := True;
+    SetLength(of_, count);
+    for i := 0 to count - 1 do
+    begin
+      parent := '';
+      for k := 0 to level - 1 do parent := parent + AnsiLowerCase(PivotItemText(src, rows[i], cols[k], fields[k])) + #1;
+      key := parent + AnsiLowerCase(PivotItemText(src, rows[i], cols[level], fields[level]));
+      if seen.Find(key, p) then t := TTally(seen.Objects[p])
+      else
+      begin
+        t := TTally.Create;
+        t.Parent := parent;
+        seen.AddObject(key, t);
+        list.Add(t);
+      end;
+      of_[i] := t;
+      cell := src.Find(rows[i], valueCol);
+      if (cell = nil) or (cell.Raw = '') then continue;
+      Inc(t.Filled);
+      if not CellNumber(cell, d) then continue;
+      if (t.Numbers = 0) or (d < t.Low) then t.Low := d;
+      if (t.Numbers = 0) or (d > t.High) then t.High := d;
+      t.Sum := t.Sum + d;
+      Inc(t.Numbers);
+    end;
+    for i := 0 to list.Count - 1 do
+    begin
+      t := TTally(list[i]);
+      case def.Values[cond.Value].Func of
+        pfSum: t.Total := t.Sum;
+        pfCount: t.Total := t.Filled;
+        pfAverage: if t.Numbers > 0 then t.Total := t.Sum / t.Numbers;
+        pfMin: t.Total := t.Low;
+      else
+        t.Total := t.High;
+      end;
+      t.Keep := Compares(cond.Op, t.Total, a, b);
+    end;
+    if cond.Op in [poTop, poBottom] then
+    begin
+      { the largest (or smallest) of each parent; those level with the last one kept stay too }
+      list.Sort(@TallyByParent);
+      n := Max(0, Trunc(a));
+      i := 0;
+      while i < list.Count do
+      begin
+        k := i;
+        while (k + 1 < list.Count) and (TTally(list[k + 1]).Parent = TTally(list[i]).Parent) do Inc(k);
+        for rank := 0 to k - i do
+        begin
+          if cond.Op = poTop then p := i + rank else p := k - rank;
+          t := TTally(list[p]);
+          if rank < n then begin t.Keep := True; d := t.Total; end
+          else t.Keep := (n > 0) and (Abs(t.Total - d) < 1e-7);
+        end;
+        i := k + 1;
+      end;
+    end;
+    kept := 0;
+    for i := 0 to count - 1 do
+      if of_[i].Keep then begin rows[kept] := rows[i]; Inc(kept); end;
+    count := kept;
+  finally
+    for i := 0 to list.Count - 1 do TObject(list[i]).Free;
+    list.Free;
+    seen.Free;
+  end;
+end;
+
 function PivotCompute(book: TWorkbook; const def: TPivotDef; out grid: TPivotGrid): string;
 var
   src: TSheet;
@@ -347,6 +571,8 @@ var
   cell: TCell;
   d: Double;
   keep: Boolean;
+  take: array of Integer;
+  taken: Integer;
   items: array of string;
 
   procedure Column(var cols: array of Integer; k: Integer; const field: string);
@@ -581,6 +807,9 @@ begin
       if def.Filters[i].Hidden = '' then hidden[i].Add('');
       if def.Filters[i].Hidden = PivotAllItems then hidden[i].Clear;
     end;
+    { the rows that pass: first the items left out, then the filters on labels, then those on values }
+    SetLength(take, def.SR2 - def.SR1);
+    taken := 0;
     for r := def.SR1 + 1 to def.SR2 do
     begin
       { a row with nothing in it is no data }
@@ -593,7 +822,27 @@ begin
       for i := 0 to High(def.Filters) do
         for k := 0 to hidden[i].Count - 1 do
           if AnsiSameText(hidden[i][k], PivotItemText(src, r, filterCols[i], def.Filters[i].Field)) then keep := False;
-      if not keep then Continue;
+      for i := 0 to High(def.Conds) do
+        if keep and not def.Conds[i].ByValue then
+        begin
+          k := FieldColumn(names, def, def.Conds[i].Field);
+          if (k > 0) and not LabelPasses(src, r, k, def.Conds[i]) then keep := False;
+        end;
+      if keep then begin take[taken] := r; Inc(taken); end;
+    end;
+    { outer fields first, so that an inner one is judged within what is left of them }
+    for level := 0 to Max(nr, nc) - 1 do
+      for i := 0 to High(def.Conds) do
+        if def.Conds[i].ByValue and (def.Conds[i].Value >= 0) and (def.Conds[i].Value < nv) then
+        begin
+          if (level < nr) and SameText(def.Conds[i].Field, def.RowFields[level]) then
+            ValueFilter(src, def, def.Conds[i], def.RowFields, rowCols, level, valCols[def.Conds[i].Value], take, taken);
+          if (level < nc) and SameText(def.Conds[i].Field, def.ColFields[level]) then
+            ValueFilter(src, def, def.Conds[i], def.ColFields, colCols, level, valCols[def.Conds[i].Value], take, taken);
+        end;
+    for line := 0 to taken - 1 do
+    begin
+      r := take[line];
       items := nil;
       if nr > 0 then begin Group(rowCols, def.RowFields, r, rowSeen, rowGroups, g); items := g.Items; end;
       if nc > 0 then Group(colCols, def.ColFields, r, colSeen, colGroups, g);

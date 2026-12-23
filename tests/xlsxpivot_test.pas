@@ -77,17 +77,61 @@ begin
   d.Filters := nil; SetLength(d.Filters, 1);        { a list of its own: the table above keeps the old one }
   d.Filters[0].Field := 'Item'; d.Filters[0].Hidden := 'fig';
   Add(2, 'Two deep', 20, 1);
+  { filters on labels and on values }
+  Result.Add('Filtered');
+  d.Filters := nil; d.ColFields := nil; d.HideZero := False; d.Sort := psLabel;
+  d.RowFields := nil; SetLength(d.RowFields, 1); d.RowFields[0] := 'Region';
+  d.Values := nil; SetLength(d.Values, 1); d.Values[0].Field := 'Qty';
+  SetLength(d.Conds, 1);
+  d.Conds[0] := Default(TPivotCond); d.Conds[0].Field := 'Region'; d.Conds[0].Op := poBegins; d.Conds[0].A := 'no';
+  Add(3, 'Begins', 1, 1);
+  SetLength(d.Conds, 1);                             { a list of its own for the next }
+  d.Conds[0].Op := poNotContains; d.Conds[0].A := 'ort';
+  Add(3, 'Lacks', 20, 1);
+  SetLength(d.Conds, 1);                             { a list of its own for the next }
+  d.Conds[0].ByValue := True; d.Conds[0].Op := poGreater; d.Conds[0].A := '8';
+  Add(3, 'Over', 40, 1);
+  SetLength(d.Conds, 1);                             { a list of its own for the next }
+  d.Conds[0].Op := poBetween; d.Conds[0].A := '6'; d.Conds[0].B := '9';
+  Add(3, 'Range', 60, 1);
+  SetLength(d.Conds, 1);                             { a list of its own for the next }
+  d.Conds[0].Op := poTop; d.Conds[0].A := '1'; d.Conds[0].B := '';
+  Add(3, 'Top', 80, 1);
+  SetLength(d.Conds, 1);                             { a list of its own for the next }
+  d.Conds[0].Op := poBottom; d.Conds[0].A := '2';
+  SetLength(d.Conds, 2);
+  d.Conds[1] := Default(TPivotCond); d.Conds[1].Field := 'Region'; d.Conds[1].Op := poNotEquals; d.Conds[1].A := 'north';
+  Add(3, 'Both', 100, 1);
+  { an inner field, a column field, months by their labels, and beside "not zero" }
+  d.RowFields := nil; SetLength(d.RowFields, 2); d.RowFields[0] := 'Region'; d.RowFields[1] := 'Item';
+  SetLength(d.Conds, 1); d.Conds[0] := Default(TPivotCond); d.Conds[0].Field := 'Item'; d.Conds[0].ByValue := True;
+  d.Conds[0].Op := poTop; d.Conds[0].A := '1';
+  Add(3, 'Inner top', 120, 1);
+  d.RowFields := nil; SetLength(d.RowFields, 1); d.RowFields[0] := 'Region';
+  d.ColFields := nil; SetLength(d.ColFields, 1); d.ColFields[0] := 'Item';
+  SetLength(d.Conds, 1); d.Conds[0].Op := poGreater; d.Conds[0].A := '5';
+  Add(3, 'Across over', 140, 1);
+  d.ColFields := nil; d.RowFields := nil; SetLength(d.RowFields, 1); d.RowFields[0] := PivotGrouped('When', ppMonth);
+  SetLength(d.Conds, 1); d.Conds[0] := Default(TPivotCond); d.Conds[0].Field := d.RowFields[0]; d.Conds[0].Op := poBetween;
+  d.Conds[0].A := 'Feb'; d.Conds[0].B := 'Sep';
+  Add(3, 'Months between', 160, 1);
+  d.RowFields := nil; SetLength(d.RowFields, 1); d.RowFields[0] := 'Region'; d.HideZero := True;
+  SetLength(d.Conds, 1); d.Conds[0].Field := 'Region'; d.Conds[0].ByValue := True; d.Conds[0].Op := poLess; d.Conds[0].A := '10';
+  d.Conds[0].B := '';
+  Add(3, 'Under and not zero', 180, 1);
+  d.HideZero := False;
+  d.Conds := nil;
   Result.Add('Dates');
   d.Filters := nil;
   d.RowFields := nil; SetLength(d.RowFields, 2);
   d.RowFields[0] := PivotGrouped('When', ppYear); d.RowFields[1] := PivotGrouped('When', ppMonth);
   d.Values := nil; SetLength(d.Values, 1); d.Values[0].Field := 'Qty';
-  Add(3, 'Years and months', 1, 1);
+  Add(4, 'Years and months', 1, 1);
   SetLength(d.RowFields, 1); d.RowFields[0] := PivotGrouped('When', ppQuarter);
-  Add(3, 'Quarters', 25, 1);
+  Add(4, 'Quarters', 25, 1);
   d.RowFields := nil; SetLength(d.RowFields, 1); d.RowFields[0] := 'Region';
   d.ColFields := nil; SetLength(d.ColFields, 1); d.ColFields[0] := PivotGrouped('When', ppYear);
-  Add(3, 'Years across', 40, 1);
+  Add(4, 'Years across', 40, 1);
 end;
 
 { ordered: LibreOffice drops the order by total and the zero-line filter when it saves a .xlsx }
@@ -106,7 +150,17 @@ begin
   for i := 0 to High(a.Values) do
     if (a.Values[i].Func <> b.Values[i].Func) or (PivotValueTitle(a.Values[i]) <> PivotValueTitle(b.Values[i])) then
       exit('value ' + PivotValueTitle(b.Values[i]));
+  { a filter on the labels of grouped dates comes back as items left out, which the totals show }
+  if (Length(a.Conds) = 1) and not a.Conds[0].ByValue and (PivotPart(a.Conds[0].Field) <> ppNone) then
+  begin
+    if (Length(b.Conds) <> 0) or (Length(b.Filters) = 0) then exit('grouped label filter');
+    exit('');
+  end;
   if Length(a.Filters) <> Length(b.Filters) then exit(Format('%d filters', [Length(b.Filters)]));
+  if Length(a.Conds) <> Length(b.Conds) then exit(Format('%d conditions', [Length(b.Conds)]));
+  for i := 0 to High(a.Conds) do
+    if (a.Conds[i].Field <> b.Conds[i].Field) or (a.Conds[i].Op <> b.Conds[i].Op) or (a.Conds[i].ByValue <> b.Conds[i].ByValue) or
+       (a.Conds[i].A <> b.Conds[i].A) or (a.Conds[i].B <> b.Conds[i].B) then exit('condition on ' + b.Conds[i].Field);
   for i := 0 to High(a.Filters) do
     if (a.Filters[i].Field <> b.Filters[i].Field) or (a.Filters[i].Hidden <> b.Filters[i].Hidden) then exit('filter ' + b.Filters[i].Field);
 end;
@@ -128,8 +182,8 @@ begin
   LoadXlsx(got, fn, left);
   with TCalc.CreateBook(got) do begin Recalc; Free; end;
   Check(Pos('pivot', left.CommaText) = 0, what + ': nothing left out: ' + left.CommaText);
-  { LibreOffice drops the grouping of dates, even from a file Excel saved: the tables with it are on the third sheet }
-  for i := 1 to 3 - Ord(what = 'LibreOffice') do
+  { LibreOffice drops the grouping of dates, even from a file Excel saved: it has no filters on labels or values either: those tables are on the last two sheets }
+  for i := 1 to 4 - 2 * Ord(what = 'LibreOffice') do
   begin
     Check(Length(got[i].Layout.Pivots) = Length(want[i].Layout.Pivots), what + Format(': %d tables on sheet %d', [Length(got[i].Layout.Pivots), i]));
     for j := 0 to High(want[i].Layout.Pivots) do
@@ -142,6 +196,13 @@ begin
           found := True;
           b := got[i].Layout.Pivots[k];
           Check(Same(a, b, what <> 'LibreOffice') = '', what + ': ' + a.Name + ' ' + Same(a, b, what <> 'LibreOffice'));
+          if (a.Name = 'Months between') and (what <> 'LibreOffice') then
+          begin
+            { worked out again from what was read, it says the same }
+            Check(PivotCompute(got, b, g) = '', 'works out as read');
+            x := g[High(g)][High(g[0])].Num;
+            Check((PivotCompute(want, a, g) = '') and (Abs(x - g[High(g)][High(g[0])].Num) < 1e-9), what + ': months as read');
+          end;
           if rebuilt then
           begin
             { Excel lays it out its own way: the grand total is the bottom right figure of its block }

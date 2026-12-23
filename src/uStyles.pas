@@ -121,6 +121,17 @@ type
   end;
   { the order of the lines: by their labels, or by the total of the first value }
   TPivotSort = (psLabel, psSmallest, psLargest);
+  { a filter on a field of the rows or columns: by the labels of its items, or by one of the values each item totals.
+    Contains and the like are for labels only, Top and Bottom (A: how many) for values only. }
+  TPivotOp = (poEquals, poNotEquals, poGreater, poGreaterEq, poLess, poLessEq, poBetween, poNotBetween,
+    poBegins, poNotBegins, poEnds, poNotEnds, poContains, poNotContains, poTop, poBottom);
+  TPivotCond = record
+    Field: string;
+    ByValue: Boolean;
+    Value: Integer;                         { which of the values, from 0 (ByValue) }
+    Op: TPivotOp;
+    A, B: string;                           { B: the upper end of between }
+  end;
   TPivotDef = record
     Name: string;
     SourceSheet, SR1, SC1, SR2, SC2: Integer;   { SourceSheet 0: the block is gone }
@@ -128,6 +139,7 @@ type
     RowFields, ColFields: array of string;
     Values: array of TPivotValue;
     Filters: array of TPivotFilter;
+    Conds: array of TPivotCond;
     Sort: TPivotSort;
     HideZero: Boolean;                      { lines whose first value totals zero are left out }
   end;
