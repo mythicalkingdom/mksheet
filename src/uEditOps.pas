@@ -22,7 +22,7 @@ unit uEditOps;
 
 interface
 
-uses uLimits, uSheet, uStyles;
+uses uWorkbook, uLimits, uSheet, uStyles, uFormula;
 
 const
   MaxEditCells = 300000;
@@ -50,6 +50,16 @@ function ReorderRows(sh: TSheet; const g: TRange; const order: array of Integer)
 { Copy a range of src into dst with its top left at (toR, toC).  Formulas are
   shifted like /Copy does; with asValues they are replaced by their values.
   Column widths of fully copied columns come along when copyWidths is set. }
+type
+  TRefsMoved = procedure(sh: TSheet; m: TRefMapper) of object;
+
+{ told after the formulas followed cells of sh that moved, so that other workbooks can follow too }
+var
+  RefsMoved: TRefsMoved = nil;
+
+{ the formulas of book that read the outside sheet extId follow the same move (book is to be the active one) }
+procedure FollowExternal(book: TWorkbook; extId: Integer; m: TRefMapper);
+
 function CopyBetween(src: TSheet; const g: TRange; dst: TSheet; toR, toC: Integer;
                      asValues, copyWidths: Boolean): string;
 
@@ -58,7 +68,7 @@ function OffsetFormula(const raw: string; dr, dc: Integer): string;
 
 implementation
 
-uses Classes, SysUtils, Math, uFormula, uCellFmt, uWorkbook;
+uses Classes, SysUtils, Math, uCellFmt;
 
 type
   TSnap = record
@@ -375,6 +385,23 @@ begin
   end;
   RewriteCells(sh, m);
   sh.RemapNames(m);
+  if (book <> nil) and Assigned(RefsMoved) then RefsMoved(sh, m);
+end;
+
+procedure FollowExternal(book: TWorkbook; extId: Integer; m: TRefMapper);
+var
+  i, sheet, home: Integer;
+begin
+  sheet := m.Sheet;
+  home := m.Home;
+  m.Sheet := extId;
+  for i := 0 to book.Count - 1 do
+  begin
+    m.Home := book[i].SheetId;
+    RewriteCells(book[i], m);
+  end;
+  m.Sheet := sheet;
+  m.Home := home;
 end;
 
 { ---------------------------------------------------------------- between sheets }

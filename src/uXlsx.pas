@@ -1560,10 +1560,15 @@ begin
       if (sink.Get(part) <> nil) and (sink.Get(t) <> nil) then
       begin
         rdoc := ParseXml(sink.Get(t));
+        { newer Excel lists other addresses of the file beside the one the book is read from }
+        ref := '';
+        doc := ParseXml(sink.Get(part));
+        if Child(doc.DocumentElement, 'externalBook') <> nil then ref := Attr(Child(doc.DocumentElement, 'externalBook'), 'r:id');
+        doc.Free;
         x := rdoc.DocumentElement.FirstChild;
         while x <> nil do
         begin
-          if (x.NodeType = ELEMENT_NODE) and (path = '') then path := LinkPath(Attr(x, 'Target'));
+          if (x.NodeType = ELEMENT_NODE) and (Attr(x, 'Id') = ref) then path := LinkPath(Attr(x, 'Target'));
           x := x.NextSibling;
         end;
         rdoc.Free;

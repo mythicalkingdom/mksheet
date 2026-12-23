@@ -114,6 +114,7 @@ type
     SheetId: Integer;
     Snap: TSheetSnap;
     More: Boolean;        { part of one action with the entry below it: undone together }
+    Link: Integer;        { the program's number for what else the step changed (other workbooks), 0 nothing }
     destructor Destroy; override;
   end;
 
@@ -157,6 +158,9 @@ type
     { the last Undo or Redo added, removed or renamed a sheet }
     property SheetsChanged: Boolean read FSheetsChanged;
     procedure Clear;
+    { numbers the step just kept; the number goes with it between Undo and Redo }
+    procedure LinkTop(id: Integer);
+    function NextLink(redo: Boolean): Integer;
     function CanUndo: Boolean;
     function CanRedo: Boolean;
     function UndoText: string;
@@ -968,7 +972,7 @@ end;
 
 function TUndoStack.Swap(from, to_: TList; out sh: TSheet): Boolean;
 var
-  n, k, i: Integer;
+  n, k, i, link: Integer;
   main: TSheet;
 begin
   Result := False;
@@ -979,9 +983,11 @@ begin
   k := from.Count - 1;
   while (k > 0) and TUndoEntry(from[k]).More do begin Dec(k); Inc(n); end;
   main := nil;
+  link := TUndoEntry(from[from.Count - 1]).Link;
   for i := 1 to n do
   begin
     if not SwapOne(from, to_, sh) then Exit;
+    TUndoEntry(to_[to_.Count - 1]).Link := link;
     Result := True;
     { in the other list the oldest of the group has no More, the others have it }
     TUndoEntry(to_[to_.Count - 1]).More := i > 1;
@@ -989,6 +995,19 @@ begin
     if (from = FUndo) or (main = nil) then main := sh;
   end;
   sh := main;
+end;
+
+procedure TUndoStack.LinkTop(id: Integer);
+begin
+  if FUndo.Count > 0 then TUndoEntry(FUndo[FUndo.Count - 1]).Link := id;
+end;
+
+function TUndoStack.NextLink(redo: Boolean): Integer;
+var
+  l: TList;
+begin
+  if redo then l := FRedo else l := FUndo;
+  if l.Count = 0 then Result := 0 else Result := TUndoEntry(l[l.Count - 1]).Link;
 end;
 
 function TUndoStack.Undo(out sh: TSheet): Boolean;

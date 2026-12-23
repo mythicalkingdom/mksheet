@@ -82,6 +82,8 @@ type
     function ExternalById(id: Integer): TExternalSheet;
     property ExternalCount: Integer read GetExternalCount;
     property Externals[i: Integer]: TExternalSheet read GetExternal;
+    { the sheet of the other file was renamed: the formulas say so (the workbook is to be the active one) }
+    procedure RenameExternal(e: TExternalSheet; const newName: string);
     { formulas entered, shown or calculated from now on read their sheet names here }
     procedure Activate;
     function IdOf(const name: string): Integer; override;
@@ -220,6 +222,13 @@ begin
   Result.Id := FNextId;
   Inc(FNextId);
   FExternals.Add(Result);
+end;
+
+procedure TWorkbook.RenameExternal(e: TExternalSheet; const newName: string);
+begin
+  e.Sheet := newName;
+  Inc(Version);
+  Retext;
 end;
 
 destructor TWorkbook.Destroy;
