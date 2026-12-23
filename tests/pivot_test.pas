@@ -73,6 +73,7 @@ end;
 var
   left: TPivotDef;
   lo, o: string;
+  j, k: Integer;
   w: TWorkbook;
 begin
   MaxCol := HardMaxCol; MaxRow := HardMaxRow; FormulaDialect := fdOpen;
@@ -124,6 +125,20 @@ begin
   d.SR2 := 7;
   data.Remove(8, 1); data.Remove(8, 2); data.Remove(8, 3); data.Remove(9, 1); data.Remove(9, 2); data.Remove(9, 3);
   Make('Region', '', pfSum, '');
+
+  { rows added below the data are taken in, as far as a gap or a line of totals }
+  Row(8, 'North', 'fig', 1); Row(9, 'South', 'fig', 1); Row(11, 'North', 'fig', 100);
+  Check((PivotGrowSource(b, d) = 2) and (d.SR2 = 9), 'two rows taken, not the one past the gap: ' + IntToStr(d.SR2));
+  data.Put(10, 3, '=SUM(C2:C9)');
+  Check(PivotGrowSource(b, d) = 0, 'a line of totals is no data');
+  data.Put(10, 3, '=C9*2');
+  Check((PivotGrowSource(b, d) = 2) and (d.SR2 = 11), 'other formulas are');
+  d.SR2 := 12;
+  data.Put(13, 3, '5');
+  Check(PivotGrowSource(b, d) = 0, 'nothing joins past an empty last row');
+  d.SR2 := 7;
+  for k := 8 to 13 do
+    for j := 1 to 3 do data.Remove(k, j);
 
   { rows put into the data, and a column before it, move the source }
   SetLength(out_.Layout.Pivots, 1);

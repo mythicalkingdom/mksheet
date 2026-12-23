@@ -29,6 +29,9 @@ function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
 function PivotValueTitle(const v: TPivotValue): string;
 { how many filters are on fields the table is not arranged by (Excel puts a line above the table for each) }
 function PivotPageCount(const def: TPivotDef): Integer;
+{ takes into the data the rows added directly below it, as far as the first empty one; a line of totals and a pivot
+  table end it too.  The number of rows taken. }
+function PivotGrowSource(book: TWorkbook; var def: TPivotDef): Integer;
 procedure PivotItems(sh: TSheet; const def: TPivotDef; const field: string; list: TStrings);
 { the table of def as cells; '' or why it cannot be made }
 function PivotCompute(book: TWorkbook; const def: TPivotDef; out grid: TPivotGrid): string;
@@ -83,6 +86,41 @@ begin
     for j := 0 to High(def.RowFields) do axis := axis or SameText(def.RowFields[j], def.Filters[i].Field);
     for j := 0 to High(def.ColFields) do axis := axis or SameText(def.ColFields[j], def.Filters[i].Field);
     if not axis then Inc(Result);
+  end;
+end;
+
+function PivotGrowSource(book: TWorkbook; var def: TPivotDef): Integer;
+var
+  src: TSheet;
+
+  function HasData(r: Integer): Boolean;
+  var
+    c: Integer;
+    cell: TCell;
+    f: string;
+  begin
+    Result := False;
+    for c := def.SC1 to def.SC2 do
+    begin
+      if src.Layout.PivotAt(r, c) >= 0 then exit(False);
+      cell := src.Find(r, c);
+      if (cell = nil) or (cell.Raw = '') then continue;
+      f := UpperCase(cell.Raw);
+      { adding up the lines above: counted with them it would double every figure }
+      if (f[1] = '=') and ((Pos('SUM(', f) > 0) or (Pos('SUBTOTAL(', f) > 0) or (Pos('AGGREGATE(', f) > 0)) then exit(False);
+      Result := True;
+    end;
+  end;
+
+begin
+  Result := 0;
+  src := book.ById(def.SourceSheet);
+  { an empty last row: what lies further down is not joined to the data }
+  if (src = nil) or not HasData(def.SR2) then exit;
+  while (def.SR2 < MaxRow) and HasData(def.SR2 + 1) do
+  begin
+    Inc(def.SR2);
+    Inc(Result);
   end;
 end;
 
