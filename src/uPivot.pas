@@ -10,6 +10,7 @@ uses Classes, SysUtils, uSheet, uWorkbook, uStyles;
 const
   PivotFuncNames: array[TPivotFunc] of string = ('Sum', 'Count', 'Average', 'Min', 'Max');
   MaxPivotCells = 200000;
+  PivotAllItems = #1;      { the Hidden of a filter that leaves nothing out ('' is the empty item) }
 
 type
   TPivotCellKind = (pcEmpty, pcText, pcNumber);
@@ -24,6 +25,10 @@ type
 { the headings of a block: an empty one is named by its column }
 function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
 { the different items of a field, in the order a pivot table shows them }
+{ the heading of a value }
+function PivotValueTitle(const v: TPivotValue): string;
+{ how many filters are on fields the table is not arranged by (Excel puts a line above the table for each) }
+function PivotPageCount(const def: TPivotDef): Integer;
 procedure PivotItems(sh: TSheet; const def: TPivotDef; const field: string; list: TStrings);
 { the table of def as cells; '' or why it cannot be made }
 function PivotCompute(book: TWorkbook; const def: TPivotDef; out grid: TPivotGrid): string;
@@ -58,6 +63,26 @@ begin
       if SameText(Result[i], s) then begin Inc(n); s := base + ' ' + IntToStr(n); i := 0; end
       else Inc(i);
     Result[c - c1] := s;
+  end;
+end;
+
+function PivotValueTitle(const v: TPivotValue): string;
+begin
+  if v.Title <> '' then Result := v.Title else Result := PivotFuncNames[v.Func] + ' of ' + v.Field;
+end;
+
+function PivotPageCount(const def: TPivotDef): Integer;
+var
+  i, j: Integer;
+  axis: Boolean;
+begin
+  Result := 0;
+  for i := 0 to High(def.Filters) do
+  begin
+    axis := False;
+    for j := 0 to High(def.RowFields) do axis := axis or SameText(def.RowFields[j], def.Filters[i].Field);
+    for j := 0 to High(def.ColFields) do axis := axis or SameText(def.ColFields[j], def.Filters[i].Field);
+    if not axis then Inc(Result);
   end;
 end;
 
@@ -283,7 +308,7 @@ var
 
   function ValueTitle(v: Integer): string;
   begin
-    Result := PivotFuncNames[def.Values[v].Func] + ' of ' + def.Values[v].Field;
+    Result := PivotValueTitle(def.Values[v]);
   end;
 
   { the figures of row r of the grid, for the row group key }
@@ -349,6 +374,7 @@ begin
       hidden[i].QuoteChar := #0;
       hidden[i].DelimitedText := def.Filters[i].Hidden;
       if def.Filters[i].Hidden = '' then hidden[i].Add('');
+      if def.Filters[i].Hidden = PivotAllItems then hidden[i].Clear;
     end;
     for r := def.SR1 + 1 to def.SR2 do
     begin

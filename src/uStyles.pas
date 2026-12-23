@@ -113,6 +113,7 @@ type
   TPivotValue = record
     Field: string;
     Func: TPivotFunc;
+    Title: string;                          { a heading of one's own; '' for "Sum of ..." }
   end;
   TPivotFilter = record
     Field: string;

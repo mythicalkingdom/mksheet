@@ -848,6 +848,11 @@ var
     Result := sheet + '.' + ColName(c) + IntToStr(r);
   end;
 
+  function TitleAttr(const title: string): string;
+  begin
+    if title = '' then Result := '' else Result := ' mk:title="' + XmlEsc(title) + '"';
+  end;
+
   function Field(const name, orientation, extra: string): string;
   begin
     Result := '<table:data-pilot-field table:source-field-name="' + XmlEsc(name) + '" table:orientation="' + orientation +
@@ -874,7 +879,7 @@ begin
       cond := '';
       for j := 0 to High(d.Filters) do
         for m := 0 to High(names) do
-          if SameText(names[m], d.Filters[j].Field) then
+          if SameText(names[m], d.Filters[j].Field) and (d.Filters[j].Hidden <> PivotAllItems) then
           begin
             hide := d.Filters[j].Hidden.Split([#10]);
             if Length(hide) = 0 then hide := [''];
@@ -887,7 +892,7 @@ begin
       for j := 0 to High(d.RowFields) do Result := Result + Field(d.RowFields[j], 'row', '');
       for j := 0 to High(d.ColFields) do Result := Result + Field(d.ColFields[j], 'column', '');
       for j := 0 to High(d.Values) do
-        Result := Result + Field(d.Values[j].Field, 'data', ' table:function="' + OdsPivotFuncs[d.Values[j].Func] + '"');
+        Result := Result + Field(d.Values[j].Field, 'data', ' table:function="' + OdsPivotFuncs[d.Values[j].Func] + '"' + TitleAttr(d.Values[j].Title));
       if Length(d.Values) > 1 then Result := Result + Field('', 'column', ' table:is-data-layout-field="true"');
       Result := Result + '</table:data-pilot-table>';
     end;
@@ -2895,6 +2900,7 @@ begin
                 SetLength(d.Values, n + 1);
                 d.Values[n].Field := fn;
                 d.Values[n].Func := pfSum;
+                d.Values[n].Title := Attr(f, 'mk:title');
                 for func := Low(TPivotFunc) to High(TPivotFunc) do
                   if Attr(f, 'table:function') = OdsPivotFuncs[func] then d.Values[n].Func := func;
               end;

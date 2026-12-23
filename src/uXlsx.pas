@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs;
+uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter;
 
 type
   TRelList = array of TKeptRel;
@@ -44,6 +44,8 @@ const
   NsRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   RelComments = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments';
   RelVml = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing';
+  RelPivot = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable';
+  RelPivotCache = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition';
 
 function XmlEsc(const s: string): string;
 var
@@ -398,6 +400,8 @@ function HasPictures(sh: TSheet): Boolean; forward;
 function PicturesXml(sh: TSheet; next: Integer; var rels: string; var files: TRelList; var mediaCount: Integer;
   exts: TStringList): string; forward;
 function MediaType(const ext: string): string; forward;
+function PivotWritable(book: TWorkbook; const def: TPivotDef): Boolean; forward;
+procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string); forward;
 function NotesVml(sh: TSheet; drawing: Integer): string; forward;
 
 function SheetXml(book: TWorkbook; sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
@@ -575,6 +579,9 @@ var
   exts: TStringList;
   files: TRelList;
   withMacros: Boolean;
+  pivots: Integer;
+  pcaches, cx, tx: string;
+  prels: array of string;
 
   procedure AddText(const name, text: string);
   var
@@ -636,7 +643,33 @@ begin
     end;
     rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
       '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' + MacroRel + '</Relationships>';
-    wb := wb + '</sheets>' + DefinedNamesXml(book) + '</workbook>';
+    { the pivot tables, each with a cache of its own }
+    pivots := 0;
+    pcaches := '';
+    SetLength(prels, book.Count);
+    for i := 0 to book.Count - 1 do
+    begin
+      prels[i] := '';
+      for k := 0 to High(book[i].Layout.Pivots) do
+      begin
+        if not PivotWritable(book, book[i].Layout.Pivots[k]) then continue;
+        Inc(pivots);
+        PivotXml(book, book[i].Layout.Pivots[k], pivots, cx, tx);
+        AddText('xl/pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml', cx);
+        AddText('xl/pivotTables/pivotTable' + IntToStr(pivots) + '.xml', tx);
+        AddText('xl/pivotTables/_rels/pivotTable' + IntToStr(pivots) + '.xml.rels', RelsHead +
+          '<Relationship Id="rId1" Type="' + RelPivotCache + '" Target="../pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml"/></Relationships>');
+        ct := ct + '<Override PartName="/xl/pivotTables/pivotTable' + IntToStr(pivots) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/>' +
+          '<Override PartName="/xl/pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/>';
+        pcaches := pcaches + '<pivotCache cacheId="' + IntToStr(pivots) + '" r:id="rIdPc' + IntToStr(pivots) + '"/>';
+        rels := StringReplace(rels, '</Relationships>', '<Relationship Id="rIdPc' + IntToStr(pivots) + '" Type="' + RelPivotCache +
+          '" Target="pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml"/></Relationships>', []);
+        prels[i] := prels[i] + '<Relationship Id="rIdPv' + IntToStr(pivots) + '" Type="' + RelPivot + '" Target="../pivotTables/pivotTable' +
+          IntToStr(pivots) + '.xml"/>';
+      end;
+    end;
+    if pcaches <> '' then pcaches := '<pivotCaches>' + pcaches + '</pivotCaches>';
+    wb := wb + '</sheets>' + DefinedNamesXml(book) + pcaches + '</workbook>';
     { a drawing for each sheet with charts, and a part for each chart; a sheet with notes has a comments part and the old
       kind of drawing that Excel wants to show them }
     drawings := 0;
@@ -647,6 +680,7 @@ begin
       drels := '';
       { the addresses of the sheet's links }
       LinksXml(book, book[i], drels);
+      drels := drels + prels[i];
       if (book[i].Layout.ChartCount > 0) or HasPictures(book[i]) then drels := drels + RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
       if book[i].Layout.NoteCount > 0 then
       begin
@@ -1210,6 +1244,7 @@ end;
 {$I uXlsxChartRead.inc}
 
 {$I uXlsxKept.inc}
+{$I uXlsxPivot.inc}
 
 { what else the file holds that is not read }
 procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil);
@@ -1232,7 +1267,6 @@ begin
   begin
     { pictures other than those taken along: in page headers, backgrounds and the like }
     if (Pos('xl/media/', sink.Names[k]) = 1) and (media.IndexOf(sink.Names[k]) < 0) then LeftOut(left, 'other pictures');
-    if (Pos('xl/pivotTables/', sink.Names[k]) = 1) and (Pos('_rels', sink.Names[k]) = 0) then LeftOut(left, 'pivot tables');
     if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros (not run here; saved back to a .xlsm file)');
     if Pos('xl/ctrlProps/', sink.Names[k]) = 1 then LeftOut(left, 'buttons and other controls');
   end;
@@ -1363,6 +1397,7 @@ begin
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
     ReadNames(book, wdoc, leftOut);
+    ReadPivots(book, sink, targets, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);
   finally
     media.Free;
