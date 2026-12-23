@@ -110,7 +110,7 @@ end;
 
 function TCalcSource.Cur: TSheet;
 begin
-  if Active = 0 then exit(FHome);
+  if Active <= 0 then exit(FHome);
   Result := FCalc.FBook.ById(Active);
 end;
 
@@ -219,6 +219,12 @@ var
   cell: TCell;
   sh: TSheet;
 begin
+  if Active < 0 then
+    with Arrays[-Active - 1] do
+    begin
+      if (r < 1) or (r > Rows) or (c < 1) or (c > Cols) then exit(EmptyValue);
+      exit(V[(r - 1) * Cols + c - 1]);
+    end;
   sh := Cur;
   if sh = nil then exit(ErrValueOf(ecRef));
   cell := sh.Find(r, c);
@@ -253,6 +259,12 @@ var
   area: Int64;
   sh: TSheet;
 begin
+  if Active < 0 then
+  begin
+    for c := c1 to c2 do
+      for r := r1 to r2 do acc.Add(CellValue(r, c));
+    exit;
+  end;
   sh := Cur;
   if sh = nil then exit;
   area := Int64(r2 - r1 + 1) * (c2 - c1 + 1);

@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses uSafeFile, uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
+uses uArray, uSafeFile, uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -123,17 +123,31 @@ begin
   if Result = 0 then Result := TCell(a).Col - TCell(b).Col;
 end;
 
-function CellXml(cell: TCell): string;
+{ sh: the sheet of the cell, for array formulas (nil where only values matter) }
+function CellXml(cell: TCell; sh: TSheet = nil): string;
 var
   d: Double;
   v: TValue;
   attr, body: string;
+  arr: TArrayPlace;
 begin
   attr := '';
   body := '';
   if cell.Formula <> nil then
   begin
-    attr := ' table:formula="of:' + XmlEsc(cell.Formula.FileText) + '"';
+    if (sh <> nil) and ArrayOf(cell, arr) then
+    begin
+      if not ArrayWhole(sh, cell.Row, cell.Col, arr) then
+        { a block that is no longer whole: each cell takes its own element }
+        attr := ' table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="1" table:formula="of:=' +
+          XmlEsc('INDEX((' + arr.FileText + ');' + IntToStr(arr.Row + 1) + ';' + IntToStr(arr.Col + 1) + ')') + '"'
+      else if (arr.Row = 0) and (arr.Col = 0) then
+        attr := ' table:number-matrix-columns-spanned="' + IntToStr(arr.Cols) + '" table:number-matrix-rows-spanned="' +
+          IntToStr(arr.Rows) + '" table:formula="of:=' + XmlEsc(arr.FileText) + '"';
+      { the other cells of a block hold their values only }
+    end
+    else
+      attr := ' table:formula="of:' + XmlEsc(cell.Formula.FileText) + '"';
     v := cell.Val;
     case v.Kind of
       vkNum:
@@ -1652,7 +1666,7 @@ begin
           end
           else
           begin
-            if items[i].Cell <> nil then st := CellXml(items[i].Cell) else st := '<table:table-cell/>';
+            if items[i].Cell <> nil then st := CellXml(items[i].Cell, sh) else st := '<table:table-cell/>';
             attrs := '';
             { a plain cell says so where its row or column would otherwise give it a look }
             if (items[i].Style <> 0) or (lay.DefaultStyleIndex(r, c) <> 0) then
@@ -2673,6 +2687,26 @@ var
   { the style a column of the sheet being read gives its cells that name none (LibreOffice puts date formats there) }
   GColStyle: array of string;
 
+var
+  GArrays: array of record Sheet: TSheet; AtRow, AtCol, Rows, Cols: Integer; Text: string; end;
+
+procedure PutArrays;
+var
+  i: Integer;
+  cell: TCell;
+begin
+  for i := 0 to High(GArrays) do
+    with GArrays[i] do
+    begin
+      cell := Sheet.Find(AtRow, AtCol);
+      if (cell = nil) or (cell.Formula = nil) or (Rows < 1) or (Cols < 1) or (Int64(Rows) * Cols > 100000) or
+         (AtRow + Rows - 1 > MaxRow) or (AtCol + Cols - 1 > MaxCol) then continue;
+      { the text as this program writes it }
+      PutArray(Sheet, AtRow, AtCol, Rows, Cols, Copy(cell.Formula.Text, 2, MaxInt));
+    end;
+  GArrays := nil;
+end;
+
 procedure ReadCells(sh: TSheet; rowNode: TDOMNode; r: Integer; first: Boolean);
 var
   cn, an, pn: TDOMNode;
@@ -2693,6 +2727,17 @@ begin
       crep := StrToIntDef(Attr(cn, 'table:number-columns-repeated'), 1);
       raw := '';
       if nm = 'table:table-cell' then raw := CellRaw(cn);
+      if (Attr(cn, 'table:number-matrix-columns-spanned') <> '') and (Copy(raw, 1, 1) = '=') and (col < MaxCol) and (r <= MaxRow) then
+      begin
+        { an array formula: its block is put in when the table has been read }
+        SetLength(GArrays, Length(GArrays) + 1);
+        with GArrays[High(GArrays)] do
+        begin
+          Sheet := sh; AtRow := r; AtCol := col + 1; Text := Copy(raw, 2, MaxInt);
+          Rows := StrToIntDef(Attr(cn, 'table:number-matrix-rows-spanned'), 1);
+          Cols := StrToIntDef(Attr(cn, 'table:number-matrix-columns-spanned'), 1);
+        end;
+      end;
       filled := raw <> '';
       if raw <> '' then
       begin
@@ -3715,7 +3760,9 @@ begin
       GValCells.Clear;
       GColStyle := nil;
       ReadColumns(book[i], TDOMNode(tables[i]), col);
+      GArrays := nil;
       ReadRows(book[i], TDOMNode(tables[i]), row);
+      PutArrays;
       FlushValidations(book[i]);
       ReadTableSettings(book[i], TDOMNode(tables[i]));
     end;

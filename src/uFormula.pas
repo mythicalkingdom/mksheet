@@ -72,9 +72,17 @@ type
   { Supplies cell contents to a formula while it is evaluated.  Active is the sheet that
     CellValue, CellInfo and Accumulate read from (0: the sheet of the formula being
     evaluated); a reference or a range argument sets it. }
+  { an array worked out inside an array formula, held so that a function can read it like a range }
+  TArrayValues = record
+    Rows, Cols: Integer;
+    V: array of TValue;
+  end;
+
   TCellSource = class
   public
     Active: Integer;
+    { Active = -(i + 1) reads Arrays[i] }
+    Arrays: array of TArrayValues;
     { while SUMPRODUCT works through its arguments, a range stands for its cell at (ArrRow, ArrCol) }
     ArrayMode, ArrBad: Boolean;
     ArrRow, ArrCol, ArrRows, ArrCols: Integer;
@@ -145,6 +153,8 @@ type
     constructor Create;
     destructor Destroy; override;
     function Eval(src: TCellSource): TValue;
+    { True when this is =ARRAYFORMULA(...): the block and the cell's place in it, and the expression }
+    function ArrayParts(out rows, cols, row, col: Integer; out text, fileText_: string): Boolean;
     { canonical text with every reference run through the mapper }
     function MappedText(m: TRefMapper): string;
     procedure Emit(w: TRpnWriter);          { the formula as RPN, ending without a return }
@@ -604,7 +614,7 @@ end;
 
 function TRangeNode.Eval(src: TCellSource): TValue;
 var
-  old, h, w: Integer;
+  old, h, w, r, c: Integer;
 begin
   Result := ErrValue;            { a range is only meaningful inside a function }
   if not src.ArrayMode then exit;
@@ -613,11 +623,15 @@ begin
   if B.Col >= MaxCol then w := Min(B.Col, Max(w, A.Col)) else w := B.Col;
   h := h - A.Row + 1;
   w := w - A.Col + 1;
-  if src.ArrRows = 0 then begin src.ArrRows := h; src.ArrCols := w; end
-  else if (src.ArrRows <> h) or (src.ArrCols <> w) then begin src.ArrBad := True; exit; end;
+  { one row or one column goes with every row or column of the others }
+  if src.ArrRows <= 1 then src.ArrRows := Max(src.ArrRows, h) else if (h <> 1) and (h <> src.ArrRows) then begin src.ArrBad := True; exit; end;
+  if src.ArrCols <= 1 then src.ArrCols := Max(src.ArrCols, w) else if (w <> 1) and (w <> src.ArrCols) then begin src.ArrBad := True; exit; end;
+  r := src.ArrRow; if h = 1 then r := 0;
+  c := src.ArrCol; if w = 1 then c := 0;
+  if (r >= h) or (c >= w) then exit(NAValue);
   old := src.Active;
   src.Active := A.Sheet;
-  Result := src.CellValue(A.Row + src.ArrRow, A.Col + src.ArrCol);
+  Result := src.CellValue(A.Row + r, A.Col + c);
   src.Active := old;
 end;
 
@@ -856,13 +870,96 @@ begin
   Result := -1;
 end;
 
+{ functions that take a whole array, not one element of it }
+function TakesArrays(const ofName: string): Boolean;
+const
+  Names = ' SUM SUMSQ PRODUCT AVERAGE AVERAGEA MIN MINA MAX MAXA COUNT COUNTA MEDIAN MODE STDEV STDEVP STDEVA STDEV.S STDEV.P ' +
+    'VAR VARP VARA VAR.S VAR.P AND OR XOR LARGE SMALL MATCH XMATCH INDEX XLOOKUP VLOOKUP HLOOKUP LOOKUP NPV IRR CONCAT TEXTJOIN ' +
+    'PERCENTILE QUARTILE PERCENTILE.INC QUARTILE.INC RANK RANK.EQ RANK.AVG ';
+begin
+  Result := (ofName <> '') and (Pos(' ' + ofName + ' ', Names) > 0);
+end;
+
+{ inside an array formula: when node is an expression over ranges, all its elements are worked out and a range standing
+  for them is returned (the caller frees it and drops the array); nil when node is no such thing }
+function Spread(node: TNode; src: TCellSource): TRangeNode;
+var
+  oldRow, oldCol, oldRows, oldCols, h, w, r, c, k: Integer;
+  oldBad: Boolean;
+  first: TValue;
+begin
+  Result := nil;
+  if (node is TRangeNode) or (node is TRefNode) or (node is TNameNode) then exit;
+  oldRow := src.ArrRow; oldCol := src.ArrCol; oldRows := src.ArrRows; oldCols := src.ArrCols; oldBad := src.ArrBad;
+  try
+    src.ArrRow := 0; src.ArrCol := 0; src.ArrRows := 0; src.ArrCols := 0; src.ArrBad := False;
+    first := node.Eval(src);
+    h := src.ArrRows;
+    w := src.ArrCols;
+    if src.ArrBad or (h < 1) or (w < 1) or (Int64(h) * w > 2000000) then exit;
+    k := Length(src.Arrays);
+    SetLength(src.Arrays, k + 1);
+    src.Arrays[k].Rows := h;
+    src.Arrays[k].Cols := w;
+    SetLength(src.Arrays[k].V, h * w);
+    for r := 0 to h - 1 do
+      for c := 0 to w - 1 do
+      begin
+        src.ArrRow := r;
+        src.ArrCol := c;
+        if (r = 0) and (c = 0) then src.Arrays[k].V[0] := first
+        else
+        begin
+          { (not into the array itself: an inner function may make it move) }
+          first := node.Eval(src);
+          src.Arrays[k].V[r * w + c] := first;
+        end;
+      end;
+    Result := TRangeNode.Create;
+    Result.A := TRefNode.Create;
+    Result.B := TRefNode.Create;
+    Result.A.Sheet := -(k + 1);
+    Result.B.Sheet := -(k + 1);
+    Result.A.Row := 1; Result.A.Col := 1;
+    Result.B.Row := h; Result.B.Col := w;
+  finally
+    src.ArrRow := oldRow; src.ArrCol := oldCol; src.ArrRows := oldRows; src.ArrCols := oldCols; src.ArrBad := oldBad;
+  end;
+end;
+
 function TFuncNode.Eval(src: TCellSource): TValue;
 var
-  old: Integer;
+  old, i, held: Integer;
+  given: TNodeArray;
+  made: TRangeNode;
 begin
   old := src.Active;
   src.Active := 0;
-  Result := Funcs[Def].Proc(Args, src);
+  if src.ArrayMode and TakesArrays(Funcs[Def].OFName) then
+  begin
+    held := Length(src.Arrays);
+    SetLength(given, Length(Args));
+    for i := 0 to High(Args) do
+    begin
+      made := Spread(Args[i], src);
+      if made <> nil then given[i] := made else given[i] := Args[i];
+    end;
+    try
+      Result := Funcs[Def].Proc(given, src);
+    finally
+      for i := 0 to High(given) do
+        if given[i] <> Args[i] then
+        begin
+          made := TRangeNode(given[i]);
+          made.A.Free;
+          made.B.Free;
+          made.Free;
+        end;
+      SetLength(src.Arrays, held);
+    end;
+  end
+  else
+    Result := Funcs[Def].Proc(Args, src);
   src.Active := old;
   if Funcs[Def].Bool and (FormulaDialect = fdOpen) and (Result.Kind = vkNum) then Result.IsBool := True;
 end;
@@ -1085,12 +1182,25 @@ end;
 function TNameNode.Eval(src: TCellSource): TValue;
 var
   r1, c1, r2, c2, old: Integer;
+  cells: TRangeNode;
 begin
   old := src.Active;
   src.Active := 0;
   if not src.LookupName(Name, r1, c1, r2, c2) then Result := ErrValueOf(ecName)
   else if (r1 = r2) and (c1 = c2) then
     Result := src.CellValue(r1, c1)
+  else if src.ArrayMode then
+  begin
+    cells := TRangeNode.Create;
+    cells.A := TRefNode.Create;
+    cells.B := TRefNode.Create;
+    cells.A.Sheet := src.Active; cells.B.Sheet := src.Active;
+    cells.A.Row := r1; cells.A.Col := c1; cells.B.Row := r2; cells.B.Col := c2;
+    Result := cells.Eval(src);
+    cells.A.Free;
+    cells.B.Free;
+    cells.Free;
+  end
   else
     Result := ErrValue;
   src.Active := old;
@@ -1120,6 +1230,37 @@ begin
     FileForm := old;
     FormulaDialect := oldD;
   end;
+end;
+
+function TFormula.ArrayParts(out rows, cols, row, col: Integer; out text, fileText_: string): Boolean;
+var
+  f: TFuncNode;
+  old: Boolean;
+  oldD: TFormulaDialect;
+begin
+  rows := 1; cols := 1; row := 0; col := 0; text := ''; fileText_ := '';
+  if not (FRoot is TFuncNode) then exit(False);
+  f := TFuncNode(FRoot);
+  if Funcs[f.Def].OFName <> 'ARRAYFORMULA' then exit(False);
+  if Length(f.Args) = 5 then
+  begin
+    rows := StrToIntDef(f.Args[1].ToText, 1);
+    cols := StrToIntDef(f.Args[2].ToText, 1);
+    row := StrToIntDef(f.Args[3].ToText, 0);
+    col := StrToIntDef(f.Args[4].ToText, 0);
+  end;
+  text := f.Args[0].ToText;
+  old := FileForm;
+  oldD := FormulaDialect;
+  FileForm := True;
+  FormulaDialect := fdOpen;
+  try
+    fileText_ := f.Args[0].ToText;
+  finally
+    FileForm := old;
+    FormulaDialect := oldD;
+  end;
+  Result := True;
 end;
 
 function TFormula.Refresh: string;

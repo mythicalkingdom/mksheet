@@ -525,6 +525,35 @@ begin
     Result := NumValue(n);
 end;
 
+{ ARRAYFORMULA(expression): what Excel and LibreOffice enter with Ctrl+Shift+Enter - ranges are taken element by element.
+  One block of cells showing an array is ARRAYFORMULA(expression; rows; columns; row; column) in each, from 0 }
+function FnArrayFormula(const a: TNodeArray; s: TCellSource): TValue;
+var
+  wasArray, wasBad: Boolean;
+  oldRow, oldCol, oldRows, oldCols, row, col: Integer;
+  v: TValue;
+begin
+  row := 0;
+  col := 0;
+  if Length(a) = 5 then
+  begin
+    v := a[3].Eval(s); if v.Kind = vkNum then row := Trunc(v.Num);
+    v := a[4].Eval(s); if v.Kind = vkNum then col := Trunc(v.Num);
+  end;
+  wasArray := s.ArrayMode; wasBad := s.ArrBad;
+  oldRow := s.ArrRow; oldCol := s.ArrCol; oldRows := s.ArrRows; oldCols := s.ArrCols;
+  try
+    s.ArrayMode := True;
+    s.ArrBad := False;
+    s.ArrRow := row; s.ArrCol := col; s.ArrRows := 0; s.ArrCols := 0;
+    Result := a[0].Eval(s);
+    if s.ArrBad then Result := ErrValue;
+  finally
+    s.ArrayMode := wasArray; s.ArrBad := wasBad;
+    s.ArrRow := oldRow; s.ArrCol := oldCol; s.ArrRows := oldRows; s.ArrCols := oldCols;
+  end;
+end;
+
 { SUMPRODUCT: each argument is worked out once for every cell of the ranges in it, so that conditions such as
   (A2:A9="x")*B2:B9 work.  Text counts as 0, and so does a truth value that no arithmetic has touched, as in Excel. }
 function FnSumProduct(const a: TNodeArray; s: TCellSource): TValue;
@@ -1180,6 +1209,7 @@ initialization
   RegisterOFFunc('COUNTIFS', 2, 254, @FnCountIfs);
   RegisterOFFunc('AVERAGEIFS', 3, 255, @FnAverageIfs);
   RegisterOFFunc('SUMPRODUCT', 1, 255, @FnSumProduct);
+  RegisterOFFunc('ARRAYFORMULA', 1, 5, @FnArrayFormula);
   RegisterOFFunc('SUBTOTAL', 2, 255, @FnSubtotal);
   RegisterOFFunc('XLOOKUP', 3, 6, @FnXLookup);
   RegisterOFFunc('VLOOKUP', 3, 4, @FnVLookup);

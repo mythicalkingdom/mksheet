@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
+uses uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
 
 type
   TRelList = array of TKeptRel;
@@ -553,6 +553,8 @@ var
   end;
 
   function CellXml(cl: TCell; rr, cc: Integer): string;
+  var
+    arr: TArrayPlace;
   begin
     ref := ColLetters(cc) + IntToStr(rr);
     sattr := '';
@@ -574,6 +576,18 @@ var
           v := '<v>' + ErrText(val) + '</v>';
           if val.Kind = vkNA then v := '<v>#N/A</v>';
         end;
+      end;
+      if ArrayOf(cl, arr) then
+      begin
+        if not ArrayWhole(sh, rr, cc, arr) then
+          { a block that is no longer whole: each cell takes its own element }
+          exit('<c r="' + ref + '"' + sattr + t + '><f t="array" ref="' + ref + '">' + XmlEsc(NumberLinks(OpenToExcelFormula(
+            'INDEX((' + arr.Text + ');' + IntToStr(arr.Row + 1) + ';' + IntToStr(arr.Col + 1) + ')'))) + '</f>' + v + '</c>');
+        if (arr.Row > 0) or (arr.Col > 0) then exit('<c r="' + ref + '"' + sattr + t + '>' + v + '</c>');
+        f := ref;
+        if (arr.Rows > 1) or (arr.Cols > 1) then f := ref + ':' + ColLetters(cc + arr.Cols - 1) + IntToStr(rr + arr.Rows - 1);
+        exit('<c r="' + ref + '"' + sattr + t + '><f t="array" ref="' + f + '">' + XmlEsc(NumberLinks(OpenToExcelFormula(arr.Text))) +
+          '</f>' + v + '</c>');
       end;
       exit('<c r="' + ref + '"' + sattr + t + '><f>' + XmlEsc(f) + '</f>' + v + '</c>');
     end;
@@ -1335,6 +1349,7 @@ var
   ref, t, ftext, vtext, fType, si, raw, cached: string;
   r, c, i, k, mn, mx, rr, cc: Integer;
   shared: array of TSharedTexts;
+  arrays: array of record Row, Col: Integer; Text, Ref: string; end;
   idx: Integer;
   w: Double;
   mp: TShiftMapper;
@@ -1345,6 +1360,7 @@ var
 begin
   root := doc.DocumentElement;
   SetLength(shared, 0);
+  SetLength(arrays, 0);
   n := Child(root, 'cols');
   if n <> nil then
   begin
@@ -1463,6 +1479,17 @@ begin
                   end;
                 end;
                 if ftext <> '' then raw := '=' + ExcelToOpenFormula(ftext);
+                if (fType = 'array') and (ftext <> '') then
+                begin
+                  { the block it fills is put in once all its cells have been read }
+                  SetLength(arrays, Length(arrays) + 1);
+                  with arrays[High(arrays)] do
+                  begin
+                    Row := rr; Col := cc; Text := Copy(raw, 2, MaxInt);
+                    Ref := Attr(f, 'ref');
+                  end;
+                  raw := '=ARRAYFORMULA(' + Copy(raw, 2, MaxInt) + ')';
+                end;
               end;
               if raw <> '' then
               begin
@@ -1487,6 +1514,16 @@ begin
       row := row.NextSibling;
     end;
   end;
+  for k := 0 to High(arrays) do
+    with arrays[k] do
+    begin
+      i := Pos(':', Ref);
+      if (i = 0) or not ParseRef(Copy(Ref, i + 1, MaxInt), r, c) then continue;
+      { only when the formula could be read, and no monstrous block }
+      if (sh.Find(Row, Col) = nil) or (sh.Find(Row, Col).Formula = nil) or (r > MaxRow) or (c > MaxCol) or
+         (Int64(r - Row + 1) * (c - Col + 1) > 100000) or ((r = Row) and (c = Col)) then continue;
+      PutArray(sh, Row, Col, r - Row + 1, c - Col + 1, Text);
+    end;
   n := Child(root, 'mergeCells');
   if n <> nil then
   begin

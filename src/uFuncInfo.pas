@@ -49,7 +49,7 @@ const
   Cats: array[0..8] of string = ('Math', 'Trigonometry', 'Statistics', 'Logical', 'Text', 'Date and Time',
     'Lookup and Reference', 'Information', 'Financial');
 
-  Table: array[0..99] of string = (
+  Table: array[0..100] of string = (
     'ABS|Math|number|The size of a number without its sign',
     'SQRT|Math|number|The square root of a number',
     'LOG10|Math|number|The logarithm of a number to base 10',
@@ -72,6 +72,7 @@ const
     'SUMIF|Math|range;condition;sum_range|The sum of the cells that meet a condition',
     'SUMIFS|Math|sum_range;range1;condition1;range2;condition2|The sum of the cells whose rows meet every condition',
     'SUMPRODUCT|Math|range1;range2|The cells of the ranges multiplied in turn and added up',
+    'ARRAYFORMULA|Math|expression;rows;columns;row;column|The expression with its ranges taken cell by cell (Ctrl+Shift+Enter)',
     'SUBTOTAL|Math|function;range|A total of the rows that show: 9 sum, 1 average, 3 count of filled cells',
     'COUNTIFS|Statistics|range1;condition1;range2;condition2|How many rows meet every condition',
     'AVERAGEIFS|Statistics|average_range;range1;condition1|The average of the cells whose rows meet every condition',
