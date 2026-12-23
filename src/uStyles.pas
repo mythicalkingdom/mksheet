@@ -240,6 +240,7 @@ type
     AutoCols: array of Integer;
     AutoVals: array of string;
     Kept: TKeptItems;               { from an Excel file; only written back }
+    CodeName: string;               { the name macros know the sheet by }
     DefaultColWidth: Double;        { points }
     DefaultRowHeight: Double;
     function AutoOn: Boolean;
@@ -486,6 +487,7 @@ begin
   SetLength(FRuns, 0);
   SetLength(FCharts, 0);
   Kept := nil;
+  CodeName := '';
   FreezeRows := 0;
   FreezeCols := 0;
 end;

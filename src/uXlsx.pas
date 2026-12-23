@@ -481,6 +481,7 @@ begin
       body := body + RowAttr(lastRow) + '>' + rowX + '</row>';
     end;
     Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">';
+    if lay.CodeName <> '' then Result := Result + '<sheetPr codeName="' + XmlEsc(lay.CodeName) + '"/>';
     Result := Result + '<sheetViews><sheetView workbookViewId="0"' + sel + '>';
     if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then
     begin
@@ -541,6 +542,7 @@ var
   ct, wb, rels, ss, drels, dxml, pictures: string;
   exts: TStringList;
   files: TRelList;
+  withMacros: Boolean;
 
   procedure AddText(const name, text: string);
   var
@@ -553,6 +555,31 @@ var
     z.Entries.AddFileEntry(m, name);
   end;
 
+  { a .xlsm is a workbook that may have macros; Excel refuses one that does not say so, and macros in a .xlsx }
+  function AsMacroFile: Boolean;
+  begin
+    Result := SameText(ExtractFileExt(fileName), '.xlsm');
+  end;
+
+  function MainType: string;
+  begin
+    if AsMacroFile then Result := 'application/vnd.ms-excel.sheet.macroEnabled.main+xml'
+    else Result := 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml';
+  end;
+
+  function WorkbookPr: string;
+  begin
+    if AsMacroFile and (book.CodeName <> '') then Result := '<workbookPr codeName="' + XmlEsc(book.CodeName) + '"/>'
+    else Result := '';
+  end;
+
+  function MacroRel: string;
+  begin
+    if AsMacroFile and (book.Macros <> '') then
+      Result := '<Relationship Id="rId' + IntToStr(book.Count + 3) + '" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>'
+    else Result := '';
+  end;
+
 begin
   z := TZipper.Create;
   streams := TList.Create;
@@ -561,13 +588,14 @@ begin
   dxfs := TStringList.Create;
   exts := TStringList.Create;
   mediaCount := 0;
+  withMacros := AsMacroFile and (book.Macros <> '');
   try
     ct := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
-      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="' + MainType + '"/>' +
       '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
       '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>';
-    wb := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<workbook xmlns="' + NsMain + '" xmlns:r="' + NsRel + '"><sheets>';
+    wb := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<workbook xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">' + WorkbookPr + '<sheets>';
     rels := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
     for i := 0 to book.Count - 1 do
     begin
@@ -576,7 +604,7 @@ begin
       rels := rels + '<Relationship Id="rId' + IntToStr(i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + IntToStr(i + 1) + '.xml"/>';
     end;
     rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-      '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>';
+      '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' + MacroRel + '</Relationships>';
     wb := wb + '</sheets>' + DefinedNamesXml(book) + '</workbook>';
     { a drawing for each sheet with charts, and a part for each chart; a sheet with notes has a comments part and the old
       kind of drawing that Excel wants to show them }
@@ -619,6 +647,11 @@ begin
       AddText('xl/drawings/_rels/drawing' + IntToStr(drawings) + '.xml.rels', drels + '</Relationships>');
     end;
     for i := 0 to exts.Count - 1 do ct := ct + '<Default Extension="' + exts[i] + '" ContentType="' + MediaType(exts[i]) + '"/>';
+    if withMacros then
+    begin
+      ct := ct + '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>';
+      AddText('xl/vbaProject.bin', book.Macros);
+    end;
     if notes > 0 then ct := ct + '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>';
     ct := ct + '</Types>';
     AddText('[Content_Types].xml', ct);
@@ -1162,7 +1195,8 @@ begin
     { pictures other than those taken along: in page headers, backgrounds and the like }
     if (Pos('xl/media/', sink.Names[k]) = 1) and (media.IndexOf(sink.Names[k]) < 0) then LeftOut(left, 'other pictures');
     if (Pos('xl/pivotTables/', sink.Names[k]) = 1) and (Pos('_rels', sink.Names[k]) = 0) then LeftOut(left, 'pivot tables');
-    if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros');
+    if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros (not run here; saved back to a .xlsm file)');
+    if Pos('xl/ctrlProps/', sink.Names[k]) = 1 then LeftOut(left, 'buttons and other controls');
   end;
 end;
 
@@ -1239,6 +1273,11 @@ begin
       end;
     end;
     if names.Count = 0 then raise Exception.Create('The workbook has no sheet');
+    book.Macros := '';
+    if sink.Get('xl/vbaProject.bin') <> nil then
+      SetString(book.Macros, PAnsiChar(sink.Get('xl/vbaProject.bin').Memory), sink.Get('xl/vbaProject.bin').Size);
+    book.CodeName := '';
+    if Child(wdoc.DocumentElement, 'workbookPr') <> nil then book.CodeName := Attr(Child(wdoc.DocumentElement, 'workbookPr'), 'codeName');
     while book.Count > 1 do book.Delete(book[book.Count - 1]);
     book[0].Clear;
     book[0].Layout.Clear;
@@ -1270,6 +1309,8 @@ begin
       try
         book[i].Layout.Clear;
         ReadSheet(book[i], shdoc, strings, xf);
+        if Child(shdoc.DocumentElement, 'sheetPr') <> nil then
+          book[i].Layout.CodeName := Attr(Child(shdoc.DocumentElement, 'sheetPr'), 'codeName');
         ReadSheetConds(book[i], shdoc, dxfs, leftOut);
         ReadSheetValidations(book[i], shdoc, leftOut);
         ReadLeftOut(wdoc, sink, shdoc, leftOut);

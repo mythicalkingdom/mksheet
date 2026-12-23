@@ -50,6 +50,10 @@ type
     procedure Retext;
   public
     KeptNames: array of TKeptName;
+    { the macro project of an Excel file (never run or looked into), written back to a .xlsm; and the name macros know
+      the workbook by }
+    Macros: RawByteString;
+    CodeName: string;
     { raised on every change of the sheet list, name or order (the calculator rebuilds its index) }
     Version: Cardinal;
     { the styles of all the sheets (a style has the same number on every sheet) }

@@ -126,6 +126,7 @@ var
   b: TWorkbook;
   left: TStringList;
   d: TChartDef;
+  bytes: RawByteString;
 begin
   MaxCol := HardMaxCol; MaxRow := HardMaxRow; FormulaDialect := fdOpen;
   if ParamCount > 0 then dir := IncludeTrailingPathDelimiter(ParamStr(1))
@@ -163,6 +164,26 @@ begin
       DeleteRows(b[0], 3, 3);
       Check((Length(b[0].Layout.Kept) = 2), 'a link goes with its deleted row');
     end;
+  end;
+  { a macro project goes along into a .xlsm, untouched; a .xlsx has none }
+  if ParamCount <= 1 then
+  begin
+    b.Free; b := TWorkbook.Create; b.Add('x');
+    LoadXlsx(b, dir + 'src.xlsx', left);
+    b.Macros := #$D0#$CF#$11#$E0#0#1#2'stand-in for a macro project'#255;
+    b.CodeName := 'ThisWorkbook';
+    b[0].Layout.CodeName := 'Sheet1';
+    SaveXlsx(b, dir + 'm.xlsm');
+    bytes := b.Macros;
+    b.Free; b := TWorkbook.Create; b.Add('x');
+    left.Clear;
+    LoadXlsx(b, dir + 'm.xlsm', left);
+    Check((b.Macros = bytes) and (b.CodeName = 'ThisWorkbook') and (b[0].Layout.CodeName = 'Sheet1'), 'the macros and code names come back from a .xlsm');
+    Check(Pos('macros', left.CommaText) > 0, 'and are said: ' + left.CommaText);
+    SaveXlsx(b, dir + 'm.xlsx');
+    b.Free; b := TWorkbook.Create; b.Add('x');
+    LoadXlsx(b, dir + 'm.xlsx', left);
+    Check((b.Macros = '') and (b.CodeName = ''), 'a .xlsx has none');
   end;
   b.Free;
   left.Free;
