@@ -295,6 +295,31 @@ begin
   Ok('For i = 1 To 4: Cells(i, 1) = i: Cells(i, 2) = i: Cells(i, 3).FormulaR1C1 = "=RC[-2]+RC[-1]": Next' + #10 +
     'Columns("A").Delete' + #10 + 'Rows(2).Delete', 'deleting under a formula');
   Same(Raw(2, 2), '=#REF!+A2', 'lost and moved references');
+  Ok('For i = 1 To 4: Cells(i, 1) = Mid("abab", i, 1): Cells(i, 2) = i: Next' + #10 +
+    'Range("D1") = Application.WorksheetFunction.SumIfs(Range("B1:B4"), Range("A1:A4"), "a")' + #10 +
+    'Range("D2") = WorksheetFunction.CountIfs(Range("A1:A4"), "b")' + #10 +
+    'Range("D3") = WorksheetFunction.Subtotal(9, Range("B1:B4"))' + #10 +
+    'Range("D4") = WorksheetFunction.XLookup("b", Range("A1:A4"), Range("B1:B4"))', 'the newer worksheet functions');
+  Same(Raw(1, 4) + ' ' + Raw(2, 4) + ' ' + Raw(3, 4) + ' ' + Raw(4, 4), '4 2 10 2', 'their answers');
+
+  { the sort as Excel's recorder writes it }
+  Ok('Range("A1") = "n": Range("B1") = "q": For i = 2 To 6: Cells(i, 1) = Mid("babab", i - 1, 1): Cells(i, 2) = i: Next' + #10 +
+    'ActiveWorkbook.Worksheets(1).Sort.SortFields.Clear' + #10 +
+    'ActiveWorkbook.Worksheets(1).Sort.SortFields.Add2 Key:=Range("A2:A6"), SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal' + #10 +
+    'ActiveWorkbook.Worksheets(1).Sort.SortFields.Add Key:=Range("B2"), SortOn:=xlSortOnValues, Order:=xlDescending' + #10 +
+    'With ActiveWorkbook.Worksheets(1).Sort' + #10 + '.SetRange Range("A1:B6")' + #10 + '.Header = xlYes' + #10 + '.MatchCase = False' + #10 +
+    '.Orientation = xlTopToBottom' + #10 + '.SortMethod = xlPinYin' + #10 + '.Apply' + #10 + 'End With', 'Worksheet.Sort with two fields');
+  Same(Raw(2, 2) + Raw(3, 2) + Raw(4, 2) + Raw(5, 2) + Raw(6, 2), '53642', 'sorted by both');
+  Same(Raw(1, 1), '''n', 'the heading stays');
+  Ok('Range("A1") = "n": For i = 2 To 5: Cells(i, 1) = 6 - i: Next' + #10 + 'Range("A1:A5").AutoFilter' + #10 +
+    'With ActiveSheet.AutoFilter.Sort' + #10 + '.SortFields.Clear' + #10 + '.SortFields.Add Key:=Range("A1:A5"), Order:=xlAscending' + #10 +
+    '.Header = xlYes' + #10 + '.Apply' + #10 + 'End With', 'the sort of an AutoFilter');
+  Same(Raw(2, 1) + Raw(3, 1) + Raw(4, 1) + Raw(5, 1), '1234', 'sorted in the filter range');
+  Ok('For i = 1 To 4: Cells(i, 1) = 5 - i: Next' + #10 + 'Rows(2).Hidden = True' + #10 +
+    'Range("A1:A4").Sort Key1:=Range("A1"), Order1:=xlAscending, Header:=xlNo', 'sorting round a hidden row');
+  Same(Raw(1, 1) + Raw(2, 1) + Raw(3, 1) + Raw(4, 1), '1324', 'the hidden row stays put');
+  Check(Pos('colour', Go('ActiveSheet.Sort.SortFields.Add Key:=Range("A1"), SortOn:=xlSortOnCellColor')) > 0, 'sorting by colour is refused');
+
   Ok('Range("A1") = 1: Range("A2").Formula = "=A1+1"' + #10 + 'Range("A1:A2").Copy' + #10 + 'Range("C1").Select' + #10 +
     'ActiveSheet.Paste' + #10 + 'Range("A2").Copy Destination:=Range("B5")' + #10 + 'Range("A1:A2").Copy' + #10 +
     'Range("E1").PasteSpecial Paste:=xlPasteValues' + #10 + 'Application.CutCopyMode = False' + #10 + 'Range("A1:A2").Cut Range("G1")',

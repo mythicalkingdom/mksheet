@@ -10,6 +10,38 @@ type
     function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
   end;
 
+  { the sort a macro sets out on Worksheet.Sort (or AutoFilter.Sort) and then applies }
+  TSortObj = class(TVbaObject)
+    Host: TExcelHost;
+    Sheet: TSheet;
+    Auto: Boolean;                  { that of the AutoFilter: its range, with a heading }
+    Keys: array of Integer;
+    Down: array of Boolean;
+    HasRange: Boolean;
+    Range: TRange;
+    Header: Integer;                { 1 yes, 2 no, 0 to be guessed }
+    constructor CreateSort(h: TExcelHost; sh: TSheet; auto_: Boolean);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+    procedure Apply;
+  end;
+
+  TSortFieldsObj = class(TVbaObject)
+    Sort: TSortObj;
+    constructor CreateFields(s: TSortObj);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+  end;
+
+  TAutoFilterObj = class(TVbaObject)
+    Host: TExcelHost;
+    Sheet: TSheet;
+    constructor CreateFilter(h: TExcelHost; sh: TSheet);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+  end;
+
   TSheetsObj = class(TVbaObject)
     Host: TExcelHost;
     constructor CreateSheets(h: TExcelHost);
@@ -48,6 +80,160 @@ type
     function TypeName: string; override;
     function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
   end;
+
+constructor TSortObj.CreateSort(h: TExcelHost; sh: TSheet; auto_: Boolean);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+  Sheet := sh;
+  Auto := auto_;
+  if auto_ then Header := 1 else Header := 2;
+end;
+
+function TSortObj.TypeName: string;
+begin
+  Result := 'Sort';
+end;
+
+function TSortObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  a: TVal;
+begin
+  Result := True;
+  v := VEmpty;
+  case name of
+    'sortfields': v := VObj(TSortFieldsObj.CreateFields(Self));
+    'setrange':
+      begin
+        a := Arg(args, 0, 'rng');
+        if (a.K <> vtObj) or not (a.O is TRangeObj) or (TRangeObj(a.O).Sheet <> Sheet) then
+          VbaFail(1004, 'SetRange needs a range on the sheet being sorted');
+        Range := TRangeObj(a.O).First;
+        HasRange := True;
+      end;
+    'apply': Apply;
+    'header': v := VNum(Header);
+  else
+    Result := False;
+  end;
+end;
+
+function TSortObj.Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean;
+begin
+  Result := True;
+  case name of
+    'header': Header := ToLong(v);
+    'matchcase': if ToBool(v) then VbaFail(438, 'Sorting that tells capitals apart is not supported');
+    'orientation': if ToLong(v) <> 1 then VbaFail(438, 'Sorting from left to right is not supported');
+    'sortmethod':;                  { how Chinese text is ordered }
+  else
+    Result := False;
+  end;
+end;
+
+procedure TSortObj.Apply;
+var
+  g: TRange;
+  o: TRangeObj;
+  lay: TSheetLayout;
+  i: Integer;
+  head: Boolean;
+begin
+  lay := Sheet.Layout;
+  if Length(Keys) = 0 then VbaFail(1004, 'Sort needs a key');
+  if Auto then
+  begin
+    if not lay.AutoOn then VbaFail(91, 'The sheet has no AutoFilter');
+    g := NormRange(lay.AutoR1, lay.AutoC1, lay.AutoR2, lay.AutoC2);
+  end
+  else
+  begin
+    if not HasRange then VbaFail(1004, 'Sort needs a range: use SetRange');
+    g := Range;
+  end;
+  o := TRangeObj.CreateAreas(Host, Sheet, [g], rsCells);
+  if o.Single then g := o.CurrentRegion.First else g := o.Clipped(g, False);
+  for i := 0 to High(Keys) do
+    if (Keys[i] < g.C1) or (Keys[i] > g.C2) then VbaFail(1004, 'Sort: the key is outside the range');
+  head := (Header = 1) or ((Header = 0) and GuessHeader(Sheet, g));
+  if head then Inc(g.R1);
+  o.SortRows(g, Keys, Down);
+end;
+
+constructor TSortFieldsObj.CreateFields(s: TSortObj);
+begin
+  inherited Create(s.Host.Pool);
+  Sort := s;
+end;
+
+function TSortFieldsObj.TypeName: string;
+begin
+  Result := 'SortFields';
+end;
+
+function TSortFieldsObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  key, a: TVal;
+  col, n: Integer;
+begin
+  Result := True;
+  v := VEmpty;
+  case name of
+    'clear':
+      begin
+        SetLength(Sort.Keys, 0);
+        SetLength(Sort.Down, 0);
+      end;
+    'add', 'add2':
+      begin
+        key := Arg(args, 0, 'key');
+        if key.K = vtMissing then VbaFail(449, 'A sort field needs a key');
+        if (key.K = vtObj) and (key.O is TRangeObj) then col := TRangeObj(key.O).First.C1
+        else col := TRangeObj(Sort.Host.RangeFromText(Sort.Sheet, ToStr(key))).First.C1;
+        if Has(args, 1, 'sorton') and (ToLong(Arg(args, 1, 'sorton')) <> 0) then
+          VbaFail(438, 'Sorting by colour or icon is not supported');
+        if Has(args, 3, 'customorder') then VbaFail(438, 'Sorting in a custom order is not supported');
+        if Has(args, 4, 'dataoption') and (ToLong(Arg(args, 4, 'dataoption')) <> 0) then
+          VbaFail(438, 'Sorting text as numbers is not supported');
+        a := Arg(args, 2, 'order');
+        n := Length(Sort.Keys);
+        SetLength(Sort.Keys, n + 1);
+        SetLength(Sort.Down, n + 1);
+        Sort.Keys[n] := col;
+        Sort.Down[n] := (a.K <> vtMissing) and (ToLong(a) = 2);
+      end;
+    'count': v := VNum(Length(Sort.Keys));
+  else
+    Result := False;
+  end;
+end;
+
+constructor TAutoFilterObj.CreateFilter(h: TExcelHost; sh: TSheet);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+  Sheet := sh;
+end;
+
+function TAutoFilterObj.TypeName: string;
+begin
+  Result := 'AutoFilter';
+end;
+
+function TAutoFilterObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  lay: TSheetLayout;
+begin
+  Result := True;
+  v := VEmpty;
+  lay := Sheet.Layout;
+  case name of
+    'sort': v := VObj(Host.SortOf(Sheet, True));
+    'range': v := VObj(TRangeObj.CreateAreas(Host, Sheet, [NormRange(lay.AutoR1, lay.AutoC1, lay.AutoR2, lay.AutoC2)], rsCells));
+  else
+    Result := False;
+  end;
+end;
 
 function TSheetObj_(h: TExcelHost; sh: TSheet): TVbaObject;
 begin
@@ -150,6 +336,9 @@ begin
           o.CopyTo(whole, -4104);
       end;
     'autofiltermode': v := VBool(Sheet.Layout.AutoOn);
+    'sort': v := VObj(Host.SortOf(Sheet, False));
+    'autofilter':
+      if Sheet.Layout.AutoOn then v := VObj(TAutoFilterObj.CreateFilter(Host, Sheet)) else v := VNothing;
     'showalldata':
       if Sheet.Layout.AutoOn then
       begin

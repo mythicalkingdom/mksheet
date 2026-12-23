@@ -18,6 +18,7 @@ type
   private
     FDirty: Boolean;
     FSel: array of record Id: Integer; Sel: TVbaSelection; end;
+    FSorts: array of TVbaObject;    { each sheet's sort keeps its fields from one statement to the next }
   public
     Book: TWorkbook;
     Calc: TCalc;
@@ -38,6 +39,7 @@ type
     procedure Note(const what: string);
     function RangeFromText(sh: TSheet; const s: string): TVbaObject;
     function SheetByName(const v: TVal): TSheet;
+    function SortOf(sh: TSheet; auto_: Boolean): TVbaObject;
     function WorksheetFunction_(const name: string; const args: TVbaArgs; raise_: Boolean): TVal;
     function Global(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
     function SetGlobal(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
@@ -47,7 +49,7 @@ type
 
 implementation
 
-uses StrUtils, DateUtils, uNumFmt, uCellFmt, uEditOps, uFill, uFilter, uXlsx, uVbaLib;
+uses StrUtils, DateUtils, uNumFmt, uCellFmt, uEditOps, uFill, uFilter, uSort, uXlsx, uVbaLib;
 
 {$I uVbaRange.inc}
 {$I uVbaSheets.inc}
@@ -109,6 +111,17 @@ begin
   Ignored.Sorted := True;
   Ignored.Duplicates := dupIgnore;
   FDirty := True;
+end;
+
+function TExcelHost.SortOf(sh: TSheet; auto_: Boolean): TVbaObject;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FSorts) do
+    if (TSortObj(FSorts[i]).Sheet = sh) and (TSortObj(FSorts[i]).Auto = auto_) then exit(FSorts[i]);
+  Result := TSortObj.CreateSort(Self, sh, auto_);
+  SetLength(FSorts, Length(FSorts) + 1);
+  FSorts[High(FSorts)] := Result;
 end;
 
 destructor TExcelHost.Destroy;

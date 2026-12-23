@@ -23,7 +23,7 @@ function ExcelConstant(const name: string; out v: TVal): Boolean;
 type
   TC = record N: string; V: Integer; end;
 const
-  Names: array[0..59] of TC = (
+  Names: array[0..69] of TC = (
     (N: 'xledgeleft'; V: 7), (N: 'xledgetop'; V: 8), (N: 'xledgebottom'; V: 9), (N: 'xledgeright'; V: 10), (N: 'xlinsidevertical'; V: 11),
     (N: 'xlinsidehorizontal'; V: 12), (N: 'xlfilldefault'; V: 0), (N: 'xlcelltypevisible'; V: 12), (N: 'xlshiftdown'; V: -4121), (N: 'xlshiftup'; V: -4162),
     (N: 'xlshifttoright'; V: -4161), (N: 'xlshifttoleft'; V: -4159), (N: 'xlup'; V: xlUp), (N: 'xldown'; V: xlDown), (N: 'xltoleft'; V: xlToLeft), (N: 'xltoright'; V: xlToRight),
@@ -38,7 +38,9 @@ const
     (N: 'xlno'; V: 2), (N: 'xlguess'; V: 0), (N: 'xlcontinuous'; V: 1), (N: 'xlthin'; V: 2), (N: 'xlmedium'; V: -4138),
     (N: 'xlthick'; V: 4), (N: 'xlhairline'; V: 1), (N: 'xlsolid'; V: 1), (N: 'xlcalculationautomatic'; V: -4105),
     (N: 'xlcalculationmanual'; V: -4135), (N: 'xlsheetvisible'; V: -1), (N: 'xlsheethidden'; V: 0),
-    (N: 'xlsheetveryhidden'; V: 2));
+    (N: 'xlsheetveryhidden'; V: 2), (N: 'xlsortonvalues'; V: 0), (N: 'xlsortnormal'; V: 0), (N: 'xltoptobottom'; V: 1),
+    (N: 'xlpinyin'; V: 1), (N: 'xlsortcolumns'; V: 1), (N: 'xllefttoright'; V: 2), (N: 'xlsortrows'; V: 2), (N: 'xlstroke'; V: 2),
+    (N: 'xlsorttextasnumbers'; V: 1), (N: 'xlsortoncellcolor'; V: 1));
 var
   i: Integer;
 begin
@@ -97,6 +99,8 @@ type
     procedure AutoFill_(dst: TRangeObj);
     procedure AutoFilter_(const args: TVbaArgs);
     procedure Sort_(const args: TVbaArgs);
+    { the rows of d in the order of the key columns; rows that are hidden stay where they are }
+    procedure SortRows(const d: TRange; const keys: array of Integer; const down: array of Boolean);
     function Find_(const args: TVbaArgs): TVal;
     procedure Replace_(const args: TVbaArgs);
     procedure Merge_(across: Boolean);

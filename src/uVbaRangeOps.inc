@@ -487,16 +487,11 @@ begin
   Sheet.MarkChanged;
 end;
 
-procedure TRangeObj.Sort_(const args: TVbaArgs);
+procedure TRangeObj.SortRows(const d: TRange; const keys: array of Integer; const down: array of Boolean);
 var
-  g, d: TRange;
-  keys: array[0..2] of Integer;
-  down: array[0..2] of Boolean;
-  nKeys, i, j, n, t, k: Integer;
-  order: array of Integer;
-  vals: array of array[0..2] of TVal;
-  key, o: TVal;
-  header: Integer;
+  nKeys, i, j, n, shown: Integer;
+  order, show, full: array of Integer;
+  vals: array of array of TVal;
 
   function Rank(const v: TVal): Integer;
   begin
@@ -556,15 +551,51 @@ var
     if x < hi then QuickSort(x, hi);
   end;
 
+begin
+  nKeys := Length(keys);
+  n := d.R2 - d.R1 + 1;
+  if n < 2 then exit;
+  if Int64(n) * (d.C2 - d.C1 + 1) > MaxCells then VbaFail(7, 'Too many cells to sort');
+  SetLength(show, n);
+  shown := 0;
+  for i := 0 to n - 1 do
+    if not Sheet.Layout.RowHidden(d.R1 + i) then begin show[shown] := i; Inc(shown); end;
+  if shown < 2 then exit;
+  SetLength(order, shown);
+  SetLength(vals, n);
+  for i := 0 to shown - 1 do
+  begin
+    order[i] := show[i];
+    SetLength(vals[show[i]], nKeys);
+    for j := 0 to nKeys - 1 do vals[show[i]][j] := ValueAt(d.R1 + show[i], keys[j]);
+  end;
+  QuickSort(0, shown - 1);
+  SetLength(full, n);
+  for i := 0 to n - 1 do full[i] := i;
+  for i := 0 to shown - 1 do full[show[i]] := order[i];
+  SortStyles(Sheet, d, full);
+  ReorderRows(Sheet, d, full);
+  Host.Wrote;
+end;
+
+procedure TRangeObj.Sort_(const args: TVbaArgs);
 const
   KeyNames: array[0..2] of string = ('key1', 'key2', 'key3');
   OrderNames: array[0..2] of string = ('order1', 'order2', 'order3');
   KeyAt: array[0..2] of Integer = (0, 2, 5);
   OrderAt: array[0..2] of Integer = (1, 4, 6);
+var
+  g, d: TRange;
+  keys: array of Integer;
+  down: array of Boolean;
+  nKeys, i, k, header: Integer;
+  key, o: TVal;
 begin
   if Single then g := CurrentRegion.First else g := Clipped(First, False);
   header := 2;
   if Has(args, 7, 'header') then header := ToLong(Arg(args, 7, 'header'));
+  SetLength(keys, 3);
+  SetLength(down, 3);
   nKeys := 0;
   for i := 0 to 2 do
   begin
@@ -579,22 +610,11 @@ begin
     Inc(nKeys);
   end;
   if nKeys = 0 then VbaFail(1004, 'Sort needs a key');
+  SetLength(keys, nKeys);
+  SetLength(down, nKeys);
   d := g;
   if header = 1 then Inc(d.R1);
-  n := d.R2 - d.R1 + 1;
-  if n < 2 then exit;
-  if Int64(n) * (d.C2 - d.C1 + 1) > MaxCells then VbaFail(7, 'Too many cells to sort');
-  SetLength(order, n);
-  SetLength(vals, n);
-  for i := 0 to n - 1 do
-  begin
-    order[i] := i;
-    for j := 0 to nKeys - 1 do vals[i][j] := ValueAt(d.R1 + i, keys[j]);
-  end;
-  QuickSort(0, n - 1);
-  SortStyles(Sheet, d, order);
-  ReorderRows(Sheet, d, order);
-  Host.Wrote;
+  SortRows(d, keys, down);
 end;
 
 function TRangeObj.Find_(const args: TVbaArgs): TVal;
