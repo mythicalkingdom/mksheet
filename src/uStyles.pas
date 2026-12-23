@@ -259,6 +259,7 @@ type
     FCells: TStyleMap;
     FCols: TSizeMap;
     FRows: TSizeMap;
+    FColStyle, FRowStyle: TSizeMap;   { the look of a whole column or row: its cells without one of their own take it }
     FHidRows, FHidCols: TSizeMap;     { hidden rows and columns (the value is not used) }
     FMerges: array of TMerge;
     FConds: array of TCondRule;
@@ -302,6 +303,13 @@ type
     destructor Destroy; override;
     procedure Clear;
     function StyleIndex(r, c: Integer): Word;
+    { a column's or row's own style (0 none); a row's comes before a column's }
+    function LineStyle(isRow: Boolean; i: Integer): Word;
+    procedure SetLineStyle(isRow: Boolean; i: Integer; idx: Word);
+    function StyledLines(isRow: Boolean): TIntArray;
+    function DefaultStyleIndex(r, c: Integer): Word;
+    function HasOwnStyle(r, c: Integer): Boolean;
+    procedure ResetStyle(r, c: Integer);                 { back to what its row or column gives }
     procedure SetStyleIndex(r, c: Integer; idx: Word);
     function StyleOf(r, c: Integer): TCellStyle;
     procedure SetStyle(r, c: Integer; const s: TCellStyle);
@@ -497,6 +505,8 @@ begin
   inherited Create;
   FCells := TStyleMap.Create;
   FCols := TSizeMap.Create;
+  FColStyle := TSizeMap.Create;
+  FRowStyle := TSizeMap.Create;
   FRows := TSizeMap.Create;
   FHidRows := TSizeMap.Create;
   FHidCols := TSizeMap.Create;
@@ -515,6 +525,8 @@ destructor TSheetLayout.Destroy;
 begin
   FCells.Free;
   FCols.Free;
+  FColStyle.Free;
+  FRowStyle.Free;
   FRows.Free;
   FHidRows.Free;
   FHidCols.Free;
@@ -527,6 +539,8 @@ begin
   FCells.Clear;
   FCols.Clear;
   FRows.Clear;
+  FColStyle.Clear;
+  FRowStyle.Clear;
   FHidRows.Clear;
   FHidCols.Clear;
   AutoR1 := 0;
@@ -549,14 +563,59 @@ begin
   FreezeCols := 0;
 end;
 
+function TSheetLayout.LineStyle(isRow: Boolean; i: Integer): Word;
+var
+  v: Double;
+  found: Boolean;
+begin
+  if isRow then found := FRowStyle.TryGetValue(i, v) else found := FColStyle.TryGetValue(i, v);
+  if found then Result := Round(v) else Result := 0;
+end;
+
+procedure TSheetLayout.SetLineStyle(isRow: Boolean; i: Integer; idx: Word);
+var
+  map: TSizeMap;
+begin
+  if isRow then map := FRowStyle else map := FColStyle;
+  if idx = 0 then map.Remove(i) else map.AddOrSetValue(i, idx);
+end;
+
+function TSheetLayout.StyledLines(isRow: Boolean): TIntArray;
+var
+  map: TSizeMap;
+  k, n: Integer;
+begin
+  if isRow then map := FRowStyle else map := FColStyle;
+  SetLength(Result, map.Count);
+  n := 0;
+  for k in map.Keys do begin Result[n] := k; Inc(n); end;
+end;
+
+function TSheetLayout.DefaultStyleIndex(r, c: Integer): Word;
+begin
+  Result := LineStyle(True, r);
+  if Result = 0 then Result := LineStyle(False, c);
+end;
+
+function TSheetLayout.HasOwnStyle(r, c: Integer): Boolean;
+begin
+  Result := FCells.ContainsKey((Int64(r) shl 16) or c);
+end;
+
+procedure TSheetLayout.ResetStyle(r, c: Integer);
+begin
+  FCells.Remove((Int64(r) shl 16) or c);
+end;
+
 function TSheetLayout.StyleIndex(r, c: Integer): Word;
 begin
-  if not FCells.TryGetValue((Int64(r) shl 16) or c, Result) then Result := 0;
+  if not FCells.TryGetValue((Int64(r) shl 16) or c, Result) then Result := DefaultStyleIndex(r, c);
 end;
 
 procedure TSheetLayout.SetStyleIndex(r, c: Integer; idx: Word);
 begin
-  if idx = 0 then FCells.Remove((Int64(r) shl 16) or c)
+  { kept only where it differs from what the row or column gives, so a plain cell in a styled column holds a 0 }
+  if idx = DefaultStyleIndex(r, c) then FCells.Remove((Int64(r) shl 16) or c)
   else FCells.AddOrSetValue((Int64(r) shl 16) or c, idx);
 end;
 
@@ -572,7 +631,7 @@ end;
 
 function TSheetLayout.StyleCount: Integer;
 begin
-  Result := FCells.Count;
+  Result := FCells.Count + FColStyle.Count + FRowStyle.Count;
 end;
 
 function TSheetLayout.StyledKeys: TInt64Array;
@@ -1575,6 +1634,7 @@ begin
   if count <= 0 then exit;
   RemapCells(isRow, at, count, False, 0);
   if isRow then RemapSizes(FRows, at, count, False, 0, MaxRow) else RemapSizes(FCols, at, count, False, 0, MaxCol);
+  if isRow then RemapSizes(FRowStyle, at, count, False, 0, MaxRow) else RemapSizes(FColStyle, at, count, False, 0, MaxCol);
   RemapMerges(isRow, at, count, False, 0);
   RemapConds(isRow, at, count, False, 0);
   RemapValsNotes(isRow, at, count, False, 0);
@@ -1609,6 +1669,7 @@ begin
   n := last - first + 1;
   RemapCells(isRow, first, n, True, last);
   if isRow then RemapSizes(FRows, first, n, True, last, MaxRow) else RemapSizes(FCols, first, n, True, last, MaxCol);
+  if isRow then RemapSizes(FRowStyle, first, n, True, last, MaxRow) else RemapSizes(FColStyle, first, n, True, last, MaxCol);
   RemapMerges(isRow, first, n, True, last);
   RemapConds(isRow, first, n, True, last);
   RemapValsNotes(isRow, first, n, True, last);
@@ -1658,14 +1719,39 @@ begin
     c := Integer(keys[i] and $FFFF);
     if (r >= r1) and (r <= r2) and (c >= c1) and (c <= c2) then FCells.Remove(keys[i]);
   end;
+  if FColStyle.Count + FRowStyle.Count = 0 then exit;
+  { whole columns or rows lose their style; part of one gets plain cells of its own }
+  if (r1 <= 1) and (r2 >= MaxRow) then
+    for c := c1 to Min(c2, MaxCol) do FColStyle.Remove(c);
+  if (c1 <= 1) and (c2 >= MaxCol) then
+    for r := r1 to Min(r2, MaxRow) do FRowStyle.Remove(r);
+  if Int64(r2 - r1 + 1) * (c2 - c1 + 1) <= 300000 then
+    for r := r1 to r2 do
+      for c := c1 to c2 do
+        if DefaultStyleIndex(r, c) <> 0 then FCells.AddOrSetValue((Int64(r) shl 16) or c, 0);
 end;
 
 procedure TSheetLayout.CopyStyles(r1, c1, r2, c2, toR, toC: Integer; move: Boolean);
 var
   keys: TInt64Array;
   vals: array of Word;
-  i, r, c, n: Integer;
+  i, r, c, n, h, w: Integer;
+  look: array of Word;
 begin
+  h := r2 - r1 + 1;
+  w := c2 - c1 + 1;
+  if (FColStyle.Count + FRowStyle.Count > 0) and (Int64(h) * w <= 300000) then
+  begin
+    { the look may come from a row or column, so every cell is read and written }
+    SetLength(look, h * w);
+    for r := 0 to h - 1 do
+      for c := 0 to w - 1 do look[r * w + c] := StyleIndex(r1 + r, c1 + c);
+    if move then ClearStyles(r1, c1, r2, c2);
+    for r := 0 to h - 1 do
+      for c := 0 to w - 1 do
+        if (toR + r <= MaxRow) and (toC + c <= MaxCol) then SetStyleIndex(toR + r, toC + c, look[r * w + c]);
+    exit;
+  end;
   keys := StyledKeys;
   n := 0;
   SetLength(vals, Length(keys));

@@ -21,6 +21,7 @@ var
   cols, rows: Boolean;
   at, start, n, from, i, lastR, lastC: Integer;
   size: array of Double;
+  lineLook: array of Word;
   msg: string;
 
   procedure Check(const m: string);
@@ -51,6 +52,8 @@ begin
   if (rows and (n > 20000)) or (cols and (n > 2000)) then VbaFail(7, 'Too much to insert at once');
   { the sizes go along }
   SetLength(size, n);
+  SetLength(lineLook, n);
+  for i := 0 to n - 1 do lineLook[i] := Sheet.Layout.LineStyle(rows, start + i);
   for i := 0 to n - 1 do
     if cols then size[i] := Sheet.Layout.ColWidth(start + i) else size[i] := Sheet.Layout.RowHeight(start + i);
   if cols then msg := InsertCols(Sheet, at, n) else msg := InsertRows(Sheet, at, n);
@@ -61,7 +64,10 @@ begin
   lastC := 1;
   UsedEnd(Sheet, lastR, lastC);
   for i := 0 to n - 1 do
+  begin
     if cols then Sheet.Layout.SetColWidth(at + i, size[i]) else Sheet.Layout.SetRowHeight(at + i, size[i]);
+    Sheet.Layout.SetLineStyle(rows, at + i, lineLook[i]);
+  end;
   if cols then
   begin
     src := NormRange(1, from, lastR, from + n - 1);

@@ -441,6 +441,17 @@ var
     Result := '';
     if lay.RowHeightIsSet(rr) then Result := ' ht="' + PtStr(lay.RowHeight(rr)) + '" customHeight="1"';
     if lay.RowHidden(rr) then Result := Result + ' hidden="1"';
+    if lay.LineStyle(True, rr) <> 0 then Result := Result + ' s="' + IntToStr(lay.LineStyle(True, rr)) + '" customFormat="1"';
+  end;
+
+  function ColAttr(cc: Integer): string;
+  begin
+    Result := '';
+    if not (lay.ColWidthIsSet(cc) or lay.ColHidden(cc) or (lay.LineStyle(False, cc) <> 0)) then exit;
+    Result := ' width="' + PtStr((lay.ColWidth(cc) / 0.75 - 5) / 7) + '"';
+    if lay.ColWidthIsSet(cc) then Result := Result + ' customWidth="1"';
+    if lay.ColHidden(cc) then Result := Result + ' hidden="1"';
+    if lay.LineStyle(False, cc) <> 0 then Result := Result + ' style="' + IntToStr(lay.LineStyle(False, cc)) + '"';
   end;
 
   function CellXml(cl: TCell; rr, cc: Integer): string;
@@ -499,6 +510,8 @@ begin
     end;
     rowsSet := lay.RowsSet;
     for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
+    rowsSet := lay.StyledLines(True);
+    for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
     rowsSet := lay.HiddenRows;
     for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
     seen.Sort;                     { once, at the end: keeping it sorted while adding takes minutes too }
@@ -518,7 +531,7 @@ begin
         lastRow := r;
         rowX := '';
       end;
-      if (c = 1) and (sh.Find(r, 1) = nil) and (lay.StyleIndex(r, 1) = 0) then continue;     { a row marker }
+      if (c = 1) and (sh.Find(r, 1) = nil) and not lay.HasOwnStyle(r, 1) then continue;     { a row marker }
       rowX := rowX + CellXml(sh.Find(r, c), r, c);
     end;
     if lastRow >= 0 then
@@ -540,16 +553,19 @@ begin
     cols := lay.ColsSet;
     lastCol := lay.LastHiddenCol;
     for i := 0 to High(cols) do lastCol := Max(lastCol, cols[i]);
+    cols := lay.StyledLines(False);
+    for i := 0 to High(cols) do lastCol := Max(lastCol, cols[i]);
     colsX := '';
-    for i := 1 to lastCol do
-      if lay.ColWidthIsSet(i) or lay.ColHidden(i) then
-      begin
-        colsX := colsX + '<col min="' + IntToStr(i) + '" max="' + IntToStr(i) + '" width="' +
-          PtStr((lay.ColWidth(i) / 0.75 - 5) / 7) + '"';
-        if lay.ColWidthIsSet(i) then colsX := colsX + ' customWidth="1"';
-        if lay.ColHidden(i) then colsX := colsX + ' hidden="1"';
-        colsX := colsX + '/>';
-      end;
+    i := 1;
+    while i <= lastCol do
+    begin
+      { neighbouring columns that are alike share an element: a styled sheet can reach the last column }
+      v := ColAttr(i);
+      c := i;
+      while (c < lastCol) and (ColAttr(c + 1) = v) do Inc(c);
+      if v <> '' then colsX := colsX + '<col min="' + IntToStr(i) + '" max="' + IntToStr(c) + '"' + v + '/>';
+      i := c + 1;
+    end;
     if colsX <> '' then Result := Result + '<cols>' + colsX + '</cols>';
     Result := Result + '<sheetData>' + body + '</sheetData>' + AutoFilterXml(sh);
     if lay.MergeCount > 0 then
@@ -1128,8 +1144,12 @@ begin
         mx := StrToIntDef(Attr(cell, 'max'), 0);
         w := StrToFloatDef(Attr(cell, 'width'), 0, DefaultFormatSettings);
         { a width the file gives for a hidden column only keeps its place }
-        if (w > 0) and (mn > 0) and (mx - mn < 1100) and ((Attr(cell, 'hidden') <> '1') or (Attr(cell, 'customWidth') = '1')) then
+        if (w > 0) and (mn > 0) and (mx - mn < 1100) and ((Attr(cell, 'style') = '') or (Attr(cell, 'customWidth') = '1') or (Attr(cell, 'customWidth') = 'true')) and
+          ((Attr(cell, 'hidden') <> '1') or (Attr(cell, 'customWidth') = '1')) then
           for k := mn to Min(mx, MaxCol) do sh.Layout.SetColWidth(k, (w * 7 + 5) * 0.75);
+        st := StrToIntDef(Attr(cell, 'style'), 0);
+        if (st > 0) and (st < Length(xf)) and (mn > 0) then
+          for k := mn to Min(mx, MaxCol) do sh.Layout.SetLineStyle(False, k, xf[st]);
         if ((Attr(cell, 'hidden') = '1') or (Attr(cell, 'hidden') = 'true')) and (mn > 0) then
           for k := mn to Min(Min(mx, MaxCol), mn + 1100) do sh.Layout.SetColHidden(k, True);
       end;
@@ -1159,6 +1179,9 @@ begin
         if (Attr(row, 'ht') <> '') and (r > 0) and (Attr(row, 'customHeight') <> '0') then
           sh.Layout.SetRowHeight(r, StrToFloatDef(Attr(row, 'ht'), 0, DefaultFormatSettings));
         if ((Attr(row, 'hidden') = '1') or (Attr(row, 'hidden') = 'true')) and (r > 0) and (r <= MaxRow) then sh.Layout.SetRowHidden(r, True);
+        st := StrToIntDef(Attr(row, 's'), 0);
+        if ((Attr(row, 'customFormat') = '1') or (Attr(row, 'customFormat') = 'true')) and (st > 0) and (st < Length(xf)) and
+          (r > 0) and (r <= MaxRow) then sh.Layout.SetLineStyle(True, r, xf[st]);
         cell := row.FirstChild;
         while cell <> nil do
         begin
@@ -1241,7 +1264,8 @@ begin
               else if cached <> '' then
                 sh.Put(rr, cc, cached);
               st := StrToIntDef(Attr(cell, 's'), 0);
-              if (st > 0) and (st < Length(xf)) and (xf[st] <> 0) then sh.Layout.SetStyleIndex(rr, cc, xf[st]);
+              if (st >= 0) and (st < Length(xf)) then sh.Layout.SetStyleIndex(rr, cc, xf[st])
+              else sh.Layout.SetStyleIndex(rr, cc, 0);      { plain, whatever its row or column says }
             end;
           end;
           cell := cell.NextSibling;

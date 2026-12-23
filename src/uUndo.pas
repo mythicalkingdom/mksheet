@@ -44,6 +44,7 @@ type
     FCells: array of TSnapCell;
     FColW: array of record C: Integer; W: Double; end;
     FRowH: array of record R: Integer; H: Double; end;
+    FRowSt, FColSt: array of record I: Integer; S: Word; end;    { rows and columns with a style }
     FMerges: array of TMerge;
     FNames: array of record Name: string; Rng: TRange; end;
     FFreezeRows, FFreezeCols: Integer;
@@ -65,6 +66,8 @@ type
     FRuns: THelperRunArray;
     FColNames: array of record Name: string; Rng: TRange; end;   { and the range names of their columns }
     procedure SaveColumnNames(sh: TSheet);
+    procedure SaveLineStyles(sh: TSheet);
+    procedure RestoreLineStyles(sh: TSheet);
     procedure DropColumnNames(sh: TSheet);
     procedure SaveSettings(sh: TSheet);
     procedure RestoreSettings(sh: TSheet);
@@ -183,6 +186,32 @@ begin
     if (cell.Row >= G.R1) and (cell.Row <= G.R2) and (cell.Col >= G.C1) and (cell.Col <= G.C2) then List.Add(cell);
 end;
 
+procedure TSheetSnap.SaveLineStyles(sh: TSheet);
+var
+  list: TIntArray;
+  i: Integer;
+begin
+  list := sh.Layout.StyledLines(True);
+  SetLength(FRowSt, Length(list));
+  for i := 0 to High(list) do begin FRowSt[i].I := list[i]; FRowSt[i].S := sh.Layout.LineStyle(True, list[i]); end;
+  list := sh.Layout.StyledLines(False);
+  SetLength(FColSt, Length(list));
+  for i := 0 to High(list) do begin FColSt[i].I := list[i]; FColSt[i].S := sh.Layout.LineStyle(False, list[i]); end;
+end;
+
+procedure TSheetSnap.RestoreLineStyles(sh: TSheet);
+var
+  list: TIntArray;
+  i: Integer;
+begin
+  list := sh.Layout.StyledLines(True);
+  for i := 0 to High(list) do sh.Layout.SetLineStyle(True, list[i], 0);
+  list := sh.Layout.StyledLines(False);
+  for i := 0 to High(list) do sh.Layout.SetLineStyle(False, list[i], 0);
+  for i := 0 to High(FRowSt) do sh.Layout.SetLineStyle(True, FRowSt[i].I, FRowSt[i].S);
+  for i := 0 to High(FColSt) do sh.Layout.SetLineStyle(False, FColSt[i].I, FColSt[i].S);
+end;
+
 constructor TSheetSnap.Take(sh: TSheet; const g: TRange);
 var
   n, r, c, i: Integer;
@@ -215,12 +244,13 @@ begin
   FRuns := lay.RunList;
   FCharts := lay.ChartList;
   SaveColumnNames(sh);
+  SaveLineStyles(sh);
   n := 0;
   if (Int64(g.R2 - g.R1 + 1) * (g.C2 - g.C1 + 1)) <= 4000 then
   begin
     for r := g.R1 to g.R2 do
       for c := g.C1 to g.C2 do
-        if (sh.Find(r, c) <> nil) or (lay.StyleIndex(r, c) <> 0) then Add(r, c);
+        if (sh.Find(r, c) <> nil) or (lay.StyleIndex(r, c) <> 0) or lay.HasOwnStyle(r, c) then Add(r, c);
     Exit;
   end;
   { a big block: the cells there are, from the sheet's own tables }
@@ -514,6 +544,7 @@ begin
     for i := 0 to High(rs) do sh.Remove(rs[i], cs[i]);
     lay.Clear;
     sh.ClearNames;
+    RestoreLineStyles(sh);          { before the cells: theirs are kept against these }
     lay.SetQueryList(FQueries);
     lay.Pivots := Copy(FPivots);
     lay.SetRunList(FRuns);
@@ -527,6 +558,7 @@ begin
   end
   else
   begin
+    RestoreLineStyles(sh);
     gt.G := FArea;
     gt.List := TList.Create;
     try
@@ -536,7 +568,7 @@ begin
           for c := FArea.C1 to FArea.C2 do
           begin
             if sh.Find(r, c) <> nil then sh.Remove(r, c);
-            if lay.StyleIndex(r, c) <> 0 then lay.SetStyleIndex(r, c, 0);
+            lay.ResetStyle(r, c);
           end;
       end
       else
@@ -551,7 +583,7 @@ begin
         begin
           r := Integer(keys[i] shr 16);
           c := Integer(keys[i] and $FFFF);
-          if (r >= FArea.R1) and (r <= FArea.R2) and (c >= FArea.C1) and (c <= FArea.C2) then lay.SetStyleIndex(r, c, 0);
+          if (r >= FArea.R1) and (r <= FArea.R2) and (c >= FArea.C1) and (c <= FArea.C2) then lay.ResetStyle(r, c);
         end;
       end;
     finally
@@ -565,7 +597,7 @@ begin
       cell := sh.Put(FCells[i].R, FCells[i].C, FCells[i].Raw);
       if cell = nil then Continue;
     end;
-    if FCells[i].Style <> 0 then lay.SetStyleIndex(FCells[i].R, FCells[i].C, FCells[i].Style);
+    lay.SetStyleIndex(FCells[i].R, FCells[i].C, FCells[i].Style);
   end;
 end;
 
