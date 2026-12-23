@@ -356,6 +356,7 @@ type
 
 function CondXml(sh: TSheet; dxfs: TStringList): string; forward;
 function ValidationsXml(sh: TSheet): string; forward;
+function DefinedNamesXml(book: TWorkbook): string; forward;
 
 function SheetXml(sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
@@ -542,7 +543,7 @@ begin
     end;
     rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
       '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>';
-    wb := wb + '</sheets></workbook>';
+    wb := wb + '</sheets>' + DefinedNamesXml(book) + '</workbook>';
     { a drawing for each sheet with charts, and a part for each chart }
     drawings := 0;
     charts := 0;
@@ -1106,10 +1107,6 @@ begin
     exit;
   end;
   { the workbook as a whole }
-  list := NodeChildren(Child(wdoc.DocumentElement, 'definedNames'), 'definedName');
-  for i := 0 to list.Count - 1 do
-    if Copy(Attr(TDOMNode(list[i]), 'name'), 1, 6) <> '_xlnm.' then LeftOut(left, 'named ranges');
-  list.Free;
   list := NodeChildren(Child(wdoc.DocumentElement, 'sheets'), 'sheet');
   for i := 0 to list.Count - 1 do
     if (Attr(TDOMNode(list[i]), 'state') <> '') and (Attr(TDOMNode(list[i]), 'state') <> 'visible') then LeftOut(left, 'hidden sheets (they are shown)');
@@ -1232,6 +1229,7 @@ begin
       end;
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut);
+    ReadNames(book, wdoc, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);
   finally
     sdoc.Free;

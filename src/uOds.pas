@@ -846,7 +846,20 @@ begin
   Result := OdsSheetRef(sheet) + '.$' + ColName(c) + '$' + IntToStr(r);
 end;
 
-function NamesXml(sh: TSheet; const sheet: string): string;
+{ whether another sheet of the book has the name too: then each keeps its own, else the whole book has it
+  (as formulas here read it, and as LibreOffice needs it to be for another sheet to see it) }
+function NameShared(book: TWorkbook; sh: TSheet; const name: string): Boolean;
+var
+  i: Integer;
+  g: TRange;
+begin
+  Result := False;
+  for i := 0 to book.Count - 1 do
+    if (book[i] <> sh) and book[i].FindName(name, g) then exit(True);
+end;
+
+{ the named ranges of a sheet: the shared ones, or the others }
+function NamesXml(book: TWorkbook; sh: TSheet; const sheet: string; shared: Boolean): string;
 var
   list: TStringList;
   i: Integer;
@@ -857,13 +870,27 @@ begin
   try
     sh.NameList(list);
     for i := 0 to list.Count - 1 do
-      if sh.FindName(list[i], g) then
+      if sh.FindName(list[i], g) and (NameShared(book, sh, list[i]) = shared) then
         Result := Result + '<table:named-range table:name="' + XmlEsc(list[i]) + '" table:base-cell-address="' + OdsAddr(sheet, g.R1, g.C1) +
           '" table:cell-range-address="' + OdsAddr(sheet, g.R1, g.C1) + ':.$' + ColName(g.C2) + '$' + IntToStr(g.R2) + '"/>';
   finally
     list.Free;
   end;
-  if Result <> '' then Result := '<table:named-expressions>' + Result + '</table:named-expressions>'#10;
+end;
+
+function Wrapped(const names: string): string;
+begin
+  if names = '' then Result := '' else Result := '<table:named-expressions>' + names + '</table:named-expressions>'#10;
+end;
+
+{ the names of the workbook as a whole }
+function BookNamesXml(book: TWorkbook): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to book.Count - 1 do Result := Result + NamesXml(book, book[i], book.Names[i], False);
+  Result := Wrapped(Result);
 end;
 
 function SettingsXml(book: TWorkbook): string;
@@ -1273,7 +1300,7 @@ begin
       lastRow := r;
     end;
     PutString(m, CondFormatsXml(sh, name));
-    PutString(m, NamesXml(sh, name));
+    PutString(m, Wrapped(NamesXml(book, sh, name, True)));
     PutString(m, '</table:table>'#10);
   finally
     seen.Free;
@@ -1326,6 +1353,7 @@ begin
     PutString(mc, '<office:body><office:spreadsheet>'#10);
     PutString(mc, ValidationsXml(book));
     for i := 0 to book.Count - 1 do WriteSheet(mc, book, book[i], book.Names[i], names, i, objects);
+    PutString(mc, BookNamesXml(book));
     PutString(mc, DatabaseRangesXml(book));
     PutString(mc, '</office:spreadsheet></office:body></office:document-content>'#10);
     PutString(ms,

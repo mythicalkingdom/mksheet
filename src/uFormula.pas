@@ -959,14 +959,16 @@ end;
 
 function TNameNode.Eval(src: TCellSource): TValue;
 var
-  r1, c1, r2, c2: Integer;
+  r1, c1, r2, c2, old: Integer;
 begin
+  old := src.Active;
   src.Active := 0;
-  if not src.LookupName(Name, r1, c1, r2, c2) then exit(ErrValueOf(ecName));
-  if (r1 = r2) and (c1 = c2) then
+  if not src.LookupName(Name, r1, c1, r2, c2) then Result := ErrValueOf(ecName)
+  else if (r1 = r2) and (c1 = c2) then
     Result := src.CellValue(r1, c1)
   else
     Result := ErrValue;
+  src.Active := old;
 end;
 
 function TNameNode.ToText: string;

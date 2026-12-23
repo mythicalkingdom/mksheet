@@ -48,7 +48,7 @@ type
     function Pending: Boolean;
     function AnyAllChanged: Boolean;
     procedure ClearLogs;
-    function ResolveName(sheet: Integer; const name: string; out r1, c1, r2, c2: Integer): Boolean;
+    function ResolveName(sheet: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
     procedure RunNatural(full: Boolean);
     procedure RunSweeps;
   public
@@ -165,10 +165,13 @@ end;
 function TCalcSource.LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
 var
   r: TRange;
+  found: TSheet;
 begin
-  Result := FHome.FindName(name, r);
+  Result := FCalc.FBook.FindName(FHome, name, found, r);
   if Result then
   begin
+    { the cells are read where the name is }
+    if found = FHome then Active := 0 else Active := found.SheetId;
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
   end;
 end;
@@ -294,17 +297,19 @@ begin
   inherited Destroy;
 end;
 
-function TCalc.ResolveName(sheet: Integer; const name: string; out r1, c1, r2, c2: Integer): Boolean;
+function TCalc.ResolveName(sheet: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
 var
   r: TRange;
-  sh: TSheet;
+  sh, found: TSheet;
 begin
   Result := False;
+  onSheet := sheet;
   sh := FBook.ById(sheet);
   if sh = nil then exit;
-  Result := sh.FindName(name, r);
+  Result := FBook.FindName(sh, name, found, r);
   if Result then
   begin
+    onSheet := found.SheetId;
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
   end;
 end;

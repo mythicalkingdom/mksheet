@@ -744,3 +744,131 @@ begin
     list.Free;
   end;
 end;
+
+{ ---- named ranges ---- }
+
+{ Excel refuses R and C, and our one letter macro names mean nothing to it }
+function ExcelTakesName(const name: string): Boolean;
+begin
+  Result := not SameText(name, 'R') and not SameText(name, 'C') and (Copy(name, 1, 1) <> '\');
+end;
+
+{ a name only one sheet has is the workbook's; one several sheets have stays each sheet's own }
+function DefinedNamesXml(book: TWorkbook): string;
+var
+  list: TStringList;
+  i, j, k: Integer;
+  g, other: TRange;
+  attr_: string;
+begin
+  Result := '';
+  list := TStringList.Create;
+  try
+    for i := 0 to book.Count - 1 do
+    begin
+      book[i].NameList(list);
+      for k := 0 to list.Count - 1 do
+      begin
+        if not ExcelTakesName(list[k]) or not book[i].FindName(list[k], g) then Continue;
+        attr_ := '';
+        for j := 0 to book.Count - 1 do
+          if (j <> i) and book[j].FindName(list[k], other) then attr_ := ' localSheetId="' + IntToStr(i) + '"';
+        Result := Result + '<definedName name="' + XmlEsc(list[k]) + '"' + attr_ + '>' +
+          XmlEsc('''' + StringReplace(book.Names[i], '''', '''''', [rfReplaceAll]) + '''!$' + ColLetters(g.C1) + '$' + IntToStr(g.R1) +
+          ':$' + ColLetters(g.C2) + '$' + IntToStr(g.R2)) + '</definedName>';
+      end;
+    end;
+  finally
+    list.Free;
+  end;
+  if Result <> '' then Result := '<definedNames>' + Result + '</definedNames>';
+end;
+
+{ "Sheet1!$A$1:$B$2", "'My sheet'!$A$1", "Data!$A:$C": False for anything else (a constant, a calculation, several areas) }
+function ParseNameTarget(const s: string; out sheet: string; out g: TRange): Boolean;
+var
+  p, q: Integer;
+  cells, a, b: string;
+  r1, c1, r2, c2: Integer;
+
+  { a cell, or a whole column or row, which runs to the edge }
+  function Part(const x: string; isEnd: Boolean; out r, c: Integer): Boolean;
+  var
+    i: Integer;
+  begin
+    if ParseRef(x, r, c) then exit(True);
+    r := 0; c := 0;
+    if x = '' then exit(False);
+    if x[1] in ['0'..'9'] then
+    begin
+      r := StrToIntDef(x, 0);
+      if isEnd then c := MaxCol else c := 1;
+      exit(r > 0);
+    end;
+    for i := 1 to Length(x) do
+    begin
+      if not (UpCase(x[i]) in ['A'..'Z']) then exit(False);
+      c := c * 26 + Ord(UpCase(x[i])) - 64;
+    end;
+    if isEnd then r := MaxRow else r := 1;
+    Result := True;
+  end;
+
+begin
+  Result := False;
+  p := LastDelimiter('!', s);
+  if p < 2 then exit;
+  sheet := Trim(Copy(s, 1, p - 1));
+  if (Length(sheet) >= 2) and (sheet[1] = '''') and (sheet[Length(sheet)] = '''') then
+    sheet := StringReplace(Copy(sheet, 2, Length(sheet) - 2), '''''', '''', [rfReplaceAll]);
+  cells := StringReplace(Trim(Copy(s, p + 1, MaxInt)), '$', '', [rfReplaceAll]);
+  q := Pos(':', cells);
+  if q = 0 then
+  begin
+    if not ParseRef(cells, r1, c1) then exit;
+    r2 := r1; c2 := c1;
+  end
+  else
+  begin
+    a := Copy(cells, 1, q - 1);
+    b := Copy(cells, q + 1, MaxInt);
+    if not (Part(a, False, r1, c1) and Part(b, True, r2, c2)) then exit;
+  end;
+  if (r1 > MaxRow) or (c1 > MaxCol) then exit;
+  g := NormRange(r1, c1, Min(r2, MaxRow), Min(c2, MaxCol));
+  Result := True;
+end;
+
+procedure ReadNames(book: TWorkbook; wdoc: TXMLDocument; left: TStrings);
+var
+  list: TList;
+  pass, i, local, at: Integer;
+  node: TDOMNode;
+  name, sheet: string;
+  g: TRange;
+  ok: Boolean;
+begin
+  list := NodeChildren(Child(wdoc.DocumentElement, 'definedNames'), 'definedName');
+  try
+    { the workbook's first, so that a sheet's own of the same name takes its place }
+    for pass := 0 to 1 do
+      for i := 0 to list.Count - 1 do
+      begin
+        node := TDOMNode(list[i]);
+        local := StrToIntDef(Attr(node, 'localSheetId'), -1);
+        if (local >= 0) <> (pass = 1) then Continue;
+        name := Attr(node, 'name');
+        if SameText(Copy(name, 1, 6), '_xlnm.') then Continue;       { print area, filter }
+        at := -1;
+        ok := IsValidName(name) and ParseNameTarget(AllText(node), sheet, g);
+        if ok then
+          for at := book.Count - 1 downto -1 do
+            if (at < 0) or SameText(book.Names[at], sheet) then break;
+        { a sheet's own name for cells of another sheet has no place here }
+        if ok and (at >= 0) and ((local < 0) or (local = at)) then book[at].SetName(name, g)
+        else LeftOut(left, 'named ranges');
+      end;
+  finally
+    list.Free;
+  end;
+end;

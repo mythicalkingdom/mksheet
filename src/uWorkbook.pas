@@ -58,6 +58,8 @@ type
     function Rename(sheet: TSheet; const newName: string): Boolean;
     { the formulas that refer to the sheet become @ERR }
     procedure Delete(sheet: TSheet);
+    { a range name as a formula on home reads it: one of that sheet, else the first sheet's that has it }
+    function FindName(home: TSheet; const name: string; out sheet: TSheet; out r: TRange): Boolean;
     { like Delete, but the sheet lives on with the caller, who may Attach it again; owned: the book was to free it }
     function Detach(sheet: TSheet; out owned: Boolean): Boolean;
     { puts a detached sheet back at its place, with its number }
@@ -252,6 +254,21 @@ begin
   FNames[i] := newName;
   Inc(Version);
   Retext;
+end;
+
+function TWorkbook.FindName(home: TSheet; const name: string; out sheet: TSheet; out r: TRange): Boolean;
+var
+  i: Integer;
+begin
+  sheet := home;
+  if (home <> nil) and home.FindName(name, r) then exit(True);
+  for i := 0 to FSheets.Count - 1 do
+  begin
+    sheet := TSheet(FSheets[i]);
+    if (sheet <> home) and sheet.FindName(name, r) then exit(True);
+  end;
+  sheet := nil;
+  Result := False;
 end;
 
 function TWorkbook.Detach(sheet: TSheet; out owned: Boolean): Boolean;

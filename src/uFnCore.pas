@@ -476,14 +476,16 @@ function FnIndirect(const a: TNodeArray; s: TCellSource): TValue;
 var
   t: string;
   bad: TValue;
-  c, r, r1, c1, r2, c2: Integer;
+  c, r, r1, c1, r2, c2, old: Integer;
 begin
   if not ArgString(a[0], s, t, bad) then exit(bad);
   t := StringReplace(Trim(t), '$', '', [rfReplaceAll]);
   if ParseAddr(t, c, r) then exit(s.CellValue(r, c));
-  if IsValidName(t) and s.LookupName(UpperCase(t), r1, c1, r2, c2) and (r1 = r2) and (c1 = c2) then
-    exit(s.CellValue(r1, c1));
   Result := ErrValue;
+  old := s.Active;
+  if IsValidName(t) and s.LookupName(UpperCase(t), r1, c1, r2, c2) and (r1 = r2) and (c1 = c2) then
+    Result := s.CellValue(r1, c1);
+  s.Active := old;
 end;
 
 function FnCall(const a: TNodeArray; s: TCellSource): TValue;
