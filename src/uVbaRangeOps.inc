@@ -582,7 +582,6 @@ begin
   SetLength(full, n);
   for i := 0 to n - 1 do full[i] := i;
   for i := 0 to shown - 1 do full[show[i]] := order[i];
-  SortStyles(Sheet, d, full);
   ReorderRows(Sheet, d, full);
   Host.Wrote;
 end;
@@ -624,6 +623,314 @@ begin
   d := g;
   if header = 1 then Inc(d.R1);
   SortRows(d, keys, down);
+end;
+
+{ rows of the range that repeat an earlier one in the columns named go, the rest close up within the range }
+procedure TRangeObj.RemoveDuplicates_(const args: TVbaArgs);
+var
+  g: TRange;
+  x, one: TVal;
+  cols: array of Integer;
+  keep: array of Integer;
+  seen: TStringList;
+  i, k, n, r, p: Integer;
+  sig: string;
+
+  procedure Take(const v: TVal);
+  var
+    c: Integer;
+  begin
+    c := ToLong(v);
+    if (c < 1) or (c > g.C2 - g.C1 + 1) then VbaFail(1004, 'RemoveDuplicates: the column is outside the range');
+    SetLength(cols, Length(cols) + 1);
+    cols[High(cols)] := g.C1 + c - 1;
+  end;
+
+begin
+  if Length(Areas) <> 1 then VbaFail(1004, 'RemoveDuplicates works on one block');
+  if Single then g := CurrentRegion.First else g := Clipped(First, False);
+  cols := nil;
+  x := Arg(args, 0, 'columns');
+  if x.K = vtMissing then VbaFail(449, 'RemoveDuplicates needs the Columns');
+  if x.K = vtArray then
+    for one in x.A.Data do Take(one)
+  else
+    Take(x);
+  if Has(args, 1, 'header') and (ToLong(Arg(args, 1, 'header')) = 1) then Inc(g.R1);
+  n := g.R2 - g.R1 + 1;
+  if n < 2 then exit;
+  if Int64(n) * (g.C2 - g.C1 + 1) > MaxCells then VbaFail(7, 'Too many cells');
+  SetLength(keep, n);
+  p := 0;
+  seen := TStringList.Create;
+  try
+    seen.Sorted := True;
+    seen.CaseSensitive := True;
+    for i := 0 to n - 1 do
+    begin
+      sig := '';
+      for k := 0 to High(cols) do
+      begin
+        one := ValueAt(g.R1 + i, cols[k]);
+        sig := sig + Chr(Ord(one.K) + 1) + UpperCase(ToStr(one)) + #0;
+      end;
+      if seen.Find(sig, r) then continue;
+      seen.Add(sig);
+      keep[p] := i;
+      Inc(p);
+    end;
+  finally
+    seen.Free;
+  end;
+  if p = n then exit;
+  for i := p to n - 1 do keep[i] := -1;
+  ReorderRows(Sheet, g, keep);
+  Host.Wrote;
+end;
+
+{ one column of text is cut into pieces, at separators or at fixed places }
+procedure TRangeObj.TextToColumns_(const args: TVbaArgs);
+type
+  TPiece = record R, C, Kind: Integer; Text: string; end;
+var
+  g: TRange;
+  dst: TRangeObj;
+  x, info, one: TVal;
+  seps: set of Char;
+  quote: Char;
+  fixed, together: Boolean;
+  starts, kinds: array of Integer;
+  pieces: array of TPiece;
+  decimal, thousands: string;
+  trailing: Boolean;
+  r, i, n, at, col, toR, toC: Integer;
+  s: string;
+  parts: TStringList;
+  src: TVal;
+
+  function Flag(index: Integer; const name: string): Boolean;
+  begin
+    Result := Has(args, index, name) and ToBool(Arg(args, index, name));
+  end;
+
+  procedure Cut(const line: string);
+  var
+    k, m: Integer;
+    cur: string;
+    quoted, was: Boolean;
+  begin
+    parts.Clear;
+    if fixed then
+    begin
+      for k := 0 to High(starts) do
+      begin
+        if k < High(starts) then m := starts[k + 1] - starts[k] else m := Length(line);
+        parts.Add(Trim(Copy(line, starts[k] + 1, m)));
+      end;
+      exit;
+    end;
+    cur := '';
+    quoted := False;
+    was := False;
+    k := 1;
+    while k <= Length(line) do
+    begin
+      if quoted then
+      begin
+        if line[k] <> quote then cur := cur + line[k]
+        else if (k < Length(line)) and (line[k + 1] = quote) then begin cur := cur + quote; Inc(k); end
+        else quoted := False;
+      end
+      else if (quote <> #0) and (line[k] = quote) and (cur = '') then
+      begin
+        quoted := True;
+        was := True;
+      end
+      else if line[k] in seps then
+      begin
+        if not together or (cur <> '') or was or (parts.Count = 0) then parts.Add(cur);
+        cur := '';
+        was := False;
+      end
+      else
+        cur := cur + line[k];
+      Inc(k);
+    end;
+    parts.Add(cur);
+  end;
+
+  function KindOf(field: Integer): Integer;
+  var
+    k: Integer;
+  begin
+    Result := 1;
+    if fixed then
+    begin
+      if field <= High(kinds) then Result := kinds[field];
+    end
+    else
+      for k := 0 to High(starts) do
+        if starts[k] = field + 1 then Result := kinds[k];
+  end;
+
+  { a date written in the order given; False when it is none }
+  function DateOf(const text: string; kind: Integer; out d: Double): Boolean;
+  var
+    f: TStringList;
+    y, mo, dy, a, b, c: Integer;
+    day: TDateTime;
+  begin
+    Result := False;
+    f := TStringList.Create;
+    try
+      f.Delimiter := '/';
+      f.StrictDelimiter := True;
+      f.DelimitedText := StringReplace(StringReplace(Trim(text), '-', '/', [rfReplaceAll]), '.', '/', [rfReplaceAll]);
+      if f.Count <> 3 then exit;
+      a := StrToIntDef(f[0], -1);
+      b := StrToIntDef(f[1], -1);
+      c := StrToIntDef(f[2], -1);
+      if (a < 0) or (b < 0) or (c < 0) then exit;
+      case kind of
+        3: begin mo := a; dy := b; y := c; end;
+        4: begin dy := a; mo := b; y := c; end;
+        5: begin y := a; mo := b; dy := c; end;
+        6: begin mo := a; y := b; dy := c; end;
+        7: begin dy := a; y := b; mo := c; end;
+      else
+        begin y := a; dy := b; mo := c; end;
+      end;
+      if y < 30 then Inc(y, 2000) else if y < 100 then Inc(y, 1900);
+      Result := (y >= 1900) and (y <= 9999) and TryEncodeDate(y, mo, dy, day);
+      if Result then d := day;
+    finally
+      f.Free;
+    end;
+  end;
+
+  { "1,234.50" and "12-" as the numbers they are }
+  function NumberOf(text: string; out d: Double): Boolean;
+  var
+    k: Integer;
+    neg: Boolean;
+    fs: TFormatSettings;
+  begin
+    text := Trim(text);
+    neg := trailing and (Length(text) > 1) and (text[Length(text)] = '-');
+    if neg then SetLength(text, Length(text) - 1);
+    Result := False;
+    if (text = '') or not (text[1] in ['0'..'9', '-', '+', '.', ',']) then exit;
+    if thousands <> '' then text := StringReplace(text, thousands, '', [rfReplaceAll]);
+    if decimal <> '.' then text := StringReplace(text, decimal, '.', [rfReplaceAll]);
+    for k := 1 to Length(text) do
+      if not (text[k] in ['0'..'9', '-', '+', '.', 'e', 'E']) then exit;
+    fs := DefaultFormatSettings;
+    fs.DecimalSeparator := '.';
+    Result := TryStrToFloat(text, d, fs);
+    if Result and neg then d := -d;
+  end;
+
+  procedure Write_(const p: TPiece);
+  var
+    d: Double;
+    v: TVal;
+  begin
+    if p.Text = '' then Sheet.Remove(p.R, p.C)
+    else if p.Kind = 2 then Sheet.Put(p.R, p.C, '''' + p.Text)
+    else if (p.Kind >= 3) and (p.Kind <= 8) and DateOf(p.Text, p.Kind, d) then
+    begin
+      v := VNum(d);
+      v.K := vtDate;
+      WriteAt(p.R, p.C, v);
+    end
+    else if NumberOf(p.Text, d) then WriteAt(p.R, p.C, VNum(d))
+    else WriteAt(p.R, p.C, VStr(p.Text));
+  end;
+
+begin
+  if Length(Areas) <> 1 then VbaFail(1004, 'TextToColumns works on one column');
+  g := Clipped(First, False);
+  if g.C1 <> g.C2 then VbaFail(1004, 'TextToColumns works on one column');
+  dst := Self;
+  if Has(args, 0, 'destination') then
+  begin
+    x := Arg(args, 0, 'destination');
+    if (x.K <> vtObj) or not (x.O is TRangeObj) then VbaFail(1004, 'TextToColumns: Destination must be a range');
+    dst := TRangeObj(x.O);
+    if dst.Sheet <> Sheet then VbaFail(1004, 'TextToColumns: the destination must be on the same sheet');
+  end;
+  toR := dst.First.R1 + (g.R1 - First.R1);
+  toC := dst.First.C1;
+  fixed := Has(args, 1, 'datatype') and (ToLong(Arg(args, 1, 'datatype')) = 2);
+  quote := '"';
+  if Has(args, 2, 'textqualifier') then
+    case ToLong(Arg(args, 2, 'textqualifier')) of
+      2: quote := '''';
+      -4142: quote := #0;
+    end;
+  together := Flag(3, 'consecutivedelimiter');
+  seps := [];
+  if Flag(4, 'tab') then Include(seps, #9);
+  if Flag(5, 'semicolon') then Include(seps, ';');
+  if Flag(6, 'comma') then Include(seps, ',');
+  if Flag(7, 'space') then Include(seps, ' ');
+  if Flag(8, 'other') and Has(args, 9, 'otherchar') then
+  begin
+    s := ToStr(Arg(args, 9, 'otherchar'));
+    if s <> '' then Include(seps, s[1]);
+  end;
+  { FieldInfo:=Array(Array(column or starting place, kind), ...) }
+  starts := nil;
+  kinds := nil;
+  info := Arg(args, 10, 'fieldinfo');
+  if info.K = vtArray then
+    for one in info.A.Data do
+    begin
+      if (one.K <> vtArray) or (Length(one.A.Data) < 2) then VbaFail(5, 'TextToColumns: FieldInfo is a list of pairs');
+      SetLength(starts, Length(starts) + 1);
+      SetLength(kinds, Length(starts));
+      starts[High(starts)] := ToLong(one.A.Data[0]);
+      kinds[High(kinds)] := ToLong(one.A.Data[1]);
+    end;
+  if fixed and (Length(starts) = 0) then VbaFail(449, 'TextToColumns: fixed width needs FieldInfo');
+  decimal := '.';
+  thousands := ',';
+  if Has(args, 11, 'decimalseparator') then decimal := ToStr(Arg(args, 11, 'decimalseparator'));
+  if Has(args, 12, 'thousandsseparator') then thousands := ToStr(Arg(args, 12, 'thousandsseparator'));
+  trailing := Flag(13, 'trailingminusnumbers');
+
+  { everything is read before anything is written: the pieces may land on the column itself }
+  pieces := nil;
+  n := 0;
+  parts := TStringList.Create;
+  try
+    for r := g.R1 to g.R2 do
+    begin
+      src := ValueAt(r, g.C1);
+      if src.K = vtEmpty then continue;
+      Cut(ToStr(src));
+      col := toC;
+      for i := 0 to parts.Count - 1 do
+      begin
+        at := KindOf(i);
+        if at = 9 then continue;
+        if (col > MaxCol) or (toR + r - g.R1 > MaxRow) then VbaFail(1004, 'TextToColumns: the pieces would leave the sheet');
+        if n >= Length(pieces) then SetLength(pieces, n * 2 + 16);
+        pieces[n].R := toR + r - g.R1;
+        pieces[n].C := col;
+        pieces[n].Kind := at;
+        pieces[n].Text := parts[i];
+        Inc(n);
+        Inc(col);
+        if n > MaxCells then VbaFail(7, 'Too many cells');
+      end;
+    end;
+  finally
+    parts.Free;
+  end;
+  for i := 0 to n - 1 do Write_(pieces[i]);
+  Sheet.MarkChanged;
+  Host.Wrote;
 end;
 
 function TRangeObj.Find_(const args: TVbaArgs): TVal;
@@ -1091,6 +1398,12 @@ begin
     'merge': Merge_(Has(args, 0, 'across') and ToBool(Arg(args, 0, 'across')));
     'unmerge': UnMerge_;
     'autofit': AutoFit_;
+    'removeduplicates': RemoveDuplicates_(args);
+    'texttocolumns':
+      begin
+        TextToColumns_(args);
+        v := VBool(True);
+      end;
     'columnwidth':
       { Excel counts characters; ours are points }
       v := VNum(Round((Sheet.Layout.ColWidth(a.C1) / 0.75 - 5) / 7 * 100) / 100);

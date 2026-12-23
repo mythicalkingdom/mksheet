@@ -23,7 +23,7 @@ function ExcelConstant(const name: string; out v: TVal): Boolean;
 type
   TC = record N: string; V: Integer; end;
 const
-  Names: array[0..94] of TC = (
+  Names: array[0..107] of TC = (
     (N: 'xledgeleft'; V: 7), (N: 'xledgetop'; V: 8), (N: 'xledgebottom'; V: 9), (N: 'xledgeright'; V: 10), (N: 'xlinsidevertical'; V: 11),
     (N: 'xlinsidehorizontal'; V: 12), (N: 'xlfilldefault'; V: 0), (N: 'xlcelltypevisible'; V: 12), (N: 'xlshiftdown'; V: -4121), (N: 'xlshiftup'; V: -4162),
     (N: 'xlshifttoright'; V: -4161), (N: 'xlshifttoleft'; V: -4159), (N: 'xlup'; V: xlUp), (N: 'xldown'; V: xlDown), (N: 'xltoleft'; V: xlToLeft), (N: 'xltoright'; V: xlToRight),
@@ -46,7 +46,11 @@ const
     (N: 'xlvalidalertstop'; V: 1), (N: 'xlvalidalertwarning'; V: 2), (N: 'xlvalidalertinformation'; V: 3), (N: 'xlcellvalue'; V: 1),
     (N: 'xlexpression'; V: 2), (N: 'xlblankscondition'; V: 10), (N: 'xlnoblankscondition'; V: 13), (N: 'xlbetween'; V: 1), (N: 'xlnotbetween'; V: 2),
     (N: 'xlequal'; V: 3), (N: 'xlnotequal'; V: 4), (N: 'xlgreater'; V: 5), (N: 'xlless'; V: 6), (N: 'xlgreaterequal'; V: 7), (N: 'xllessequal'; V: 8),
-    (N: 'xlportrait'; V: 1), (N: 'xllandscape'; V: 2));
+    (N: 'xlportrait'; V: 1), (N: 'xllandscape'; V: 2),
+    (N: 'xldelimited'; V: 1), (N: 'xlfixedwidth'; V: 2), (N: 'xldoublequote'; V: 1), (N: 'xlsinglequote'; V: 2),
+    (N: 'xltextqualifierdoublequote'; V: 1), (N: 'xltextqualifiersinglequote'; V: 2), (N: 'xltextqualifiernone'; V: -4142),
+    (N: 'xlgeneralformat'; V: 1), (N: 'xltextformat'; V: 2), (N: 'xlmdyformat'; V: 3), (N: 'xldmyformat'; V: 4), (N: 'xlymdformat'; V: 5),
+    (N: 'xlskipcolumn'; V: 9));
 var
   i: Integer;
 begin
@@ -106,6 +110,8 @@ type
     procedure AutoFilter_(const args: TVbaArgs);
     procedure Sort_(const args: TVbaArgs);
     function NameOfRange: string;
+    procedure RemoveDuplicates_(const args: TVbaArgs);
+    procedure TextToColumns_(const args: TVbaArgs);
     { the rows of d in the order of the key columns; rows that are hidden stay where they are }
     procedure SortRows(const d: TRange; const keys: array of Integer; const down: array of Boolean);
     function Find_(const args: TVbaArgs): TVal;
@@ -205,7 +211,6 @@ procedure CopySheet_(h: TExcelHost; sh: TSheet; const args: TVbaArgs); forward;
 function TSheetObj_(h: TExcelHost; sh: TSheet): TVbaObject; forward;
 procedure UsedEnd(sh: TSheet; var r, c: Integer); forward;
 function ColumnArg(const v: TVal): Integer; forward;
-procedure SortStyles(sh: TSheet; const g: TRange; const order: array of Integer); forward;
 procedure ClearCut(sh: TSheet; const g: TRange; dst: TRangeObj); forward;
 function FromR1C1(const f: string; row, col: Integer): string; forward;
 function ToR1C1(const f: string; row, col: Integer): string; forward;
@@ -925,21 +930,6 @@ begin
   if (p.K = vtStr) and ParseEnd(p.S, r, c) and (r = 0) then exit(c);
   Result := ToLong(p);
   if Result < 1 then VbaFail(1004, 'The column is off the sheet');
-end;
-
-{ the styles of the rows move with a sort }
-procedure SortStyles(sh: TSheet; const g: TRange; const order: array of Integer);
-var
-  i, c: Integer;
-  old: array of Word;
-  w: Integer;
-begin
-  w := g.C2 - g.C1 + 1;
-  SetLength(old, Length(order) * w);
-  for i := 0 to High(order) do
-    for c := 0 to w - 1 do old[i * w + c] := sh.Layout.StyleIndex(g.R1 + i, g.C1 + c);
-  for i := 0 to High(order) do
-    for c := 0 to w - 1 do sh.Layout.SetStyleIndex(g.R1 + i, g.C1 + c, old[order[i] * w + c]);
 end;
 
 { what was cut goes from where it was, except where the paste now is }

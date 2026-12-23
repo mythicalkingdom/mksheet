@@ -376,6 +376,31 @@ begin
   Ok('For i = 1 To 3: Cells(i, 1) = i: Next' + #10 + 'Range("A1:A3").Insert' + #10 + 'Range("D1:E1") = 7: Range("D1:E1").Insert', 'without Shift');
   Same(Raw(1, 2) + ' ' + Raw(2, 2) + ' ' + Raw(2, 4) + Raw(2, 5), '1 2 77', 'tall goes sideways, wide goes down');
 
+  { sorting takes the looks of the rows along, once }
+  Ok('Range("A1") = 2: Range("A2") = 1: Range("A1").Font.Bold = True' + #10 + 'Range("A1:A2").Sort Key1:=Range("A1"), Header:=xlNo', 'sort with a bold row');
+  Check(sh.Layout.StyleOf(2, 1).Bold and not sh.Layout.StyleOf(1, 1).Bold, 'the bold goes with its row');
+
+  { duplicates }
+  Ok('Range("A1") = "name": Range("B1") = "n"' + #10 + 'For i = 2 To 6: Cells(i, 1) = Mid("abABc", i - 1, 1): Cells(i, 2) = i: Next' + #10 +
+    'Range("C3") = "beside"' + #10 + 'ActiveSheet.Range("$A$1:$B$6").RemoveDuplicates Columns:=1, Header:=xlYes', 'removing duplicates');
+  Same(Raw(2, 1) + Raw(3, 1) + Raw(4, 1) + Raw(5, 1) + ' ' + Raw(2, 2) + Raw(3, 2) + Raw(4, 2) + ' ' + Raw(3, 3), '''a''b''c 236 ''beside', 'the first of each stays');
+  Ok('For i = 1 To 4: Cells(i, 1) = Mid("xxyy", i, 1): Cells(i, 2) = Mid("1222", i, 1): Next' + #10 +
+    'Range("A1:B4").RemoveDuplicates Columns:=Array(1, 2), Header:=xlNo', 'by two columns');
+  Same(Raw(1, 2) + Raw(2, 2) + Raw(3, 2) + Raw(4, 2) + Raw(3, 1), '122''y', 'three differ');
+
+  { text to columns, as recorded }
+  Ok('Range("A1") = "a,12,""x,y"",007,3/4/2026": Range("A2") = "b,1.5,z,8,12/31/25"' + #10 +
+    'Range("A1:A2").TextToColumns Destination:=Range("C1"), DataType:=xlDelimited, TextQualifier:=xlDoubleQuote, ' +
+    'ConsecutiveDelimiter:=False, Tab:=False, Semicolon:=False, Comma:=True, Space:=False, Other:=False, ' +
+    'FieldInfo:=Array(Array(1, 1), Array(4, 2), Array(5, 3)), TrailingMinusNumbers:=True', 'delimited');
+  Same(Raw(1, 3) + ' ' + Raw(1, 4) + ' ' + Raw(1, 5) + ' ' + Raw(1, 6) + ' ' + Raw(2, 4), '''a 12 ''x,y ''007 1.5', 'the pieces');
+  Check((sh.Find(1, 7) <> nil) and (sh.Find(2, 7) <> nil) and (sh.Layout.StyleOf(1, 7).NumFmt <> ''), 'dates are dates');
+  Ok('Range("A1") = "AB  12- 9"' + #10 + 'Range("A1").TextToColumns DataType:=xlFixedWidth, FieldInfo:=Array(Array(0, 1), Array(4, 1), Array(8, 9)), ' +
+    'TrailingMinusNumbers:=True', 'fixed width');
+  Same(Raw(1, 1) + ' ' + Raw(1, 2) + ' ' + Raw(1, 3), '''AB -12 ', 'cut at the places, one left out');
+  Ok('Range("A1") = "a  b c"' + #10 + 'Range("A1").TextToColumns DataType:=xlDelimited, Space:=True, ConsecutiveDelimiter:=True', 'spaces run together');
+  Same(Raw(1, 1) + Raw(1, 2) + Raw(1, 3), '''a''b''c', 'three words');
+
   { the sort as Excel's recorder writes it }
   Ok('Range("A1") = "n": Range("B1") = "q": For i = 2 To 6: Cells(i, 1) = Mid("babab", i - 1, 1): Cells(i, 2) = i: Next' + #10 +
     'ActiveWorkbook.Worksheets(1).Sort.SortFields.Clear' + #10 +
