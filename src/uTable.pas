@@ -29,6 +29,9 @@ type
     Name: string;                                { the text of its header cell }
     TotalsFunc, TotalsLabel: string;             { as an .xlsx file has them }
     Calculated, TotalsFormula: string;           { the formulas the file keeps for the column, as Excel writes them }
+    Filtered: Boolean;                           { its filter button has a choice made: Criterion, as an AutoFilter's }
+    Criterion: string;
+    FilterRaw: string;                           { a choice of the file's that cannot be worked here, kept as it was }
   end;
 
   TTableDef = record
@@ -39,7 +42,6 @@ type
     Style: string;                               { 'TableStyleMedium2', '' none }
     FirstColumn, LastColumn, RowStripes, ColumnStripes: Boolean;
     Filter: Boolean;                             { it has the filter buttons }
-    FilterXml: string;                           { what they were set to, as the file has it }
   end;
   TTableDefs = array of TTableDef;
 
@@ -59,6 +61,8 @@ function TableRefText(const ref: TTableRef; sep: Char): string;
 { where the '[...]' that starts at p ends (the position after it); 0 when it does not }
 function BracketEnd(const s: string; p: Integer): Integer;
 function ColumnIndex(const def: TTableDef; const name: string): Integer;      { -1: none }
+{ how the table's style colours cell (r, c) of it: -1 where it says nothing.  dark: for a dark background }
+procedure TableLook(const def: TTableDef; r, c: Integer; dark: Boolean; out back, font: Integer; out bold: Boolean);
 { the cells a reference means; atRow: the row of the formula, for This Row }
 function TableArea(const def: TTableDef; const ref: TTableRef; atRow: Integer; out r1, c1, r2, c2: Integer): Boolean;
 
@@ -271,6 +275,71 @@ begin
   end;
   if (tiData in ref.Items) or (ref.Items = []) then Add(first, last);
   Result := (r2 >= r1) and (r2 > 0);
+end;
+
+{ a colour some way from a towards b }
+function Mix(a, b: Integer; part: Double): Integer;
+
+  function One(shift: Integer): Integer;
+  var
+    x, y: Integer;
+  begin
+    x := (a shr shift) and $FF;
+    y := (b shr shift) and $FF;
+    Result := Round(x + (y - x) * part) shl shift;
+  end;
+
+begin
+  Result := One(16) or One(8) or One(0);
+end;
+
+procedure TableLook(const def: TTableDef; r, c: Integer; dark: Boolean; out back, font: Integer; out bold: Boolean);
+const
+  { Excel's theme: the styles go through these in turn }
+  Accent: array[0..6] of Integer = ($505050, $4472C4, $ED7D31, $8B8B8B, $D69F00, $5B9BD5, $70AD47);
+var
+  kind: Char;
+  n, i, a, paper, band: Integer;
+  header, totals, striped: Boolean;
+begin
+  back := -1;
+  font := -1;
+  bold := False;
+  if def.Style = '' then exit;
+  { TableStyleLight1.., Medium1.., Dark1.. }
+  i := Length(def.Style);
+  while (i > 0) and (def.Style[i] in ['0'..'9']) do Dec(i);
+  n := StrToIntDef(Copy(def.Style, i + 1, MaxInt), 2);
+  kind := 'M';
+  if Pos('Light', def.Style) > 0 then kind := 'L' else if Pos('Dark', def.Style) > 0 then kind := 'D';
+  if n < 1 then n := 1;
+  a := Accent[(n - 1) mod 7];
+  if dark then paper := $1E1E1E else paper := $FFFFFF;
+  header := def.Header and (r = def.R1);
+  totals := def.Totals and (r = def.R2);
+  striped := def.RowStripes and not header and not totals and not Odd(r - def.R1 - Ord(def.Header));
+  if def.ColumnStripes and not header and not totals and not Odd(c - def.C1) then striped := True;
+  if dark then band := Mix(a, paper, 0.65) else band := Mix(a, paper, 0.80);
+  bold := header or totals or (def.FirstColumn and (c = def.C1)) or (def.LastColumn and (c = def.C2));
+  case kind of
+    'L':
+      begin
+        if header or totals then font := Mix(a, $000000, 0.2)
+        else if striped then back := band;
+        if dark and (header or totals) then font := Mix(a, $FFFFFF, 0.5);
+      end;
+    'D':
+      begin
+        font := $FFFFFF;
+        if header then back := $262626
+        else if striped or totals then back := Mix(a, $000000, 0.35)
+        else back := Mix(a, $000000, 0.1);
+      end;
+  else
+    if header then begin back := a; font := $FFFFFF; end
+    else if striped then back := band
+    else if totals then back := Mix(a, paper, 0.9);
+  end;
 end;
 
 end.

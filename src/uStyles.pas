@@ -1640,7 +1640,6 @@ begin
         for k := 0 to was - 1 do
           if k < at - a then cols[k] := d.Columns[k] else cols[k + count] := d.Columns[k];
         d.Columns := cols;
-        d.FilterXml := '';
         for k := 0 to High(d.Columns) do begin d.Columns[k].Calculated := ''; d.Columns[k].TotalsFormula := ''; end;
       end;
       if a >= at then Inc(a, count);
@@ -1658,7 +1657,6 @@ begin
         SetLength(cols, Length(d.Columns));
         for k := 0 to High(d.Columns) do
           if (a + k < at) or (a + k > last) then begin cols[n] := d.Columns[k]; Inc(n); end;
-        if n <> Length(d.Columns) then d.FilterXml := '';
         SetLength(cols, n);
         d.Columns := cols;
       end;

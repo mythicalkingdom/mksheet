@@ -1336,6 +1336,53 @@ begin
   Result := '<customFilters><customFilter' + name + ' val="' + XmlEsc(rule) + '"/></customFilters>';
 end;
 
+{ one column of a filter: what it was set to }
+function FilterColumnXml(colId: Integer; const value: string): string;
+begin
+  Result := '<filterColumn colId="' + IntToStr(colId) + '">';
+  if Copy(value, 1, 1) = AutoRule then Result := Result + RuleXml(Copy(value, 2, MaxInt))
+  else if value = '' then Result := Result + '<filters blank="1"/>'
+  else Result := Result + '<filters><filter val="' + XmlEsc(value) + '"/></filters>';
+  Result := Result + '</filterColumn>';
+end;
+
+{ and read: False when it is more than one value or comparison, which there is no holding here }
+function ReadFilterColumn(node: TDOMNode; out value: string): Boolean;
+var
+  f: TDOMNode;
+  values, rules: TList;
+  op, v: string;
+  k: Integer;
+  blank: Boolean;
+begin
+  value := '';
+  f := Child(node, 'filters');
+  values := NodeChildren(f, 'filter');
+  rules := NodeChildren(Child(node, 'customFilters'), 'customFilter');
+  try
+    blank := (f <> nil) and ((Attr(f, 'blank') = '1') or (Attr(f, 'blank') = 'true'));
+    Result := (f <> nil) and (values.Count + Ord(blank) = 1);
+    if Result then
+    begin
+      if not blank then value := Attr(TDOMNode(values[0]), 'val');
+    end
+    else if rules.Count = 1 then
+    begin
+      { one comparison or wildcard }
+      op := Attr(TDOMNode(rules[0]), 'operator');
+      v := Attr(TDOMNode(rules[0]), 'val');
+      if (op = 'notEqual') and (v = ' ') then v := '';
+      for k := 0 to High(RuleNames) do
+        if (op = RuleNames[k]) and (op <> 'equal') then v := RuleSigns[k] + v;
+      value := AutoRule + v;
+      Result := True;
+    end;
+  finally
+    values.Free;
+    rules.Free;
+  end;
+end;
+
 function AutoFilterXml(sh: TSheet): string;
 var
   lay: TSheetLayout;
@@ -1354,24 +1401,18 @@ begin
   begin
     k := lay.AutoCrit(c);
     if k < 0 then Continue;
-    Result := Result + '<filterColumn colId="' + IntToStr(c - lay.AutoC1) + '">';
-    if Copy(lay.AutoVals[k], 1, 1) = AutoRule then Result := Result + RuleXml(Copy(lay.AutoVals[k], 2, MaxInt))
-    else if lay.AutoVals[k] = '' then Result := Result + '<filters blank="1"/>'
-    else Result := Result + '<filters><filter val="' + XmlEsc(lay.AutoVals[k]) + '"/></filters>';
-    Result := Result + '</filterColumn>';
+    Result := Result + FilterColumnXml(c - lay.AutoC1, lay.AutoVals[k]);
   end;
   Result := Result + '</autoFilter>';
 end;
 
 procedure ReadAutoFilter(sh: TSheet; doc: TXMLDocument; left: TStrings);
 var
-  af, f, one: TDOMNode;
-  cols, values, rules: TList;
-  op, v: string;
-  k: Integer;
+  af: TDOMNode;
+  cols: TList;
   rects: TRects;
   i, col: Integer;
-  blank: Boolean;
+  value: string;
 begin
   af := Child(doc.DocumentElement, 'autoFilter');
   if af = nil then exit;
@@ -1384,38 +1425,10 @@ begin
     for i := 0 to cols.Count - 1 do
     begin
       col := rects[0].C1 + StrToIntDef(Attr(TDOMNode(cols[i]), 'colId'), -1);
-      f := Child(TDOMNode(cols[i]), 'filters');
-      values := NodeChildren(f, 'filter');
-      try
-        blank := (f <> nil) and ((Attr(f, 'blank') = '1') or (Attr(f, 'blank') = 'true'));
-        { one value a column is what there is here; the rows the file hides stay hidden }
-        if (f <> nil) and (col >= rects[0].C1) and (col <= rects[0].C2) and (values.Count + Ord(blank) = 1) then
-        begin
-          if blank then sh.Layout.SetAutoCrit(col, '', True)
-          else sh.Layout.SetAutoCrit(col, Attr(TDOMNode(values[0]), 'val'), True);
-        end
-        else
-        begin
-          { one comparison or wildcard }
-          rules := NodeChildren(Child(TDOMNode(cols[i]), 'customFilters'), 'customFilter');
-          try
-            if (col >= rects[0].C1) and (col <= rects[0].C2) and (rules.Count = 1) then
-            begin
-              op := Attr(TDOMNode(rules[0]), 'operator');
-              v := Attr(TDOMNode(rules[0]), 'val');
-              if (op = 'notEqual') and (v = ' ') then v := '';
-              for k := 0 to High(RuleNames) do
-                if (op = RuleNames[k]) and (op <> 'equal') then v := RuleSigns[k] + v;
-              sh.Layout.SetAutoCrit(col, AutoRule + v, True);
-            end
-            else if TDOMNode(cols[i]).FirstChild <> nil then LeftOut(left, 'filter choices');
-          finally
-            rules.Free;
-          end;
-        end;
-      finally
-        values.Free;
-      end;
+      { the rows the file hides stay hidden even when the choice cannot be held }
+      if (col >= rects[0].C1) and (col <= rects[0].C2) and ReadFilterColumn(TDOMNode(cols[i]), value) then
+        sh.Layout.SetAutoCrit(col, value, True)
+      else if TDOMNode(cols[i]).FirstChild <> nil then LeftOut(left, 'filter choices');
     end;
   finally
     cols.Free;

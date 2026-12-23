@@ -74,8 +74,13 @@ begin
   if d.Filter and d.Header then
   begin
     ref := '<autoFilter ref="' + Area(d.R2 - Ord(d.Totals)) + '"';
-    if d.FilterXml = '' then Result := Result + ref + '/>'
-    else Result := Result + ref + '>' + d.FilterXml + '</autoFilter>';
+    c := '';
+    for i := 0 to High(d.Columns) do
+      if d.Columns[i].Filtered then c := c + FilterColumnXml(i, d.Columns[i].Criterion)
+      else if d.Columns[i].FilterRaw <> '' then
+        c := c + '<filterColumn colId="' + IntToStr(i) + '">' + d.Columns[i].FilterRaw + '</filterColumn>';
+    if c = '' then Result := Result + ref + '/>'
+    else Result := Result + ref + '>' + c + '</autoFilter>';
   end;
   cols := '';
   for i := 0 to High(d.Columns) do
@@ -153,18 +158,6 @@ begin
         LeftOut(left, 'the data connections of tables');
       n := Child(root, 'autoFilter');
       d.Filter := n <> nil;
-      if d.Filter then
-      begin
-        out_ := TStringStream.Create('');
-        x := n.FirstChild;
-        while x <> nil do
-        begin
-          if x.NodeType = ELEMENT_NODE then WriteXML(x, out_);
-          x := x.NextSibling;
-        end;
-        d.FilterXml := out_.DataString;
-        out_.Free;
-      end;
       list := Child(root, 'tableColumns');
       if list <> nil then
       begin
@@ -185,6 +178,34 @@ begin
         end;
       end;
       SetLength(d.Columns, d.C2 - d.C1 + 1);
+      { what the filter buttons are set to }
+      list := Child(root, 'autoFilter');
+      x := nil;
+      if list <> nil then x := list.FirstChild;
+      while x <> nil do
+      begin
+        if (x.NodeType = ELEMENT_NODE) and (LocalName(x) = 'filterColumn') then
+        begin
+          k := StrToIntDef(Attr(x, 'colId'), -1);
+          if (k >= 0) and (k <= High(d.Columns)) then
+          begin
+            d.Columns[k].Filtered := ReadFilterColumn(x, d.Columns[k].Criterion);
+            if not d.Columns[k].Filtered then
+            begin
+              out_ := TStringStream.Create('');
+              col := x.FirstChild;
+              while col <> nil do
+              begin
+                if col.NodeType = ELEMENT_NODE then WriteXML(col, out_);
+                col := col.NextSibling;
+              end;
+              d.Columns[k].FilterRaw := out_.DataString;
+              out_.Free;
+            end;
+          end;
+        end;
+        x := x.NextSibling;
+      end;
       n := Child(root, 'tableStyleInfo');
       if n <> nil then
       begin

@@ -1,7 +1,7 @@
 program table_test;
 { Excel tables: references to them in formulas }
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, uSheet, uWorkbook, uCalc, uFormula, uLimits, uStyles, uTable, uEditOps, uXlsx, uOds, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib;
+uses SysUtils, Classes, uSheet, uWorkbook, uCalc, uFormula, uLimits, uStyles, uTable, uEditOps, uFilter, uXlsx, uOds, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib;
 
 var
   total, bad: Integer;
@@ -77,6 +77,10 @@ var
   again: TWorkbook;
   c2: TCalc;
   dir: string;
+  area: TFilterArea;
+  before: TTableDefs;
+  back, font: Integer;
+  strong: Boolean;
 begin
   if ParamCount > 0 then dir := ParamStr(1) else dir := GetTempDir;
   FormulaDialect := fdOpen;
@@ -176,6 +180,37 @@ begin
   Check((again[1].Find(3, 1).Val.Num = 90) and (again[0].Find(3, 4).Val.Num = 30), 'the cells say the same');
   c2.Free;
   again.Free;
+
+  { the filter buttons of a table }
+  Build;
+  calc := TCalc.CreateBook(b);
+  calc.Recalc;
+  sh.Layout.Tables[0].Filter := True;
+  sh.Layout.Tables[0].Style := 'TableStyleMedium2';
+  sh.Layout.Tables[0].RowStripes := True;
+  Check(FilterAreaAt(sh, 1, 2, area) and (area.Head = 1) and (area.Last = 4) and (area.Table = 0), 'the header row has the buttons');
+  before := Copy(sh.Layout.Tables);
+  SetAreaCriterion(sh, area, 2, '3', True);
+  Check((ApplyFilters(sh, area) = 1) and sh.Layout.RowHidden(2) and not sh.Layout.RowHidden(3) and sh.Layout.RowHidden(4)
+    and not sh.Layout.RowHidden(5), 'one row passes, the totals stay');
+  Check(FilteredOut(sh, 2), 'and the others are filtered out');
+  Check(Num(sh, 5, 4) = 30, 'a SUBTOTAL leaves them out: ' + FloatToStr(Num(sh, 5, 4)));
+  Check(not before[0].Columns[1].Filtered, 'a copy taken before is left as it was');
+  SaveXlsx(b, dir + 'f.xlsx');
+  again := TWorkbook.Create;
+  again.Add('x');
+  LoadXlsx(again, dir + 'f.xlsx');
+  Check(again[0].Layout.Tables[0].Columns[1].Filtered and (again[0].Layout.Tables[0].Columns[1].Criterion = '3'), 'the choice is saved');
+  again.Free;
+  b.Activate;
+  SetAreaCriterion(sh, area, 2, '', False);
+  Check((ApplyFilters(sh, area) = 3) and not sh.Layout.RowHidden(2), 'and cleared');
+  TableLook(sh.Layout.Tables[0], 1, 1, False, back, font, strong);
+  Check((back = $4472C4) and (font = $FFFFFF) and strong, 'the header is coloured');
+  TableLook(sh.Layout.Tables[0], 2, 1, False, back, font, strong);
+  i := back;
+  TableLook(sh.Layout.Tables[0], 3, 1, False, back, font, strong);
+  Check((i >= 0) and (back < 0), 'and every other row');
 
   { without its header row it is no table }
   DeleteRows(sh, 1, 1);

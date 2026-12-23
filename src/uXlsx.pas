@@ -577,6 +577,8 @@ function CommentsXml(sh: TSheet): string; forward;
 function LinksXml(book: TWorkbook; sh: TSheet; var rels: string): string; forward;
 function TableXml(book: TWorkbook; sh: TSheet; const d: TTableDef; id: Integer): string; forward;
 function TablePartsXml(lay: TSheetLayout): string; forward;
+function FilterColumnXml(colId: Integer; const value: string): string; forward;
+function ReadFilterColumn(node: TDOMNode; out value: string): Boolean; forward;
 function HasPictures(sh: TSheet): Boolean; forward;
 function PicturesXml(sh: TSheet; next: Integer; var rels: string; var files: TRelList; var mediaCount: Integer;
   exts: TStringList): string; forward;

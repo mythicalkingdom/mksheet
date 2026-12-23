@@ -42,6 +42,25 @@ const
 { true when the row is hidden by the sheet's AutoFilter (copying and deleting pass over such rows) }
 function FilteredOut(sh: TSheet; r: Integer): Boolean;
 
+{ What can be filtered on a sheet: its AutoFilter, and each table that has the buttons }
+type
+  TFilterArea = record
+    Head, Last, C1, C2: Integer;     { the row with the buttons, the last row of data, the columns }
+    Table: Integer;                  { which table, or -1 for the sheet's AutoFilter }
+  end;
+
+function FilterAreas(sh: TSheet; out list: array of TFilterArea): Integer;
+function TableFilterArea(sh: TSheet; t: Integer): TFilterArea;
+{ the area whose button cell (r, c) has }
+function FilterAreaAt(sh: TSheet; r, c: Integer; out a: TFilterArea): Boolean;
+function AreaCriterion(sh: TSheet; const a: TFilterArea; col: Integer; out value: string): Boolean;
+function AreaFiltered(sh: TSheet; const a: TFilterArea; col: Integer): Boolean;     { a choice is made, workable or not }
+procedure SetAreaCriterion(sh: TSheet; const a: TFilterArea; col: Integer; const value: string; on: Boolean);
+procedure AreaValues(sh: TSheet; const a: TFilterArea; col: Integer; list: TStrings);
+{ shows and hides the rows by every choice made; changed: the area just set, whose rows are all looked at again.
+  Returns how many of its rows show. }
+function ApplyFilters(sh: TSheet; const changed: TFilterArea): Integer;
+
 implementation
 
 uses SysUtils, uFormula, uStyles;
@@ -155,20 +174,119 @@ begin
   else Result := cell.Raw;
 end;
 
-procedure AutoValues(sh: TSheet; col: Integer; list: TStrings);
+function SheetArea(sh: TSheet): TFilterArea;
+begin
+  Result.Head := sh.Layout.AutoR1;
+  Result.Last := sh.Layout.AutoR2;
+  Result.C1 := sh.Layout.AutoC1;
+  Result.C2 := sh.Layout.AutoC2;
+  Result.Table := -1;
+end;
+
+function TableFilterArea(sh: TSheet; t: Integer): TFilterArea;
+begin
+  with sh.Layout.Tables[t] do
+  begin
+    Result.Head := R1;
+    Result.Last := R2 - Ord(Totals);
+    Result.C1 := C1;
+    Result.C2 := C2;
+  end;
+  Result.Table := t;
+end;
+
+function FilterAreas(sh: TSheet; out list: array of TFilterArea): Integer;
+var
+  t: Integer;
+begin
+  Result := 0;
+  if sh.Layout.AutoOn and (Result <= High(list)) then
+  begin
+    list[Result] := SheetArea(sh);
+    Inc(Result);
+  end;
+  for t := 0 to High(sh.Layout.Tables) do
+    with sh.Layout.Tables[t] do
+      if Filter and Header and (Result <= High(list)) then
+      begin
+        list[Result] := TableFilterArea(sh, t);
+        Inc(Result);
+      end;
+end;
+
+function FilterAreaAt(sh: TSheet; r, c: Integer; out a: TFilterArea): Boolean;
+var
+  list: array[0..63] of TFilterArea;
+  i: Integer;
+begin
+  for i := 0 to FilterAreas(sh, list) - 1 do
+  begin
+    a := list[i];
+    if (r = a.Head) and (c >= a.C1) and (c <= a.C2) then exit(True);
+  end;
+  a := Default(TFilterArea);
+  Result := False;
+end;
+
+function AreaCriterion(sh: TSheet; const a: TFilterArea; col: Integer; out value: string): Boolean;
+var
+  k: Integer;
+begin
+  value := '';
+  if a.Table < 0 then
+  begin
+    k := sh.Layout.AutoCrit(col);
+    Result := k >= 0;
+    if Result then value := sh.Layout.AutoVals[k];
+  end
+  else
+    with sh.Layout.Tables[a.Table].Columns[col - a.C1] do
+    begin
+      Result := Filtered;
+      if Result then value := Criterion;
+    end;
+end;
+
+function AreaFiltered(sh: TSheet; const a: TFilterArea; col: Integer): Boolean;
+var
+  s: string;
+begin
+  Result := AreaCriterion(sh, a, col, s) or ((a.Table >= 0) and (sh.Layout.Tables[a.Table].Columns[col - a.C1].FilterRaw <> ''));
+end;
+
+procedure SetAreaCriterion(sh: TSheet; const a: TFilterArea; col: Integer; const value: string; on: Boolean);
+var
+  i: Integer;
+begin
+  if a.Table < 0 then
+  begin
+    sh.Layout.SetAutoCrit(col, value, on);
+    exit;
+  end;
+  with sh.Layout do
+  begin
+    { (a copy: what Undo holds is not to change with it) }
+    Tables[a.Table].Columns := Copy(Tables[a.Table].Columns);
+    { a choice of the file's that cannot be worked gives way once another is made }
+    for i := 0 to High(Tables[a.Table].Columns) do Tables[a.Table].Columns[i].FilterRaw := '';
+    Tables[a.Table].Columns[col - a.C1].Filtered := on;
+    Tables[a.Table].Columns[col - a.C1].Criterion := value;
+  end;
+end;
+
+procedure AreaValues(sh: TSheet; const a: TFilterArea; col: Integer; list: TStrings);
 var
   r: Integer;
   s: string;
   seen: TStringList;
 begin
   list.Clear;
-  if not sh.Layout.AutoOn then exit;
   seen := TStringList.Create;
   try
     seen.Sorted := True;
     seen.CaseSensitive := False;
     seen.Duplicates := dupIgnore;
-    for r := sh.Layout.AutoR1 + 1 to sh.Layout.AutoR2 do
+    for r := a.Head + 1 to a.Last do
     begin
       s := AutoText(sh, r, col);
       if s <> '' then seen.Add(s);
@@ -179,12 +297,30 @@ begin
   end;
 end;
 
+procedure AutoValues(sh: TSheet; col: Integer; list: TStrings);
+begin
+  list.Clear;
+  if sh.Layout.AutoOn then AreaValues(sh, SheetArea(sh), col, list);
+end;
+
+function HasChoice(sh: TSheet; const a: TFilterArea): Boolean;
+var
+  c: Integer;
+begin
+  for c := a.C1 to a.C2 do
+    if AreaFiltered(sh, a, c) then exit(True);
+  Result := False;
+end;
+
 function FilteredOut(sh: TSheet; r: Integer): Boolean;
 var
-  lay: TSheetLayout;
+  list: array[0..63] of TFilterArea;
+  i: Integer;
 begin
-  lay := sh.Layout;
-  Result := lay.AutoOn and (Length(lay.AutoCols) > 0) and (r > lay.AutoR1) and (r <= lay.AutoR2) and lay.RowHidden(r);
+  Result := False;
+  if not sh.Layout.RowHidden(r) then exit;
+  for i := 0 to FilterAreas(sh, list) - 1 do
+    if (r > list[i].Head) and (r <= list[i].Last) and HasChoice(sh, list[i]) then exit(True);
 end;
 
 { a comparison in front, or * at either end }
@@ -226,25 +362,44 @@ begin
   Result := CellMeets(sh, r, c, op, rule);
 end;
 
-function ApplyAutoFilter(sh: TSheet): Integer;
+function Meets(sh: TSheet; const a: TFilterArea; r: Integer): Boolean;
 var
-  r, k: Integer;
+  c: Integer;
+  value: string;
+begin
+  for c := a.C1 to a.C2 do
+    if AreaCriterion(sh, a, c, value) then
+      if Copy(value, 1, 1) = AutoRule then
+      begin
+        if not MeetsRule(sh, r, c, Copy(value, 2, MaxInt)) then exit(False);
+      end
+      else if CompareText(AutoText(sh, r, c), value) <> 0 then exit(False);
+  Result := True;
+end;
+
+function ApplyFilters(sh: TSheet; const changed: TFilterArea): Integer;
+var
+  list: array[0..63] of TFilterArea;
+  n, r, i: Integer;
   ok: Boolean;
 begin
   Result := 0;
-  if not sh.Layout.AutoOn then exit;
-  for r := sh.Layout.AutoR1 + 1 to sh.Layout.AutoR2 do
+  n := FilterAreas(sh, list);
+  { every row of the area just set, and of the others where a choice is made: a row shows when all of them pass it }
+  for r := changed.Head + 1 to changed.Last do
   begin
     ok := True;
-    for k := 0 to High(sh.Layout.AutoCols) do
-      if Copy(sh.Layout.AutoVals[k], 1, 1) = AutoRule then
-      begin
-        if not MeetsRule(sh, r, sh.Layout.AutoCols[k], Copy(sh.Layout.AutoVals[k], 2, MaxInt)) then ok := False;
-      end
-      else if CompareText(AutoText(sh, r, sh.Layout.AutoCols[k]), sh.Layout.AutoVals[k]) <> 0 then ok := False;
+    for i := 0 to n - 1 do
+      if (r > list[i].Head) and (r <= list[i].Last) and not Meets(sh, list[i], r) then ok := False;
     sh.Layout.SetRowHidden(r, not ok);
     if ok then Inc(Result);
   end;
+end;
+
+function ApplyAutoFilter(sh: TSheet): Integer;
+begin
+  Result := 0;
+  if sh.Layout.AutoOn then Result := ApplyFilters(sh, SheetArea(sh));
 end;
 
 end.
