@@ -160,7 +160,7 @@ begin
 end;
 
 const
-  ValTypes: array[0..5] of string = ('whole', 'decimal', 'list', 'textLength', 'date', '');
+  ValTypes: array[0..7] of string = ('whole', 'decimal', 'list', 'textLength', 'date', '', 'time', 'custom');
   ValOps: array[0..7] of string = ('between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan',
     'greaterThanOrEqual', 'lessThanOrEqual');
   ValStyles: array[0..2] of string = ('stop', 'warning', 'information');
@@ -175,26 +175,61 @@ begin
   Result := UTF8Encode(u);
 end;
 
+{ one of our formulas ('=...') as Excel writes it }
+function ExcelText(const v: string): string;
+var
+  f: TFormula;
+  pos: Integer;
+begin
+  Result := '';
+  if not CompileFormula(Trim(v), f, pos) then exit;
+  Result := f.Text;
+  if Copy(Result, 1, 1) = '=' then Delete(Result, 1, 1);
+  Result := OpenToExcelFormula(Result);
+  f.Free;
+end;
+
 function ValFormula(const q: TValRule; const v: string): string;
 var
   day: Double;
   y, m, d: Word;
+  n: Integer;
 begin
+  if Copy(Trim(v), 1, 1) = '=' then exit(ExcelText(v));
   if (q.Kind = 4) and ValDate(v, day) then
   begin
     DecodeDate(day, y, m, d);
     Result := Format('DATE(%d,%d,%d)', [y, m, d]);
   end
+  else if (q.Kind = 6) and ValTime(v, day) then
+  begin
+    n := Round(day * 86400);
+    Result := Format('TIME(%d,%d,%d)', [n div 3600, n div 60 mod 60, n mod 60]);
+  end
   else Result := Trim(v);
 end;
 
-{ a list: the items in quotes, or the cells they stand in, which must not move from cell to cell }
 function ListFormula(const v: string): string;
 var
   p, r1, c1, r2, c2: Integer;
   s, items: string;
 begin
   s := StringReplace(Trim(v), '$', '', [rfReplaceAll]);
+  if Copy(s, 1, 1) = '=' then
+  begin
+    { cells of another sheet, or a name }
+    Delete(s, 1, 1);
+    p := LastDelimiter('!.', s);
+    if p = 0 then exit(s);
+    items := Copy(s, 1, p - 1);
+    Delete(s, 1, p);
+    if (items <> '') and (items[1] <> '''') then items := '''' + items + '''';
+    p := Pos(':', s);
+    if (p > 0) and ParseRef(Copy(s, 1, p - 1), r1, c1) and ParseRef(Copy(s, p + 1, MaxInt), r2, c2) then
+      exit(items + '!$' + ColLetters(c1) + '$' + IntToStr(r1) + ':$' + ColLetters(c2) + '$' + IntToStr(r2));
+    if ParseRef(s, r1, c1) then exit(items + '!$' + ColLetters(c1) + '$' + IntToStr(r1));
+    exit(items + '!' + s);
+  end;
   p := Pos(':', s);
   if (p > 0) and ParseRef(Copy(s, 1, p - 1), r1, c1) and ParseRef(Copy(s, p + 1, MaxInt), r2, c2) then
     exit('$' + ColLetters(c1) + '$' + IntToStr(r1) + ':$' + ColLetters(c2) + '$' + IntToStr(r2));
@@ -215,10 +250,10 @@ begin
   for i := 0 to sh.Layout.ValCount - 1 do
   begin
     q := sh.Layout.Val(i);
-    if (q.Kind < 0) or (q.Kind > 5) then Continue;
+    if (q.Kind < 0) or (q.Kind > 7) then Continue;
     a := '';
     if ValTypes[q.Kind] <> '' then a := ' type="' + ValTypes[q.Kind] + '"';
-    if (q.Kind <> 2) and (q.Kind <> 5) and (q.Op >= 0) and (q.Op <= 7) then a := a + ' operator="' + ValOps[q.Op] + '"';
+    if not (q.Kind in [2, 5, 7]) and (q.Op >= 0) and (q.Op <= 7) then a := a + ' operator="' + ValOps[q.Op] + '"';
     if q.AllowBlank then a := a + ' allowBlank="1"';
     if (q.InTitle <> '') or (q.InMsg <> '') then
       a := a + ' showInputMessage="1" promptTitle="' + XmlEsc(Cut(q.InTitle, 32)) + '" prompt="' + XmlEsc(Cut(q.InMsg, 255)) + '"';
@@ -234,7 +269,7 @@ begin
     else if q.Kind <> 5 then
     begin
       f := '<formula1>' + XmlEsc(ValFormula(q, q.V1)) + '</formula1>';
-      if q.Op in [0, 1] then f := f + '<formula2>' + XmlEsc(ValFormula(q, q.V2)) + '</formula2>';
+      if (q.Kind <> 7) and (q.Op in [0, 1]) then f := f + '<formula2>' + XmlEsc(ValFormula(q, q.V2)) + '</formula2>';
     end;
     Result := Result + '<dataValidation' + a + ' sqref="' + RangeRef(q.R1, q.C1, q.R2, q.C2) + '">' + f + '</dataValidation>';
     Inc(n);
@@ -631,41 +666,86 @@ var
   d: Double;
   parts: TStringArray;
   day: TDateTime;
+  n: Integer;
+  { cells or a calculation }
+  function Worked: Boolean;
+  var
+    fo: TFormula;
+    at_: Integer;
+  begin
+    Result := (s <> '') and CompileFormula('=' + ExcelToOpenFormula(s), fo, at_);
+    if not Result then exit;
+    v := fo.Text;
+    if Copy(v, 1, 1) <> '=' then v := '=' + v;
+    fo.Free;
+  end;
+
 begin
   Result := False;
   s := Trim(f);
+  if kind = 7 then exit(Worked);
+  if kind = 6 then
+  begin
+    n := -1;
+    if IsNum(s, d) and (d >= 0) and (d < 1) then n := Round(d * 86400)
+    else if (UpperCase(Copy(s, 1, 5)) = 'TIME(') and (Copy(s, Length(s), 1) = ')') then
+    begin
+      parts := Copy(s, 6, Length(s) - 6).Split([',']);
+      if Length(parts) = 3 then
+        n := StrToIntDef(Trim(parts[0]), 0) * 3600 + StrToIntDef(Trim(parts[1]), 0) * 60 + StrToIntDef(Trim(parts[2]), 0);
+    end;
+    if n < 0 then exit(Worked);
+    v := Format('%.2d:%.2d', [n div 3600, n div 60 mod 60]);
+    if n mod 60 <> 0 then v := v + Format(':%.2d', [n mod 60]);
+    exit(True);
+  end;
   if kind = 4 then
   begin
     if (UpperCase(Copy(s, 1, 5)) = 'DATE(') and (Copy(s, Length(s), 1) = ')') then
     begin
       parts := Copy(s, 6, Length(s) - 6).Split([',']);
       if (Length(parts) <> 3) or not TryEncodeDate(StrToIntDef(Trim(parts[0]), 0), StrToIntDef(Trim(parts[1]), 0),
-        StrToIntDef(Trim(parts[2]), 0), day) then exit;
+        StrToIntDef(Trim(parts[2]), 0), day) then exit(Worked);
     end
     else
     begin
-      if not IsNum(s, d) or (d < 1) or (d > 2958465) then exit;
+      if not IsNum(s, d) or (d < 1) or (d > 2958465) then exit(Worked);
       day := Int(d);
     end;
     v := FormatDateTime('yyyy-mm-dd', day);
     exit(True);
   end;
-  if not IsNum(s, d) then exit;
+  if not IsNum(s, d) then exit(Worked);
   v := s;
   Result := True;
 end;
 
+function ParseNameTarget(const s: string; out sheet: string; out g: TRange): Boolean; forward;
+
 procedure ReadSheetValidations(sh: TSheet; doc: TXMLDocument; left: TStrings);
 var
-  list: TList;
+  list, exts, more: TList;
   node, e: TDOMNode;
   rects: TRects;
   i, k, p, r1, c1, r2, c2: Integer;
   q: TValRule;
-  s, f1, f2: string;
+  s, f1, f2, sheet: string;
+  g: TRange;
   ok: Boolean;
 begin
   list := NodeChildren(Child(doc.DocumentElement, 'dataValidations'), 'dataValidation');
+  { Excel puts the rules that look at another sheet apart, in an extension }
+  exts := NodeChildren(Child(doc.DocumentElement, 'extLst'), 'ext');
+  try
+    for i := 0 to exts.Count - 1 do
+    begin
+      more := NodeChildren(Child(TDOMNode(exts[i]), 'x14:dataValidations'), 'x14:dataValidation');
+      list.AddList(more);
+      more.Free;
+    end;
+  finally
+    exts.Free;
+  end;
   try
     for i := 0 to list.Count - 1 do
     begin
@@ -675,9 +755,9 @@ begin
       if (s <> '') and (s <> 'none') then
       begin
         q.Kind := -1;
-        for k := 0 to 4 do
-          if s = ValTypes[k] then q.Kind := k;
-        if q.Kind < 0 then                    { "custom" and "time": not here }
+        for k := 0 to High(ValTypes) do
+          if (ValTypes[k] <> '') and (s = ValTypes[k]) then q.Kind := k;
+        if q.Kind < 0 then
         begin
           LeftOut(left, 'validation rules');
           Continue;
@@ -701,8 +781,10 @@ begin
         q.Kind := 5;
       f1 := ''; f2 := '';
       e := Child(node, 'formula1');
+      if e = nil then e := Child(Child(node, 'x14:formula1'), 'xm:f');
       if e <> nil then f1 := Trim(AllText(e));
       e := Child(node, 'formula2');
+      if e = nil then e := Child(Child(node, 'x14:formula2'), 'xm:f');
       if e <> nil then f2 := Trim(AllText(e));
       ok := True;
       if q.Kind = 2 then
@@ -715,7 +797,27 @@ begin
           p := Pos(':', s);
           ok := (p > 0) and ParseRef(Copy(s, 1, p - 1), r1, c1) and ParseRef(Copy(s, p + 1, MaxInt), r2, c2);
           q.V1 := s;
+          if not ok then
+          begin
+            { cells of another sheet, or a name }
+            if ParseNameTarget(f1, sheet, g) then
+            begin
+              if (Pos(' ', sheet) > 0) or (Pos('.', sheet) > 0) then sheet := '''' + sheet + '''';
+              q.V1 := '=' + sheet + '.' + ColLetters(g.C1) + IntToStr(g.R1) + ':' + ColLetters(g.C2) + IntToStr(g.R2);
+              ok := True;
+            end
+            else if IsValidName(f1) then
+            begin
+              q.V1 := '=' + f1;
+              ok := True;
+            end;
+          end;
         end;
+      end
+      else if q.Kind = 7 then
+      begin
+        q.Op := 0;
+        ok := ReadBound(q.Kind, f1, q.V1);
       end
       else if q.Kind <> 5 then
       begin
@@ -733,7 +835,10 @@ begin
         if q.Kind <> 5 then LeftOut(left, 'validation rules');
         Continue;
       end;
-      rects := ReadSqref(Attr(node, 'sqref'));
+      s := Attr(node, 'sqref');
+      e := Child(node, 'xm:sqref');
+      if e <> nil then s := AllText(e);
+      rects := ReadSqref(s);
       for k := 0 to High(rects) do
       begin
         q.R1 := rects[k].R1; q.C1 := rects[k].C1; q.R2 := rects[k].R2; q.C2 := rects[k].C2;

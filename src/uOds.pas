@@ -951,11 +951,39 @@ var
     Result := '"' + StringReplace(s, '"', '""', [rfReplaceAll]) + '"';
   end;
 
+  function TimeArg(const s: string): string;
+  var
+    frac: Double;
+    n: Integer;
+  begin
+    if not ValTime(s, frac) then exit(s);
+    n := Round(frac * 86400);
+    Result := 'TIME(' + IntToStr(n div 3600) + ';' + IntToStr(n div 60 mod 60) + ';' + IntToStr(n mod 60) + ')';
+  end;
+
 begin
   if q.Kind = 5 then exit('');
   v1 := q.V1;
   v2 := q.V2;
+  if q.Kind = 7 then exit('of:is-true-formula(' + CondFormulaToOds(q.V1) + ')');
   if q.Kind = 4 then begin v1 := DateArg(v1); v2 := DateArg(v2); end;
+  if q.Kind = 6 then begin v1 := TimeArg(v1); v2 := TimeArg(v2); end;
+  { limits taken from cells or worked out }
+  if Copy(v1, 1, 1) = '=' then if q.Kind <> 2 then v1 := CondFormulaToOds(v1);
+  if Copy(v2, 1, 1) = '=' then v2 := CondFormulaToOds(v2);
+  if (q.Kind = 2) and (Copy(q.V1, 1, 1) = '=') then
+  begin
+    a := StringReplace(Copy(q.V1, 2, MaxInt), '$', '', [rfReplaceAll]);
+    i := LastDelimiter('!.', a);
+    { a name stands as it is }
+    if (i = 0) and (Pos(':', a) = 0) then exit('of:cell-content-is-in-list(' + a + ')');
+    body := '';
+    if i > 0 then begin body := Copy(a, 1, i - 1); Delete(a, 1, i); end;
+    if body <> '' then body := '$' + body;
+    i := Pos(':', a);
+    if i = 0 then exit('of:cell-content-is-in-list([' + body + '.' + a + '])');
+    exit('of:cell-content-is-in-list([' + body + '.' + Copy(a, 1, i - 1) + ':.' + Copy(a, i + 1, MaxInt) + '])');
+  end;
   if q.Kind = 2 then
   begin
     if (Pos(',', q.V1) = 0) and (Length(q.V1) > 0) and (q.V1[1] in ['A'..'Z', 'a'..'z']) and (Pos(':', q.V1) > 0) then
@@ -984,6 +1012,7 @@ begin
     0: pre := 'of:cell-content-is-whole-number() and ';
     1: pre := 'of:cell-content-is-decimal-number() and ';
     4: pre := 'of:cell-content-is-date() and ';
+    6: pre := 'of:cell-content-is-time() and ';
   else
     pre := 'of:';
   end;
@@ -1958,26 +1987,95 @@ var
     if Result then v := Format('%.4d-%.2d-%.2d', [y, m, d]);
   end;
 
-  function Compare(const c: string; const pre: string): Boolean;
+  { "a,b" at the comma or semicolon that is not inside brackets or quotes }
+  function Halves(const z: string; out x, y: string): Boolean;
+  var
+    i, depth: Integer;
+    quoted: Boolean;
+  begin
+    depth := 0;
+    quoted := False;
+    for i := 1 to Length(z) do
+      if z[i] = '"' then quoted := not quoted
+      else if not quoted then
+        case z[i] of
+          '(', '[': Inc(depth);
+          ')', ']': Dec(depth);
+          ',', ';':
+            if depth = 0 then
+            begin
+              x := Trim(Copy(z, 1, i - 1));
+              y := Trim(Copy(z, i + 1, MaxInt));
+              exit(True);
+            end;
+        end;
+    Result := False;
+  end;
+
+  { a formula of the file in our form, with its '='; '' when it does not compile }
+  function Ours(const v: string): string;
+  var
+    fo: TFormula;
+    at_: Integer;
+  begin
+    Result := '';
+    if not CompileFormula('=' + v, fo, at_) then exit;
+    Result := fo.Text;
+    if Copy(Result, 1, 1) <> '=' then Result := '=' + Result;
+    fo.Free;
+  end;
+
+  { a limit: a number or quoted text as it stands, TIME(h;m;s) as hh:mm, else a formula }
+  function Bound(const v: string): string;
   var
     z: string;
+    a_: TStringArray;
+    d: Double;
+    fs: TFormatSettings;
+    n: Integer;
+  begin
+    z := Trim(v);
+    if (q.Kind = 4) and (UpperCase(Copy(z, 1, 5)) = 'DATE(') then exit(z);      { IsoDay reads it }
+    fs := DefaultFormatSettings;
+    fs.DecimalSeparator := '.';
+    n := -1;
+    if q.Kind = 6 then
+    begin
+      if TryStrToFloat(z, d, fs) and (d >= 0) and (d < 1) then n := Round(d * 86400)
+      else if (UpperCase(Copy(z, 1, 5)) = 'TIME(') and (z[Length(z)] = ')') then
+      begin
+        a_ := Copy(z, 6, Length(z) - 6).Split([';', ',']);
+        if Length(a_) = 3 then n := StrToIntDef(Trim(a_[0]), 0) * 3600 + StrToIntDef(Trim(a_[1]), 0) * 60 + StrToIntDef(Trim(a_[2]), 0);
+      end;
+      if n >= 0 then
+      begin
+        Result := Format('%.2d:%.2d', [n div 3600, n div 60 mod 60]);
+        if n mod 60 <> 0 then Result := Result + Format(':%.2d', [n mod 60]);
+        exit;
+      end;
+    end;
+    if TryStrToFloat(z, d, fs) or ((Length(z) >= 2) and (z[1] = '"')) then exit(Unq(z));
+    Result := Ours(z);
+  end;
+
+  function Compare(const c: string; const pre: string): Boolean;
+  var
+    z, x_, y_: string;
   begin
     Result := False;
     if Copy(c, 1, Length(pre) + 11) = pre + '-is-between' then
     begin
       z := Copy(c, Length(pre) + 13, Length(c) - Length(pre) - 13);
-      p := Pos(',', z); if p = 0 then p := Pos(';', z);
-      if p = 0 then exit;
-      q.Op := 0; q.V1 := Unq(Copy(z, 1, p - 1)); q.V2 := Unq(Copy(z, p + 1, MaxInt));
-      exit(True);
+      if not Halves(z, x_, y_) then exit;
+      q.Op := 0; q.V1 := Bound(x_); q.V2 := Bound(y_);
+      exit((q.V1 <> '') and (q.V2 <> ''));
     end;
     if Copy(c, 1, Length(pre) + 15) = pre + '-is-not-between' then
     begin
       z := Copy(c, Length(pre) + 17, Length(c) - Length(pre) - 17);
-      p := Pos(',', z); if p = 0 then p := Pos(';', z);
-      if p = 0 then exit;
-      q.Op := 1; q.V1 := Unq(Copy(z, 1, p - 1)); q.V2 := Unq(Copy(z, p + 1, MaxInt));
-      exit(True);
+      if not Halves(z, x_, y_) then exit;
+      q.Op := 1; q.V1 := Bound(x_); q.V2 := Bound(y_);
+      exit((q.V1 <> '') and (q.V2 <> ''));
     end;
     if Copy(c, 1, Length(pre) + 2) <> pre + '()' then exit;
     z := Copy(c, Length(pre) + 3, MaxInt);
@@ -1988,24 +2086,38 @@ var
     else if Copy(z, 1, 1) = '<' then begin q.Op := 5; k := 1; end
     else if Copy(z, 1, 1) = '=' then begin q.Op := 2; k := 1; end
     else exit;
-    q.V1 := Unq(Copy(z, k + 1, MaxInt));
+    q.V1 := Bound(Copy(z, k + 1, MaxInt));
     q.V2 := '';
-    Result := True;
+    Result := q.V1 <> '';
   end;
 
 begin
   Result := False;
   s := Trim(s0);
   if Copy(s, 1, 3) = 'of:' then Delete(s, 1, 3);
+  if Copy(s, 1, 16) = 'is-true-formula(' then
+  begin
+    q.Kind := 7; q.Op := 0; q.V2 := '';
+    q.V1 := Ours(Copy(s, 17, Length(s) - 17));
+    exit(q.V1 <> '');
+  end;
   if Copy(s, 1, 24) = 'cell-content-is-in-list(' then
   begin
     body := Copy(s, 25, Length(s) - 25);
     q.Kind := 2; q.Op := 0; q.V2 := '';
-    if Copy(body, 1, 2) = '[.' then
+    if Copy(body, 1, 1) = '[' then
     begin
-      a := StringReplace(Copy(body, 3, Length(body) - 3), '$', '', [rfReplaceAll]);
-      q.V1 := StringReplace(a, ':.', ':', []);
-      exit(Pos('.', q.V1) = 0);
+      a := StringReplace(Copy(body, 2, Length(body) - 2), '$', '', [rfReplaceAll]);
+      p := Pos(':', a);
+      { the sheet is said once: the second half starts with a dot }
+      if p > 0 then a := Copy(a, 1, p) + Copy(a, LastDelimiter('.', a) + 1, MaxInt);
+      if Copy(a, 1, 1) = '.' then q.V1 := Copy(a, 2, MaxInt) else q.V1 := '=' + a;
+      exit(True);
+    end;
+    if (body <> '') and (body[1] <> '"') and (Pos(';', body) = 0) and IsValidName(body) then
+    begin
+      q.V1 := '=' + body;
+      exit(True);
     end;
     parts := TStringList.Create;
     try
@@ -2028,9 +2140,14 @@ begin
   begin
     q.Kind := 4;
     if not Compare(Copy(s, 28, MaxInt), 'cell-content') then exit;
-    Result := IsoDay(q.V1);
-    if Result and (q.Op in [0, 1]) then Result := IsoDay(q.V2);
+    Result := (Copy(q.V1, 1, 1) = '=') or IsoDay(q.V1);
+    if Result and (q.Op in [0, 1]) then Result := (Copy(q.V2, 1, 1) = '=') or IsoDay(q.V2);
     exit;
+  end;
+  if Copy(s, 1, 27) = 'cell-content-is-time() and ' then
+  begin
+    q.Kind := 6;
+    exit(Compare(Copy(s, 28, MaxInt), 'cell-content'));
   end;
   if Copy(s, 1, 35) = 'cell-content-is-whole-number() and ' then begin q.Kind := 0; rest := Copy(s, 36, MaxInt); end
   else if Copy(s, 1, 37) = 'cell-content-is-decimal-number() and ' then begin q.Kind := 1; rest := Copy(s, 38, MaxInt); end

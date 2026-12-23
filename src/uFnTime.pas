@@ -159,6 +159,17 @@ begin
   if not ArgNumber(a[1], s, m, bad) then exit(bad);
   if not ArgNumber(a[2], s, d, bad) then exit(bad);
   y := Trunc(y); m := Trunc(m); d := Trunc(d);
+  if FormulaDialect = fdOpen then
+  begin
+    { as Excel and LibreOffice: the year in full (a small one counts from 1900), and months and days run on into the next }
+    if (y < 0) or (y > 9999) or (Abs(m) > 120000) or (Abs(d) > 3650000) then exit(ErrValue);
+    if y < 1900 then y := y + 1900;
+    n := Trunc(y) * 12 + Trunc(m) - 1;
+    if n < 0 then exit(ErrValue);
+    n := DateToSerial(n div 12, n mod 12 + 1, 1);
+    if (n = 0) or (n + d - 1 < 1) then exit(ErrValue);
+    exit(NumValue(n + d - 1));
+  end;
   if (y < 0) or (y > 199) or (m < 1) or (m > 12) or (d < 1) or (d > 31) then exit(ErrValue);
   n := DateToSerial(Trunc(y) + 1900, Trunc(m), Trunc(d));
   if n = 0 then exit(ErrValue);
@@ -177,7 +188,8 @@ begin
     1: Result := NumValue(d);
     2: Result := NumValue(m);
   else
-    Result := NumValue(y - 1900);
+    { a Lotus formula counts the years from 1900 }
+    if FormulaDialect = fdOpen then Result := NumValue(y) else Result := NumValue(y - 1900);
   end;
 end;
 

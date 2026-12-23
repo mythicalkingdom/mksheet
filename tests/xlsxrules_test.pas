@@ -175,9 +175,9 @@ begin
   b2.Free; b2 := TWorkbook.Create; b2.Add('x');
   left := TStringList.Create;
   LoadXlsx(b2, dir + 'other.xlsx', left);
-  Check((b2[0].Layout.CondCount = 1) and (b2[0].Layout.ValCount = 0), 'only the rule we have is taken: ' + IntToStr(b2[0].Layout.CondCount));
+  Check((b2[0].Layout.CondCount = 1) and (b2[0].Layout.ValCount = 2), 'the rules we have are taken: ' + IntToStr(b2[0].Layout.CondCount));
   left.Sort;
-  Check(left.CommaText = '"conditional formats=2","settings of colour scales, data bars or icons=1","validation rules=2"',
+  Check(left.CommaText = '"conditional formats=2","settings of colour scales, data bars or icons=1"',
     'the rest is reported: ' + left.CommaText);
   left.Free;
   b2.Free;
