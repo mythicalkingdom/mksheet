@@ -212,6 +212,27 @@ begin
   TableLook(sh.Layout.Tables[0], 3, 1, False, back, font, strong);
   Check((i >= 0) and (back < 0), 'and every other row');
 
+  { a row typed under a table (with no totals row) }
+  Build;
+  calc := TCalc.CreateBook(b);
+  calc.Recalc;
+  Check(TableBelow(sh, 6, 1) < 0, 'not under a totals row');
+  sh.Layout.Tables[0].Totals := False;
+  sh.Layout.Tables[0].R2 := 4;
+  for i := 1 to 3 do sh.Put(5, i, '');
+  for i := 1 to 3 do sh.Put(i + 1, 3, '=B' + IntToStr(i + 1) + '*2');
+  Check((TableBelow(sh, 5, 1) = 0) and (TableBelow(sh, 5, 4) < 0) and (TableBelow(sh, 6, 1) < 0) and (TableBelow(sh, 4, 1) < 0),
+    'only the row just under its columns');
+  ExtendTable(sh, 0, 1);
+  Check((sh.Layout.Tables[0].R2 = 5) and (sh.Find(5, 3) <> nil) and (sh.Find(5, 3).Formula <> nil) and (sh.Find(5, 3).Raw = '=B5*2'),
+    'the row is added with the column''s formula');
+  Check((sh.Find(5, 2) = nil) or (sh.Find(5, 2).Raw = ''), 'and no typed value is copied');
+  sh.Put(5, 1, 'd');
+  sh.Put(5, 2, '7');
+  calc := TCalc.CreateBook(b);
+  calc.Recalc;
+  SaveXlsx(b, dir + 'g.xlsx');
+
   { without its header row it is no table }
   DeleteRows(sh, 1, 1);
   Check(Length(sh.Layout.Tables) = 0, 'gone with its header');

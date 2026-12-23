@@ -22,13 +22,21 @@ unit uEditOps;
 
 interface
 
-uses uWorkbook, uLimits, uSheet, uStyles, uFormula;
+uses uWorkbook, uLimits, uSheet, uStyles, uFormula, uTable;
 
 const
   MaxEditCells = 300000;
 
 { Each returns '' on success or a short message describing why it refused. }
 function CopyRange(sh: TSheet; const src, dst: TRange): string;
+
+{ The table that typing into the empty cell (r, c) makes a row longer: the one ending just above it, with no
+  totals row and nothing of another table or a merge in the way; -1 when there is none }
+function TableBelow(sh: TSheet; r, c: Integer): Integer;
+{ makes it that row longer, before the cell is filled: the formatting of the row above comes down, and the formula
+  of each column that has one in every row of the data }
+procedure ExtendTable(sh: TSheet; t, typedCol: Integer);
+
 function MoveRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
 function ValuesRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
 function TransposeRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
@@ -515,6 +523,59 @@ begin
 end;
 
 { ---------------------------------------------------------------- copy }
+
+function TableBelow(sh: TSheet; r, c: Integer): Integer;
+var
+  t, col: Integer;
+  cell: TCell;
+  m: TMerge;
+begin
+  Result := -1;
+  cell := sh.Find(r, c);
+  if (cell <> nil) and ((cell.Formula <> nil) or (cell.Raw <> '')) then exit;
+  if sh.Layout.TableAt(r, c) >= 0 then exit;
+  for t := 0 to High(sh.Layout.Tables) do
+    with sh.Layout.Tables[t] do
+      if (not Totals) and (R2 = r - 1) and (c >= C1) and (c <= C2) then
+      begin
+        for col := C1 to C2 do
+          if (sh.Layout.TableAt(r, col) >= 0) or sh.Layout.MergeAt(r, col, m) then exit;
+        exit(t);
+      end;
+end;
+
+procedure ExtendTable(sh: TSheet; t, typedCol: Integer);
+var
+  def: TTableDef;
+  lay: TSheetLayout;
+  c, r, first, last: Integer;
+  cell, own: TCell;
+  everyRow: Boolean;
+begin
+  lay := sh.Layout;
+  def := lay.Tables[t];
+  lay.Tables[t].R2 := def.R2 + 1;
+  Inc(lay.TablesVersion);
+  first := def.R1 + Ord(def.Header);
+  last := def.R2;
+  if last < first then exit;           { no rows yet: nothing to take after }
+  for c := def.C1 to def.C2 do
+  begin
+    everyRow := c <> typedCol;
+    r := first;
+    while everyRow and (r <= last) do
+    begin
+      cell := sh.Find(r, c);
+      everyRow := (cell <> nil) and (cell.Formula <> nil);
+      Inc(r);
+    end;
+    own := sh.Find(last + 1, c);
+    if everyRow and ((own = nil) or ((own.Formula = nil) and (own.Raw = ''))) then
+      CopyRange(sh, NormRange(last, c, last, c), NormRange(last + 1, c, last + 1, c))
+    else if (lay.StyleIndex(last + 1, c) = 0) and (lay.StyleIndex(last, c) <> 0) then
+      lay.SetStyle(last + 1, c, lay.StyleOf(last, c));
+  end;
+end;
 
 function CopyRange(sh: TSheet; const src, dst: TRange): string;
 var
