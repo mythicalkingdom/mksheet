@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
+uses uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
 
 type
   TRelList = array of TKeptRel;
@@ -759,6 +759,7 @@ end;
 
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
+  path, temp: string;
   links: Integer;
   linkRefs, sn: string;
   e: TExternalSheet;
@@ -981,8 +982,16 @@ begin
       sst.Free;
     end;
     AddText('xl/sharedStrings.xml', ss);
-    if FileExists(fileName) then DeleteFile(fileName);
-    z.SaveToFile(fileName);
+    { the old file stays until the new one is complete }
+    path := SaveTarget(fileName);
+    temp := TempBeside(path);
+    try
+      z.SaveToFile(temp);
+      PutInPlace(temp, path);
+    except
+      DeleteFile(temp);
+      raise;
+    end;
   finally
     for i := 0 to streams.Count - 1 do TObject(streams[i]).Free;
     streams.Free;

@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
+uses uSafeFile, uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -1714,6 +1714,7 @@ end;
 
 procedure SaveOds(book: TWorkbook; const fileName: string);
 var
+  path, temp: string;
   mc, mm, mmime, ms: TMemoryStream;
   z: TZipper;
   i: Integer;
@@ -1802,8 +1803,16 @@ begin
       ms2.Position := 0;
       z.Entries.AddFileEntry(ms2, 'Object ' + IntToStr(i + 1) + '/content.xml');
     end;
-    if FileExists(fileName) then DeleteFile(fileName);
-    z.SaveToFile(fileName);
+    { the old file stays until the new one is complete }
+    path := SaveTarget(fileName);
+    temp := TempBeside(path);
+    try
+      z.SaveToFile(temp);
+      PutInPlace(temp, path);
+    except
+      DeleteFile(temp);
+      raise;
+    end;
   finally
     names.Free;
     z.Free;
