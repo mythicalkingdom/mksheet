@@ -103,6 +103,7 @@ type
   TSheet = class
   private
     FCells: TCellMap;
+    FHighRow, FHighCol: Integer;
     FColWd: array[1..HardMaxCol] of Integer;   { 0 = use global width }
     FNames: TNameMap;
     function StateOf(key: Int64): TCellState;
@@ -172,6 +173,9 @@ type
     function ColWidthSetting(c: Integer): Integer;   { 0 = following the global width }
     procedure SetColWidth(c, w: Integer);         { 0 resets to global }
     property Count: Integer read GetCount;
+    { no cell has been put further down or across than this (it does not come back when cells go) }
+    property HighRow: Integer read FHighRow;
+    property HighCol: Integer read FHighCol;
   end;
 
 function NormRange(r1, c1, r2, c2: Integer): TRange;
@@ -372,6 +376,8 @@ begin
     Result.Row := r;
     Result.Col := c;
     FCells.Add(Key(r, c), Result);
+    if r > FHighRow then FHighRow := r;
+    if c > FHighCol then FHighCol := c;
   end;
   Result.SetRaw(raw);
   LogChange(Key(r, c));

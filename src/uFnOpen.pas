@@ -24,7 +24,7 @@ interface
 
 implementation
 
-uses SysUtils, Math, uFormula, uFnTime;
+uses SysUtils, Math, uFormula, uFnTime, uLimits;
 
 type
   TDoubles = array of Double;
@@ -336,8 +336,19 @@ type
   TTable = record
     Rows, Cols: Integer;
     R1, C1: Integer;
+    FullRows, FullCols: Integer; { the size as written; Rows and Cols stop where the sheets are used }
     V: array of TValue;          { row by row }
   end;
+
+{ a whole column or row is read only as far as anything is }
+procedure ClipLines(s: TCellSource; r1, c1: Integer; var r2, c2: Integer);
+var
+  lastRow, lastCol: Integer;
+begin
+  s.Extent(lastRow, lastCol);
+  if r2 >= MaxRow then r2 := Min(r2, Max(lastRow, r1));
+  if c2 >= MaxCol then c2 := Min(c2, Max(lastCol, c1));
+end;
 
 function ReadTable(node: TNode; s: TCellSource; out t: TTable): Boolean;
 var
@@ -345,6 +356,9 @@ var
 begin
   Result := RectOf(node, s, r1, c1, r2, c2);
   if not Result then exit;
+  t.FullRows := r2 - r1 + 1;
+  t.FullCols := c2 - c1 + 1;
+  ClipLines(s, r1, c1, r2, c2);
   t.R1 := r1; t.C1 := c1;
   t.Rows := r2 - r1 + 1;
   t.Cols := c2 - c1 + 1;
@@ -371,6 +385,9 @@ begin
   else if Copy(rest, 1, 2) = '<=' then begin op := '<='; Delete(rest, 1, 2); end
   else if Copy(rest, 1, 2) = '>=' then begin op := '>='; Delete(rest, 1, 2); end
   else if (rest <> '') and (rest[1] in ['<', '>', '=']) then begin op := rest[1]; Delete(rest, 1, 1); end;
+  { nothing to compare with: "" and "=" are the empty cells, "<>" the others }
+  if (rest = '') and ((op = '=') or (op = '<>')) then
+    exit((v.IsEmpty or ((v.Kind = vkStr) and (v.Str = ''))) = (op = '='));
   if IsNumberLiteral(rest, x) then
   begin
     if (v.Kind <> vkNum) or v.IsEmpty then exit(op = '<>');
@@ -420,7 +437,10 @@ begin
   if crit.Kind = vkErr then exit(crit);
   n := 0;
   for i := 0 to High(t.V) do if Matches(t.V[i], crit) then Inc(n);
-  Result := NumValue(n);
+  if Matches(EmptyValue, crit) then
+    Result := NumValue(n + Int64(t.FullRows) * t.FullCols - Length(t.V))
+  else
+    Result := NumValue(n);
 end;
 
 { SUMIFS, COUNTIFS and AVERAGEIFS: from argument "first" on, ranges and conditions in pairs.  keep[i]: cell i of a range
@@ -496,7 +516,13 @@ begin
   if not MeetsAll(a, s, 0, t.Rows, t.Cols, keep, bad) then exit(bad);
   n := 0;
   for i := 0 to High(keep) do if keep[i] then Inc(n);
-  Result := NumValue(n);
+  { beyond what is used every cell is empty: counted when every condition takes an empty cell }
+  i := 1;
+  while (i < Length(a)) and Matches(EmptyValue, a[i].Eval(s)) do Inc(i, 2);
+  if i >= Length(a) then
+    Result := NumValue(n + Int64(t.FullRows) * t.FullCols - Length(t.V))
+  else
+    Result := NumValue(n);
 end;
 
 { SUMPRODUCT: each argument is worked out once for every cell of the ranges in it, so that conditions such as
@@ -575,7 +601,8 @@ begin
   for i := 1 to High(a) do
   begin
     if not RectOf(a[i], s, r1, c1, r2, c2) then exit(ErrValue);
-    if Int64(r2 - r1 + 1) * (c2 - c1 + 1) > 2000000 then exit(ErrValue);
+    ClipLines(s, r1, c1, r2, c2);
+    if Int64(r2 - r1 + 1) * (c2 - c1 + 1) > 4000000 then exit(ErrValue);
     for r := r1 to r2 do
     begin
       state := s.RowState(r);
@@ -748,7 +775,8 @@ begin
   if Length(a) > 2 then if not ArgNumber(a[2], s, c, bad) then exit(bad);
   if t.Rows = 1 then
     if Length(a) = 2 then begin c := r; r := 1; end;
-  if (r < 1) or (r > t.Rows) or (c < 1) or (c > t.Cols) then exit(ErrValueOf(ecRef));
+  if (r < 1) or (r > t.FullRows) or (c < 1) or (c > t.FullCols) then exit(ErrValueOf(ecRef));
+  if (Trunc(r) > t.Rows) or (Trunc(c) > t.Cols) then exit(NumValue(0));
   Result := t.V[(Trunc(r) - 1) * t.Cols + Trunc(c) - 1];
   if Result.IsEmpty then Result := NumValue(0);
 end;

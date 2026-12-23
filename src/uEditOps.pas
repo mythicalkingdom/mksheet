@@ -728,6 +728,7 @@ begin
   m := TInsertMapper.Create;
   try
     m.IsRow := True;
+    m.Along := 1;
     m.At := at;
     m.Count := count;
     RewriteAll(sh, m);
@@ -761,6 +762,7 @@ begin
   m := TInsertMapper.Create;
   try
     m.IsRow := False;
+    m.Along := 2;
     m.At := at;
     m.Count := count;
     RewriteAll(sh, m);
@@ -789,6 +791,7 @@ begin
   m := TDeleteMapper.Create;
   try
     m.IsRow := True;
+    m.Along := 1;
     m.First := r1;
     m.Last := r2;
     RewriteAll(sh, m);
@@ -825,6 +828,7 @@ begin
   m := TDeleteMapper.Create;
   try
     m.IsRow := False;
+    m.Along := 2;
     m.First := c1;
     m.Last := c2;
     RewriteAll(sh, m);

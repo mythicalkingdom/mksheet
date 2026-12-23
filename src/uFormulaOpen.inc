@@ -22,6 +22,7 @@ type
     function ParseUnary: TNode;
     function ParsePostfix: TNode;
     function ParsePrimary: TNode;
+    function LinesAt(out rg: TRangeNode; bracket: Boolean): Boolean;
     function ParseString: TNode;
     function ParseRefOrName: TNode;
     function ParseBracket: TNode;
@@ -295,6 +296,81 @@ begin
   Result := True;
 end;
 
+{ whole columns or rows at P: A:C, $2:$5, Sheet2.B:B; inside brackets .A:.C.  The full side is held as fixed, so that
+  copying leaves it alone }
+function TOParser.LinesAt(out rg: TRangeNode; bracket: Boolean): Boolean;
+var
+  q, sid, n1, n2: Integer;
+  cols1, cols2, abs1, abs2: Boolean;
+  a, b: TRefNode;
+
+  function Line(out n: Integer; out isCol, fixed: Boolean): Boolean;
+  var
+    count: Integer;
+  begin
+    n := 0;
+    count := 0;
+    fixed := (q <= Length(S)) and (S[q] = '$');
+    if fixed then Inc(q);
+    isCol := (q <= Length(S)) and (UpCase(S[q]) in ['A'..'Z']);
+    while (q <= Length(S)) and (count <= MaxRowDigits) and
+      ((isCol and (UpCase(S[q]) in ['A'..'Z'])) or (not isCol and (S[q] in ['0'..'9']))) do
+    begin
+      if isCol then n := n * 26 + Ord(UpCase(S[q])) - 64 else n := n * 10 + Ord(S[q]) - 48;
+      Inc(q);
+      Inc(count);
+      if isCol and (count > MaxColLetters) then exit(False);
+    end;
+    if isCol then Result := (count > 0) and (n <= MaxCol) else Result := (count > 0) and (n >= 1) and (n <= MaxRow);
+  end;
+
+  function Node(r, c: Integer; absR, absC: Boolean): TRefNode;
+  begin
+    Result := TRefNode.Create;
+    New(Result);
+    Result.Sheet := sid;
+    Result.Row := r;
+    Result.Col := c;
+    Result.AbsRow := absR;
+    Result.AbsCol := absC;
+  end;
+
+begin
+  Result := False;
+  rg := nil;
+  sid := 0;
+  H.P := P;
+  if bracket and (P <= Length(S)) and (S[P] = '.') then H.P := P + 1
+  else if (P <= Length(S)) and (S[P] <> '.') then H.TrySheet(sid);
+  q := H.P;
+  if not Line(n1, cols1, abs1) then exit;
+  if (q > Length(S)) or (S[q] <> ':') then exit;
+  Inc(q);
+  if bracket and (q <= Length(S)) and (S[q] = '.') then Inc(q);
+  if not Line(n2, cols2, abs2) or (cols1 <> cols2) then exit;
+  if (q <= Length(S)) and (UpCase(S[q]) in ['A'..'Z', '0'..'9', '_', '(', '.']) then exit;
+  if n2 < n1 then
+  begin
+    n1 := n1 + n2; n2 := n1 - n2; n1 := n1 - n2;
+  end;
+  if cols1 then
+  begin
+    a := Node(1, n1, True, abs1);
+    b := Node(MaxRow, n2, True, abs2);
+  end
+  else
+  begin
+    a := Node(n1, 1, abs1, True);
+    b := Node(n2, MaxCol, abs2, True);
+  end;
+  rg := TRangeNode.Create;
+  New(rg);
+  rg.A := a;
+  rg.B := b;
+  P := q;
+  Result := True;
+end;
+
 function TOParser.ParseRefOrName: TNode;
 var
   ref, ref2: TRefNode;
@@ -322,6 +398,7 @@ begin
     P := start + Length(id);
     exit(f);
   end;
+  if LinesAt(rg, False) then exit(rg);
   if RefAt(ref, False) then
   begin
     if Peek = ':' then
@@ -357,6 +434,12 @@ var
 begin
   start := P;
   Inc(P);
+  if LinesAt(rg, True) then
+  begin
+    if (P > Length(S)) or (S[P] <> ']') then Fail(P);
+    Inc(P);
+    exit(rg);
+  end;
   if not RefAt(ref, True) then Fail(P);
   Result := ref;
   if (P <= Length(S)) and (S[P] = ':') then
@@ -382,6 +465,7 @@ function TOParser.ParsePrimary: TNode;
 var
   paren: TParenNode;
   err: TErrNode;
+  lines: TRangeNode;
   w: string;
 begin
   SkipWs;
@@ -398,6 +482,8 @@ begin
       end;
   case S[P] of
     '0'..'9':
+      if LinesAt(lines, False) then Result := lines
+      else
       begin
         H.P := P;
         Result := H.ParseNumber;

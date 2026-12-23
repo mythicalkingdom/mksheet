@@ -88,6 +88,7 @@ type
     property Home: TSheet read FHome write FHome;
     function CellValue(r, c: Integer): TValue; override;
     function RowState(r: Integer): Integer; override;
+    procedure Extent(out lastRow, lastCol: Integer); override;
     function IsSubtotal(r, c: Integer): Boolean; override;
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
@@ -175,6 +176,20 @@ begin
     { the cells are read where the name is }
     if found = FHome then Active := 0 else Active := found.SheetId;
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
+  end;
+end;
+
+{ of all the sheets alike, so that columns of two sheets set against each other come out the same length }
+procedure TCalcSource.Extent(out lastRow, lastCol: Integer);
+var
+  i: Integer;
+begin
+  lastRow := 1;
+  lastCol := 1;
+  for i := 0 to FCalc.FBook.Count - 1 do
+  begin
+    if FCalc.FBook[i].HighRow > lastRow then lastRow := FCalc.FBook[i].HighRow;
+    if FCalc.FBook[i].HighCol > lastCol then lastCol := FCalc.FBook[i].HighCol;
   end;
 end;
 

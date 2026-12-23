@@ -302,6 +302,11 @@ begin
     'Range("D4") = WorksheetFunction.XLookup("b", Range("A1:A4"), Range("B1:B4"))', 'the newer worksheet functions');
   Same(Raw(1, 4) + ' ' + Raw(2, 4) + ' ' + Raw(3, 4) + ' ' + Raw(4, 4), '4 2 10 2', 'their answers');
 
+  Ok('Range("A1:A3") = 4: Range("C1").FormulaR1C1 = "=SUM(C[-2])": Range("D1") = Range("C1").Formula: Range("E1") = "r" & Range("C1").FormulaR1C1' + #10 +
+    'Range("F1").Formula = "=SUM($A:$A)+SUM(2:3)": Range("G1") = "r" & Range("F1").FormulaR1C1', 'whole columns in macros');
+  Same(Shown(1, 3) + ' ' + Raw(1, 4) + ' ' + Raw(1, 5), '12 =SUM(A:A) ''r=SUM(C[-2])', 'a whole column, both ways');
+  Same(Raw(1, 7), '''r=SUM(C1)+SUM(R[1]:R[2])', 'fixed columns and relative rows');
+
   { the sort as Excel's recorder writes it }
   Ok('Range("A1") = "n": Range("B1") = "q": For i = 2 To 6: Cells(i, 1) = Mid("babab", i - 1, 1): Cells(i, 2) = i: Next' + #10 +
     'ActiveWorkbook.Worksheets(1).Sort.SortFields.Clear' + #10 +

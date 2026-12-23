@@ -971,12 +971,55 @@ begin
   end;
 end;
 
-{ the other way, for the plain cell references of a formula }
+{ the other way, for the plain cell references of a formula, and whole columns and rows }
 function ToR1C1(const f: string; row, col: Integer): string;
 var
   i, j, n, r, c: Integer;
   inText, absR, absC: Boolean;
-  letters, digits: string;
+  letters, digits, both: string;
+
+  { one side of A:C or 2:5 at j: a column or a row in R1C1 form }
+  function Side(out isCol: Boolean; out text: string): Boolean;
+  var
+    fixed: Boolean;
+    k, at: Integer;
+  begin
+    text := '';
+    fixed := (j <= n) and (f[j] = '$');
+    if fixed then Inc(j);
+    isCol := (j <= n) and (f[j] in ['A'..'Z']);
+    at := 0;
+    k := j;
+    while (j <= n) and (j - k < 7) and ((isCol and (f[j] in ['A'..'Z'])) or (not isCol and (f[j] in ['0'..'9']))) do
+    begin
+      if isCol then at := at * 26 + Ord(f[j]) - 64 else at := at * 10 + Ord(f[j]) - 48;
+      Inc(j);
+    end;
+    Result := (j > k) and (at >= 1) and ((isCol and (at <= MaxCol)) or (not isCol and (at <= MaxRow)));
+    if not Result then exit;
+    if isCol then text := 'C' else text := 'R';
+    if fixed then text := text + IntToStr(at)
+    else
+    begin
+      if isCol then Dec(at, col) else Dec(at, row);
+      if at <> 0 then text := text + '[' + IntToStr(at) + ']';
+    end;
+  end;
+
+  function Lines: Boolean;
+  var
+    cols1, cols2: Boolean;
+    a, b: string;
+  begin
+    j := i;
+    if not Side(cols1, a) or (j > n) or (f[j] <> ':') then exit(False);
+    Inc(j);
+    if not Side(cols2, b) or (cols1 <> cols2) then exit(False);
+    if (j <= n) and (f[j] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '(', '!']) then exit(False);
+    if a = b then both := a else both := a + ':' + b;
+    Result := True;
+  end;
+
 begin
   n := Length(f);
   if (n = 0) or (f[1] <> '=') then exit(f);
@@ -986,8 +1029,14 @@ begin
   while i <= n do
   begin
     if f[i] = '"' then inText := not inText;
-    if not inText and (f[i] in ['A'..'Z', '$']) and ((i = 1) or not (f[i - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_'])) then
+    if not inText and (f[i] in ['A'..'Z', '0'..'9', '$']) and ((i = 1) or not (f[i - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$'])) then
     begin
+      if Lines then
+      begin
+        Result := Result + both;
+        i := j;
+        continue;
+      end;
       j := i;
       absC := f[j] = '$';
       if absC then Inc(j);

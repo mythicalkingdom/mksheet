@@ -82,6 +82,8 @@ type
     function CellValue(r, c: Integer): TValue; virtual; abstract;
     { resolves a range name; False when the name is not defined }
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; virtual; abstract;
+    { the last row and column that any sheet has used: how far a whole column or row needs to be read }
+    procedure Extent(out lastRow, lastCol: Integer); virtual;
     { @CELL(attribute, cell) }
     function CellInfo(const attr: string; r, c: Integer): TValue; virtual; abstract;
     { where the cell pointer is, for @CELLPOINTER }
@@ -98,6 +100,8 @@ type
     { the sheet being changed, and the sheet of the formula whose text is being rewritten
       (0 = the sheet itself): only references into the changed sheet are mapped }
     Sheet, Home: Integer;
+    { 1 the mapper only moves rows, 2 only columns, 0 either: a whole column is not touched by what moves rows }
+    Along: Integer;
     function Applies(refSheet: Integer): Boolean; virtual;
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; virtual; abstract;
     { default: map both corners with MapCell, then put them in order }
@@ -509,8 +513,7 @@ end;
 
 function ColText(c: Integer): string;
 begin
-  if c <= 26 then Result := Chr(64 + c)
-  else Result := Chr(64 + (c - 1) div 26) + Chr(65 + (c - 1) mod 26);
+  Result := ColName(c);           { up to XFD }
 end;
 
 function SheetPrefix(id: Integer): string; forward;
@@ -601,14 +604,31 @@ var
 begin
   Result := ErrValue;            { a range is only meaningful inside a function }
   if not src.ArrayMode then exit;
-  h := B.Row - A.Row + 1;
-  w := B.Col - A.Col + 1;
+  src.Extent(h, w);
+  if B.Row >= MaxRow then h := Min(B.Row, Max(h, A.Row)) else h := B.Row;
+  if B.Col >= MaxCol then w := Min(B.Col, Max(w, A.Col)) else w := B.Col;
+  h := h - A.Row + 1;
+  w := w - A.Col + 1;
   if src.ArrRows = 0 then begin src.ArrRows := h; src.ArrCols := w; end
   else if (src.ArrRows <> h) or (src.ArrCols <> w) then begin src.ArrBad := True; exit; end;
   old := src.Active;
   src.Active := A.Sheet;
   Result := src.CellValue(A.Row + src.ArrRow, A.Col + src.ArrCol);
   src.Active := old;
+end;
+
+{ a range that takes in whole columns or rows is written as A:C or 1:3 ('' when it is neither) }
+function LinesText(r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): string;
+const
+  Mark: array[Boolean] of string = ('', '$');
+begin
+  Result := '';
+  if FormulaDialect <> fdOpen then exit;
+  if (c1 = 1) and (c2 = MaxCol) then
+    { a $ on a whole row is kept only as typed for part of the sheet: rows never move when copied along }
+    Result := Mark[absR1] + IntToStr(r1) + ':' + Mark[absR2] + IntToStr(r2)
+  else if (r1 = 1) and (r2 = MaxRow) then
+    Result := Mark[absC1] + ColText(c1) + ':' + Mark[absC2] + ColText(c2);
 end;
 
 function TRangeNode.ToText: string;
@@ -622,6 +642,8 @@ begin
     if s <> '' then s := '$' + Copy(s, 1, Length(s) - 1);
     exit('[' + s + '.' + RefText(A.Row, A.Col, A.AbsRow, A.AbsCol) + ':.' + RefText(B.Row, B.Col, B.AbsRow, B.AbsCol) + ']');
   end;
+  s := LinesText(A.Row, A.Col, B.Row, B.Col, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol);
+  if s <> '' then exit(SheetPrefix(A.Sheet) + s);
   s := B.ToText;
   if B.Sheet <> 0 then Delete(s, 1, Length(SheetPrefix(B.Sheet)));      { Sheet.A1..B2 }
   if FormulaDialect = fdOpen then Result := A.ToText + ':' + s else Result := A.ToText + '..' + s;
@@ -868,6 +890,12 @@ begin
   Result := Result + ')';
 end;
 
+
+procedure TCellSource.Extent(out lastRow, lastCol: Integer);
+begin
+  lastRow := MaxRow;
+  lastCol := MaxCol;
+end;
 
 function TCellSource.RowState(r: Integer): Integer;
 begin
@@ -1154,10 +1182,15 @@ end;
 function TRangeNode.Mapped(m: TRefMapper): string;
 var
   r1, c1, r2, c2: Integer;
+  s: string;
 begin
   if (not m.Applies(A.Sheet)) or ((A.Sheet <> 0) and (SheetPrefix(A.Sheet) = '')) then exit(ToText);
   r1 := A.Row; c1 := A.Col; r2 := B.Row; c2 := B.Col;
+  if (FormulaDialect = fdOpen) and (((m.Along = 1) and (r1 = 1) and (r2 = MaxRow)) or ((m.Along = 2) and (c1 = 1) and (c2 = MaxCol))) then
+    exit(ToText);
   if not m.MapRange(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol) then exit(LostRef);
+  s := LinesText(r1, c1, r2, c2, A.AbsRow, A.AbsCol, B.AbsRow, B.AbsCol);
+  if s <> '' then exit(SheetPrefix(A.Sheet) + s);
   Result := SheetPrefix(A.Sheet) + RefText(r1, c1, A.AbsRow, A.AbsCol);
   if FormulaDialect = fdOpen then Result := Result + ':' else Result := Result + '..';
   Result := Result + RefText(r2, c2, B.AbsRow, B.AbsCol);
