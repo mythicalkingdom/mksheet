@@ -236,7 +236,10 @@ function TOParser.FuncNamed(const name: string): TFuncNode;
 var
   i: Integer;
 begin
-  i := FindOFFunc(name);
+  { the prefixes files put before the newer functions }
+  if Copy(name, 1, 6) = '_XLFN.' then i := FindOFFunc(Copy(name, 7, MaxInt))
+  else if Copy(name, 1, 14) = 'COM.MICROSOFT.' then i := FindOFFunc(Copy(name, 15, MaxInt))
+  else i := FindOFFunc(name);
   if i < 0 then exit(nil);
   Result := TFuncNode.Create;
   New(Result);

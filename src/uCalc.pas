@@ -75,7 +75,7 @@ type
 
 implementation
 
-uses SysUtils, Generics.Collections, uFuncLib, uCellFmt;
+uses SysUtils, Generics.Collections, uFuncLib, uCellFmt, uFilter;
 
 type
   TCalcSource = class(TCellSource)
@@ -87,6 +87,8 @@ type
     function Cur: TSheet;
     property Home: TSheet read FHome write FHome;
     function CellValue(r, c: Integer): TValue; override;
+    function RowState(r: Integer): Integer; override;
+    function IsSubtotal(r, c: Integer): Boolean; override;
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
     procedure PointerCell(out r, c: Integer); override;
@@ -174,6 +176,27 @@ begin
     if found = FHome then Active := 0 else Active := found.SheetId;
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
   end;
+end;
+
+function TCalcSource.RowState(r: Integer): Integer;
+var
+  sh: TSheet;
+begin
+  Result := 0;
+  sh := Cur;
+  if (sh = nil) or not sh.Layout.RowHidden(r) then exit;
+  if FilteredOut(sh, r) then Result := 1 else Result := 2;
+end;
+
+function TCalcSource.IsSubtotal(r, c: Integer): Boolean;
+var
+  sh: TSheet;
+  cell: TCell;
+begin
+  sh := Cur;
+  if sh = nil then exit(False);
+  cell := sh.Find(r, c);
+  Result := (cell <> nil) and (cell.Formula <> nil) and (Pos('SUBTOTAL(', UpperCase(cell.Raw)) > 0);
 end;
 
 function TCalcSource.CellValue(r, c: Integer): TValue;

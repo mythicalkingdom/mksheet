@@ -73,6 +73,12 @@ type
   TCellSource = class
   public
     Active: Integer;
+    { while SUMPRODUCT works through its arguments, a range stands for its cell at (ArrRow, ArrCol) }
+    ArrayMode, ArrBad: Boolean;
+    ArrRow, ArrCol, ArrRows, ArrCols: Integer;
+    { for SUBTOTAL: 0 the row shows, 1 the filter leaves it out, 2 it is hidden otherwise }
+    function RowState(r: Integer): Integer; virtual;
+    function IsSubtotal(r, c: Integer): Boolean; virtual;
     function CellValue(r, c: Integer): TValue; virtual; abstract;
     { resolves a range name; False when the name is not defined }
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; virtual; abstract;
@@ -590,8 +596,19 @@ begin
 end;
 
 function TRangeNode.Eval(src: TCellSource): TValue;
+var
+  old, h, w: Integer;
 begin
   Result := ErrValue;            { a range is only meaningful inside a function }
+  if not src.ArrayMode then exit;
+  h := B.Row - A.Row + 1;
+  w := B.Col - A.Col + 1;
+  if src.ArrRows = 0 then begin src.ArrRows := h; src.ArrCols := w; end
+  else if (src.ArrRows <> h) or (src.ArrCols <> w) then begin src.ArrBad := True; exit; end;
+  old := src.Active;
+  src.Active := A.Sheet;
+  Result := src.CellValue(A.Row + src.ArrRow, A.Col + src.ArrCol);
+  src.Active := old;
 end;
 
 function TRangeNode.ToText: string;
@@ -832,6 +849,7 @@ begin
   if (FormulaDialect = fdOpen) and (Funcs[Def].OFName <> '') then
   begin
     Result := Funcs[Def].OFName + '(';
+    if FileForm and (Funcs[Def].OFName = 'XLOOKUP') then Result := 'COM.MICROSOFT.' + Result;
     for i := 0 to High(Args) do
     begin
       if i > 0 then Result := Result + ';';
@@ -850,6 +868,16 @@ begin
   Result := Result + ')';
 end;
 
+
+function TCellSource.RowState(r: Integer): Integer;
+begin
+  Result := 0;
+end;
+
+function TCellSource.IsSubtotal(r, c: Integer): Boolean;
+begin
+  Result := False;
+end;
 
 procedure TRefCollector.AddCellOn(sheet, r, c: Integer);
 begin
@@ -1093,7 +1121,7 @@ var
 begin
   n := UpperCase(FuncName(Def));
   if Copy(n, 1, 3) = 'OF:' then Delete(n, 1, 3);
-  if (n = 'NOW') or (n = 'TODAY') or (n = 'RAND') or (n = 'CELLPOINTER') or (n = 'CELL') then c.AddVolatile;
+  if (n = 'NOW') or (n = 'TODAY') or (n = 'RAND') or (n = 'CELLPOINTER') or (n = 'CELL') or (n = 'SUBTOTAL') then c.AddVolatile;   { hiding rows changes a subtotal }
   for i := 0 to High(Args) do Args[i].Refs(c);
 end;
 

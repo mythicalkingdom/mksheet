@@ -160,6 +160,8 @@ begin
         i := j + 1;
         continue;
       end;
+      { a function Excel added later is marked in the file }
+      if toExcel and SameText(name, 'XLOOKUP') and (j <= n) and (f[j] = '(') then name := '_xlfn.' + name;
       Result := Result + name;
       i := j;
       continue;

@@ -423,6 +423,209 @@ begin
   Result := NumValue(n);
 end;
 
+{ SUMIFS, COUNTIFS and AVERAGEIFS: from argument "first" on, ranges and conditions in pairs.  keep[i]: cell i of a range
+  of this size meets them all }
+function MeetsAll(const a: TNodeArray; s: TCellSource; first, rows, cols: Integer; var keep: array of Boolean;
+                  out bad: TValue): Boolean;
+var
+  k, i: Integer;
+  t: TTable;
+  crit: TValue;
+begin
+  Result := False;
+  bad := ErrValue;
+  if Odd(Length(a) - first) then exit;
+  for i := 0 to High(keep) do keep[i] := True;
+  k := first;
+  while k < Length(a) do
+  begin
+    if not ReadTable(a[k], s, t) then exit;
+    if (t.Rows <> rows) or (t.Cols <> cols) then exit;
+    crit := a[k + 1].Eval(s);
+    if crit.Kind = vkErr then begin bad := crit; exit; end;
+    for i := 0 to High(keep) do
+      if keep[i] and not Matches(t.V[i], crit) then keep[i] := False;
+    Inc(k, 2);
+  end;
+  Result := True;
+end;
+
+function SumIfsOrAverage(const a: TNodeArray; s: TCellSource; average: Boolean): TValue;
+var
+  t: TTable;
+  keep: array of Boolean;
+  i, n: Integer;
+  sum: Double;
+  bad: TValue;
+begin
+  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  SetLength(keep, Length(t.V));
+  if not MeetsAll(a, s, 1, t.Rows, t.Cols, keep, bad) then exit(bad);
+  sum := 0;
+  n := 0;
+  for i := 0 to High(t.V) do
+    if keep[i] then
+    begin
+      if t.V[i].Kind = vkErr then exit(t.V[i]);
+      if (t.V[i].Kind = vkNum) and not t.V[i].IsEmpty then begin sum := sum + t.V[i].Num; Inc(n); end;
+    end;
+  if not average then exit(NumValue(sum));
+  if n = 0 then exit(ErrValueOf(ecDiv0));
+  Result := NumValue(sum / n);
+end;
+
+function FnSumIfs(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  Result := SumIfsOrAverage(a, s, False);
+end;
+
+function FnAverageIfs(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  Result := SumIfsOrAverage(a, s, True);
+end;
+
+function FnCountIfs(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: TTable;
+  keep: array of Boolean;
+  i, n: Integer;
+  bad: TValue;
+begin
+  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  SetLength(keep, Length(t.V));
+  if not MeetsAll(a, s, 0, t.Rows, t.Cols, keep, bad) then exit(bad);
+  n := 0;
+  for i := 0 to High(keep) do if keep[i] then Inc(n);
+  Result := NumValue(n);
+end;
+
+{ SUMPRODUCT: each argument is worked out once for every cell of the ranges in it, so that conditions such as
+  (A2:A9="x")*B2:B9 work.  Text counts as 0, and so does a truth value that no arithmetic has touched, as in Excel. }
+function FnSumProduct(const a: TNodeArray; s: TCellSource): TValue;
+var
+  i, r, c, k, rows, cols: Integer;
+  v: TValue;
+  prod: array of Double;
+  sum: Double;
+  wasArray, wasBad: Boolean;
+  oldRow, oldCol, oldRows, oldCols: Integer;
+begin
+  wasArray := s.ArrayMode; wasBad := s.ArrBad;
+  oldRow := s.ArrRow; oldCol := s.ArrCol; oldRows := s.ArrRows; oldCols := s.ArrCols;
+  s.ArrayMode := True;
+  s.ArrBad := False;
+  rows := 0;
+  cols := 0;
+  Result := NumValue(0);
+  try
+    for i := 0 to High(a) do
+    begin
+      { the first cell tells the size of the ranges in the argument }
+      s.ArrRow := 0; s.ArrCol := 0; s.ArrRows := 0; s.ArrCols := 0;
+      v := a[i].Eval(s);
+      if s.ArrBad then exit(ErrValue);
+      if i = 0 then
+      begin
+        rows := Max(1, s.ArrRows);
+        cols := Max(1, s.ArrCols);
+        if Int64(rows) * cols > 2000000 then exit(ErrValue);
+        SetLength(prod, rows * cols);
+        for k := 0 to High(prod) do prod[k] := 1;
+      end
+      else if (Max(1, s.ArrRows) <> rows) or (Max(1, s.ArrCols) <> cols) then exit(ErrValue);
+      for r := 0 to rows - 1 do
+        for c := 0 to cols - 1 do
+        begin
+          s.ArrRow := r; s.ArrCol := c;
+          v := a[i].Eval(s);
+          if v.Kind = vkErr then exit(v);
+          if v.Kind = vkNA then exit(NAValue);
+          if (v.Kind = vkNum) and not v.IsBool and not v.IsEmpty then prod[r * cols + c] := prod[r * cols + c] * v.Num
+          else prod[r * cols + c] := 0;
+        end;
+    end;
+    sum := 0;
+    for k := 0 to High(prod) do sum := sum + prod[k];
+    Result := NumValue(sum);
+  finally
+    s.ArrayMode := wasArray; s.ArrBad := wasBad;
+    s.ArrRow := oldRow; s.ArrCol := oldCol; s.ArrRows := oldRows; s.ArrCols := oldCols;
+  end;
+end;
+
+{ SUBTOTAL(what; ranges): 1 average, 2 count, 3 counta, 4 max, 5 min, 6 product, 7 stdev, 8 stdevp, 9 sum, 10 var,
+  11 varp.  Rows the filter leaves out never count, and with 101 to 111 nor do rows hidden by hand.  Cells that are
+  subtotals themselves are passed over. }
+function FnSubtotal(const a: TNodeArray; s: TCellSource): TValue;
+var
+  d, sum, mean, sq, lo, hi, prod: Double;
+  bad, v: TValue;
+  i, k, r, c, r1, c1, r2, c2, what, n, any, state: Integer;
+  nums: array of Double;
+  skipHidden: Boolean;
+begin
+  if not ArgNumber(a[0], s, d, bad) then exit(bad);
+  what := Trunc(d);
+  skipHidden := what > 100;
+  if skipHidden then Dec(what, 100);
+  if (what < 1) or (what > 11) then exit(ErrValue);
+  n := 0;
+  any := 0;
+  SetLength(nums, 16);
+  for i := 1 to High(a) do
+  begin
+    if not RectOf(a[i], s, r1, c1, r2, c2) then exit(ErrValue);
+    if Int64(r2 - r1 + 1) * (c2 - c1 + 1) > 2000000 then exit(ErrValue);
+    for r := r1 to r2 do
+    begin
+      state := s.RowState(r);
+      if (state = 1) or (skipHidden and (state = 2)) then continue;
+      for c := c1 to c2 do
+      begin
+        if s.IsSubtotal(r, c) then continue;
+        v := s.CellValue(r, c);
+        if v.IsEmpty then continue;
+        Inc(any);
+        if (v.Kind in [vkErr, vkNA]) and (what <> 2) and (what <> 3) then
+        begin
+          if v.Kind = vkNA then exit(NAValue) else exit(v);
+        end;
+        if v.Kind <> vkNum then continue;
+        if n >= Length(nums) then SetLength(nums, n * 2);
+        nums[n] := v.Num;
+        Inc(n);
+      end;
+    end;
+  end;
+  if what = 2 then exit(NumValue(n));
+  if what = 3 then exit(NumValue(any));
+  sum := 0;
+  prod := 1;
+  lo := 0;
+  hi := 0;
+  for k := 0 to n - 1 do
+  begin
+    sum := sum + nums[k];
+    if what = 6 then prod := prod * nums[k];
+    if (k = 0) or (nums[k] < lo) then lo := nums[k];
+    if (k = 0) or (nums[k] > hi) then hi := nums[k];
+  end;
+  case what of
+    4: exit(NumValue(hi));
+    5: exit(NumValue(lo));
+    6: if n = 0 then exit(NumValue(0)) else exit(NumValue(prod));
+    9: exit(NumValue(sum));
+  end;
+  if (n = 0) or (((what = 7) or (what = 10)) and (n = 1)) then exit(ErrValueOf(ecDiv0));
+  mean := sum / n;
+  if what = 1 then exit(NumValue(mean));
+  sq := 0;
+  for k := 0 to n - 1 do sq := sq + Sqr(nums[k] - mean);
+  if (what = 7) or (what = 10) then sq := sq / (n - 1) else sq := sq / n;
+  if (what = 7) or (what = 8) then sq := Sqrt(sq);
+  Result := NumValue(sq);
+end;
+
 function SameValue(const x, y: TValue): Boolean;
 begin
   if (x.Kind = vkNum) and (y.Kind = vkNum) then exit(x.Num = y.Num);
@@ -657,6 +860,58 @@ end;
 
 function FnLarge(const a: TNodeArray; s: TCellSource): TValue; begin Result := KthOf(a, s, True); end;
 function FnSmall(const a: TNodeArray; s: TCellSource): TValue; begin Result := KthOf(a, s, False); end;
+
+{ XLOOKUP(key; where to look; what to give; [if not found]; [match]; [search]) for one row or column, one value back.
+  match: 0 exact, -1 else the next smaller, 1 else the next larger; search: 1 from the start, -1 from the end }
+function FnXLookup(const a: TNodeArray; s: TCellSource): TValue;
+var
+  look, give: TTable;
+  key, bad: TValue;
+  d: Double;
+  match, dir, i, k, n, p, best: Integer;
+begin
+  key := a[0].Eval(s);
+  if key.Kind in [vkErr, vkNA] then exit(key);
+  if not ReadTable(a[1], s, look) then exit(ErrValue);
+  if not ReadTable(a[2], s, give) then exit(ErrValue);
+  match := 0;
+  dir := 1;
+  if Length(a) > 4 then
+  begin
+    if not ArgNumber(a[4], s, d, bad) then exit(bad);
+    match := Trunc(d);
+  end;
+  if Length(a) > 5 then
+  begin
+    if not ArgNumber(a[5], s, d, bad) then exit(bad);
+    if d < 0 then dir := -1;
+  end;
+  if (match < -1) or (match > 1) or ((look.Rows <> 1) and (look.Cols <> 1)) then exit(ErrValue);
+  n := Length(look.V);
+  if look.Cols = 1 then
+  begin
+    if (give.Cols <> 1) or (give.Rows <> n) then exit(ErrValue);
+  end
+  else if (give.Rows <> 1) or (give.Cols <> n) then exit(ErrValue);
+  p := -1;
+  best := -1;
+  for k := 0 to n - 1 do
+  begin
+    if dir > 0 then i := k else i := n - 1 - k;
+    if SameValue(look.V[i], key) then begin p := i; break; end;
+    if (match = 0) or look.V[i].IsEmpty or (look.V[i].Kind <> key.Kind) then continue;
+    if (match < 0) and Less(look.V[i], key) and ((best < 0) or Less(look.V[best], look.V[i])) then best := i;
+    if (match > 0) and Less(key, look.V[i]) and ((best < 0) or Less(look.V[i], look.V[best])) then best := i;
+  end;
+  if p < 0 then p := best;
+  if p < 0 then
+  begin
+    if Length(a) > 3 then exit(a[3].Eval(s));
+    exit(NAValue);
+  end;
+  Result := give.V[p];
+  if Result.IsEmpty then Result := NumValue(0);
+end;
 
 { ---------------------------------------------------------------- numbers, text, date }
 
@@ -893,6 +1148,12 @@ initialization
   RegisterOFFunc('FIND', 2, 3, @FnFindO);
   RegisterOFFunc('SUMIF', 2, 3, @FnSumIf);
   RegisterOFFunc('COUNTIF', 2, 2, @FnCountIf);
+  RegisterOFFunc('SUMIFS', 3, 255, @FnSumIfs);
+  RegisterOFFunc('COUNTIFS', 2, 254, @FnCountIfs);
+  RegisterOFFunc('AVERAGEIFS', 3, 255, @FnAverageIfs);
+  RegisterOFFunc('SUMPRODUCT', 1, 255, @FnSumProduct);
+  RegisterOFFunc('SUBTOTAL', 2, 255, @FnSubtotal);
+  RegisterOFFunc('XLOOKUP', 3, 6, @FnXLookup);
   RegisterOFFunc('VLOOKUP', 3, 4, @FnVLookup);
   RegisterOFFunc('HLOOKUP', 3, 4, @FnHLookup);
   RegisterOFFunc('MATCH', 2, 3, @FnMatch);
