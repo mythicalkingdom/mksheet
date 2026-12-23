@@ -81,6 +81,8 @@ type
   TCellSource = class
   public
     Active: Integer;
+    { the cell of the formula being worked out, for Table1[@Column] }
+    AtRow, AtCol: Integer;
     { Active = -(i + 1) reads Arrays[i] }
     Arrays: array of TArrayValues;
     { while SUMPRODUCT works through its arguments, a range stands for its cell at (ArrRow, ArrCol) }
@@ -284,7 +286,7 @@ function CompileFormula(const text: string; out f: TFormula; out errPos: Integer
 
 implementation
 
-uses Math;
+uses Math, uTable;
 
 { what a reference to deleted cells is written as, so that the formula can still be read }
 function LostRef: string;

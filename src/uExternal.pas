@@ -61,7 +61,7 @@ function Retargeted(book: TWorkbook; fromId: Integer; const newName: string; ski
 
 implementation
 
-uses uCellFmt, uLimits, uEditOps;
+uses uTable, uCellFmt, uLimits, uEditOps;
 
 
 type
@@ -227,8 +227,17 @@ function TAcrossMapper.NameText(const name: string): string;
 var
   g, have: TRange;
   s: string;
+  ref: TTableRef;
+  at_: TSheet;
+  k: Integer;
 begin
   Result := name;
+  { a table the other workbook has not got: the cell keeps its value }
+  if IsTableRef(name) then
+  begin
+    if ParseTableRef(name, ref) and ((ref.Table = '') or not Names.Dst.FindTable(ref.Table, at_, k)) then Names.Failed := True;
+    exit;
+  end;
   if DstSheet.FindName(name, have) or not SrcSheet.FindName(name, g) then exit;
   if (g.R1 >= Block.R1) and (g.R2 <= Block.R2) and (g.C1 >= Block.C1) and (g.C2 <= Block.C2) then
   begin

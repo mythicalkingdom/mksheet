@@ -26,7 +26,7 @@ unit uWorkbook;
 
 interface
 
-uses Classes, SysUtils, uSheet, uFormula, uStyles;
+uses Classes, SysUtils, uSheet, uFormula, uStyles, uTable, uCellFmt;
 
 type
   { a name of an Excel file that means nothing here (a constant, a calculation): held so that saving as .xlsx writes it
@@ -63,6 +63,8 @@ type
     function GetSheet(i: Integer): TSheet;
     function GetName(i: Integer): string;
     procedure Retext;
+    procedure ForgetColumnFormulas;
+    procedure RewriteTables(m: TRefMapper; only: TSheet; tableSheet: TSheet; index: Integer);
   public
     { the folder that relative names of other files are read against: the file being loaded or saved }
     BaseFile: string;
@@ -100,6 +102,16 @@ type
     { the formulas that refer to the sheet become @ERR }
     procedure Delete(sheet: TSheet);
     { a range name as a formula on home reads it: one of that sheet, else the first sheet's that has it }
+    { Excel tables, wherever they are }
+    function FindTable(const name: string; out sheet: TSheet; out index: Integer): Boolean;
+    { the cells Table1[...] means to a formula in cell (atRow, atCol) of home }
+    function ResolveTable(home: TSheet; atRow, atCol: Integer; const text: string; out sheet: TSheet; out r: TRange): Boolean;
+    function TablesVersion: Integer;
+    { brings table and column names in step with what the sheets hold, and the formulas with them; True: something changed }
+    function SyncTables: Boolean;
+    { the formula of a cell as a file takes it: [@Column] with its table's name, or (asRanges) every table
+      reference as the cells it means }
+    function TableFormula(sheet: TSheet; cell: TCell; asRanges: Boolean): string;
     function FindName(home: TSheet; const name: string; out sheet: TSheet; out r: TRange): Boolean;
     { like Delete, but the sheet lives on with the caller, who may Attach it again; owned: the book was to free it }
     function Detach(sheet: TSheet; out owned: Boolean): Boolean;
@@ -424,6 +436,348 @@ begin
   FNames[i] := newName;
   Inc(Version);
   Retext;
+end;
+
+function TWorkbook.FindTable(const name: string; out sheet: TSheet; out index: Integer): Boolean;
+var
+  i, k: Integer;
+begin
+  for i := 0 to FSheets.Count - 1 do
+  begin
+    sheet := TSheet(FSheets[i]);
+    for k := 0 to High(sheet.Layout.Tables) do
+      if SameText(sheet.Layout.Tables[k].Name, name) then
+      begin
+        index := k;
+        exit(True);
+      end;
+  end;
+  sheet := nil;
+  index := -1;
+  Result := False;
+end;
+
+function TWorkbook.ResolveTable(home: TSheet; atRow, atCol: Integer; const text: string; out sheet: TSheet; out r: TRange): Boolean;
+var
+  ref: TTableRef;
+  k, r1, c1, r2, c2: Integer;
+begin
+  Result := False;
+  sheet := nil;
+  if not ParseTableRef(text, ref) then exit;
+  if ref.Table = '' then
+  begin
+    { the table the formula is in }
+    if home = nil then exit;
+    sheet := home;
+    k := home.Layout.TableAt(atRow, atCol);
+    if k < 0 then exit;
+  end
+  else if not FindTable(ref.Table, sheet, k) then exit;
+  Result := TableArea(sheet.Layout.Tables[k], ref, atRow, r1, c1, r2, c2);
+  if Result then r := NormRange(r1, c1, r2, c2);
+end;
+
+function TWorkbook.TablesVersion: Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 0 to FSheets.Count - 1 do Inc(Result, TSheet(FSheets[i]).Layout.TablesVersion);
+end;
+
+type
+  { rewrites the table references of one formula after a table or some of its columns were renamed }
+  TTableRenamer = class(TRefMapper)
+    Table, NewTable: string;                 { the table concerned, and what it is called now }
+    OldCols, NewCols: array of string;
+    Inside: Boolean;                         { the formula is in that table }
+    function Applies(refSheet: Integer): Boolean; override;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+    function NameText(const name: string): string; override;
+  end;
+
+function TTableRenamer.Applies(refSheet: Integer): Boolean;
+begin
+  Result := False;                           { cell references stay as they are }
+end;
+
+function TTableRenamer.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
+begin
+  Result := True;
+end;
+
+function TTableRenamer.NameText(const name: string): string;
+var
+  ref: TTableRef;
+  changed: Boolean;
+
+  procedure Col(var s: string);
+  var
+    i: Integer;
+  begin
+    for i := 0 to High(OldCols) do
+      if SameText(s, OldCols[i]) then
+      begin
+        s := NewCols[i];
+        changed := True;
+        exit;
+      end;
+  end;
+
+begin
+  Result := name;
+  if not IsTableRef(name) or not ParseTableRef(name, ref) then exit;
+  if (ref.Table = '') and not Inside then exit;
+  if (ref.Table <> '') and not SameText(ref.Table, Table) then exit;
+  changed := False;
+  if (ref.Table <> '') and (ref.Table <> NewTable) and not SameText(Table, NewTable) then
+  begin
+    ref.Table := NewTable;
+    changed := True;
+  end;
+  Col(ref.Col1);
+  Col(ref.Col2);
+  if changed then Result := TableRefText(ref, ';');
+end;
+
+type
+  TTableSpeller = class(TTableRenamer)
+    Book: TWorkbook;
+    At: TSheet;
+    Row, Col: Integer;
+    AsRanges: Boolean;
+    function NameText(const name: string): string; override;
+  end;
+
+function TTableSpeller.NameText(const name: string): string;
+var
+  ref: TTableRef;
+  sh: TSheet;
+  r: TRange;
+  k: Integer;
+begin
+  Result := name;
+  if not IsTableRef(name) or not ParseTableRef(name, ref) then exit;
+  if AsRanges then
+  begin
+    if not Book.ResolveTable(At, Row, Col, name, sh, r) then exit('#REF!');
+    Result := '';
+    if sh <> At then
+    begin
+      k := Book.IndexOf(sh);
+      Result := '$''' + StringReplace(Book.Names[k], '''', '''''', [rfReplaceAll]) + '''.';
+    end;
+    Result := Result + '$' + ColLetter(r.C1) + '$' + IntToStr(r.R1);
+    if (r.R1 <> r.R2) or (r.C1 <> r.C2) then Result := Result + ':$' + ColLetter(r.C2) + '$' + IntToStr(r.R2);
+  end
+  else
+  begin
+    if ref.Table = '' then
+    begin
+      k := At.Layout.TableAt(Row, Col);
+      if k < 0 then exit;
+      ref.Table := At.Layout.Tables[k].Name;
+    end;
+    Result := TableRefText(ref, ';');
+  end;
+end;
+
+function TWorkbook.TableFormula(sheet: TSheet; cell: TCell; asRanges: Boolean): string;
+var
+  m: TTableSpeller;
+  old: TSheetDirectory;
+begin
+  Result := cell.Formula.Text;
+  if Pos('[', Result) = 0 then exit;
+  old := SheetDirectory;
+  SheetDirectory := Self;
+  m := TTableSpeller.Create;
+  try
+    m.Book := Self;
+    m.At := sheet;
+    m.Row := cell.Row;
+    m.Col := cell.Col;
+    m.AsRanges := asRanges;
+    Result := cell.Formula.MappedText(m);
+  finally
+    m.Free;
+    SheetDirectory := old;
+  end;
+end;
+
+procedure CollectFormula(cell: TCell; data: Pointer);
+begin
+  if cell.Formula <> nil then TList(data).Add(cell);
+end;
+
+{ the formulas of the sheets given (nil: all) rewritten by m; only is the table a formula has to be in to count as inside }
+procedure TWorkbook.RewriteTables(m: TRefMapper; only: TSheet; tableSheet: TSheet; index: Integer);
+var
+  i, k: Integer;
+  sh: TSheet;
+  cells: TList;
+  cell: TCell;
+  s: string;
+  old: TSheetDirectory;
+begin
+  old := SheetDirectory;
+  SheetDirectory := Self;
+  cells := TList.Create;
+  try
+    for i := 0 to FSheets.Count - 1 do
+    begin
+      sh := TSheet(FSheets[i]);
+      if (only <> nil) and (sh <> only) then continue;
+      cells.Clear;
+      sh.EachCell(@CollectFormula, Pointer(cells));
+      for k := 0 to cells.Count - 1 do
+      begin
+        cell := TCell(cells[k]);
+        if Pos('[', cell.Raw) = 0 then continue;
+        TTableRenamer(m).Inside := (sh = tableSheet) and (sh.Layout.TableAt(cell.Row, cell.Col) = index);
+        s := cell.Formula.MappedText(m);
+        if s <> cell.Formula.Text then sh.Put(cell.Row, cell.Col, s);
+      end;
+    end;
+  finally
+    cells.Free;
+    SheetDirectory := old;
+  end;
+end;
+
+procedure TWorkbook.ForgetColumnFormulas;
+var
+  i, t, c: Integer;
+begin
+  for i := 0 to FSheets.Count - 1 do
+    with TSheet(FSheets[i]).Layout do
+      for t := 0 to High(Tables) do
+        for c := 0 to High(Tables[t].Columns) do
+        begin
+          Tables[t].Columns[c].Calculated := '';
+          Tables[t].Columns[c].TotalsFormula := '';
+        end;
+end;
+
+function TWorkbook.SyncTables: Boolean;
+var
+  i, t, c, k, n: Integer;
+  sh, other: TSheet;
+  taken: TStringList;
+  m: TTableRenamer;
+  d: TTableDef;
+  cell: TCell;
+  p: Char;
+  text, name, old: string;
+
+  function Used(const s: string; upto: Integer): Boolean;
+  var
+    j: Integer;
+  begin
+    for j := 0 to upto - 1 do
+      if SameText(d.Columns[j].Name, s) then exit(True);
+    Result := False;
+  end;
+
+begin
+  Result := False;
+  taken := TStringList.Create;
+  m := TTableRenamer.Create;
+  try
+    for i := 0 to FSheets.Count - 1 do
+    begin
+      sh := TSheet(FSheets[i]);
+      for t := 0 to High(sh.Layout.Tables) do
+      begin
+        d := sh.Layout.Tables[t];
+        d.Columns := Copy(d.Columns);
+        { a copied sheet brings tables whose names are taken: its own formulas follow the new name }
+        name := d.Name;
+        n := 2;
+        while taken.IndexOf(UpperCase(name)) >= 0 do
+        begin
+          name := d.Name + '_' + IntToStr(n);
+          Inc(n);
+        end;
+        taken.Add(UpperCase(name));
+        old := d.Name;
+        if name <> old then
+        begin
+          d.Name := name;
+          sh.Layout.Tables[t] := d;
+          m.Table := old;
+          m.NewTable := name;
+          m.OldCols := nil;
+          m.NewCols := nil;
+          RewriteTables(m, sh, sh, t);
+          ForgetColumnFormulas;
+          d := sh.Layout.Tables[t];
+          d.Columns := Copy(d.Columns);
+          Result := True;
+          Inc(sh.Layout.TablesVersion);
+        end;
+        if not d.Header then continue;
+        { the columns are called what their header cells say }
+        SetLength(d.Columns, d.C2 - d.C1 + 1);
+        m.OldCols := nil;
+        m.NewCols := nil;
+        k := 0;
+        for c := 0 to High(d.Columns) do
+        begin
+          cell := sh.Find(d.R1, d.C1 + c);
+          text := '';
+          if cell <> nil then
+            if not TextOf(cell, p, text) then
+              if cell.Formula = nil then text := cell.Raw else text := d.Columns[c].Name;
+          name := text;
+          if name = '' then
+          begin
+            name := d.Columns[c].Name;
+            if name = '' then name := 'Column' + IntToStr(c + 1);
+          end;
+          n := 2;
+          old := name;
+          while Used(name, c) do
+          begin
+            name := old + IntToStr(n);
+            Inc(n);
+          end;
+          if (name <> text) or (cell = nil) or (cell.Formula <> nil) or not TextOf(cell, p, old) then
+          begin
+            { a header cell left empty or the same as another is given the name, as Excel does }
+            sh.Put(d.R1, d.C1 + c, '''' + name);
+            Result := True;
+          end;
+          if name <> d.Columns[c].Name then
+          begin
+            if d.Columns[c].Name <> '' then
+            begin
+              SetLength(m.OldCols, k + 1);
+              SetLength(m.NewCols, k + 1);
+              m.OldCols[k] := d.Columns[c].Name;
+              m.NewCols[k] := name;
+              Inc(k);
+            end;
+            d.Columns[c].Name := name;
+            Result := True;
+            Inc(sh.Layout.TablesVersion);
+          end;
+        end;
+        sh.Layout.Tables[t] := d;
+        if k > 0 then
+        begin
+          ForgetColumnFormulas;
+          m.Table := d.Name;
+          m.NewTable := d.Name;
+          RewriteTables(m, nil, sh, t);
+        end;
+      end;
+    end;
+  finally
+    m.Free;
+    taken.Free;
+  end;
 end;
 
 function TWorkbook.FindName(home: TSheet; const name: string; out sheet: TSheet; out r: TRange): Boolean;

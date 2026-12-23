@@ -22,7 +22,7 @@ unit uStyles;
 
 interface
 
-uses uPageSetup, SysUtils, Classes, Generics.Collections;
+uses uPageSetup, uTable, SysUtils, Classes, Generics.Collections;
 
 const
   svShown = 0;
@@ -273,12 +273,16 @@ type
     procedure RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapTables(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapConds(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapValsNotes(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapPivots(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapAnchors(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapPrint(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
   public
+    { Excel tables on the sheet; TablesVersion changes whenever they do }
+    Tables: TTableDefs;
+    TablesVersion: Integer;
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
     { AutoFilter: the range whose first row holds the buttons (AutoR1 = 0 when there is none) and the
@@ -302,6 +306,8 @@ type
     procedure SetAutoCrit(col: Integer; const value: string; on: Boolean);
     constructor Create(table: TStyleTable);
     destructor Destroy; override;
+    { the table that holds cell (r, c), or -1 }
+    function TableAt(r, c: Integer): Integer;
     procedure Clear;
     function StyleIndex(r, c: Integer): Word;
     { a column's or row's own style (0 none); a row's comes before a column's }
@@ -583,6 +589,9 @@ begin
   AutoCols := Copy(src.AutoCols);
   AutoVals := Copy(src.AutoVals);
   Page := src.Page;
+  Tables := Copy(src.Tables);
+  for i := 0 to High(Tables) do Tables[i].Columns := Copy(src.Tables[i].Columns);
+  Inc(TablesVersion);
   PrintAreas := Copy(src.PrintAreas);
   TitleRow1 := src.TitleRow1; TitleRow2 := src.TitleRow2; TitleCol1 := src.TitleCol1; TitleCol2 := src.TitleCol2;
   DefaultColWidth := src.DefaultColWidth;
@@ -612,6 +621,8 @@ begin
   CodeName := '';
   Visibility := svShown;
   Page := Default(TPageSetup);
+  Tables := nil;
+  Inc(TablesVersion);
   PrintAreas := nil;
   TitleRow1 := 0; TitleRow2 := 0; TitleCol1 := 0; TitleCol2 := 0;
   Pivots := nil;
@@ -1594,6 +1605,75 @@ begin
   end;
 end;
 
+function TSheetLayout.TableAt(r, c: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Tables) do
+    with Tables[i] do
+      if (r >= R1) and (r <= R2) and (c >= C1) and (c <= C2) then exit(i);
+  Result := -1;
+end;
+
+{ a table grows with lines put inside it and shrinks with lines taken out; a column put in has no name yet
+  (the workbook gives it one) }
+procedure TSheetLayout.RemapTables(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, k, n, a, b, was: Integer;
+  d: TTableDef;
+  cols: array of TTableColumn;
+  left: TTableDefs;
+begin
+  if Length(Tables) = 0 then exit;
+  left := nil;
+  for i := 0 to High(Tables) do
+  begin
+    d := Tables[i];
+    if isRow then begin a := d.R1; b := d.R2; end else begin a := d.C1; b := d.C2; end;
+    if not del then
+    begin
+      if not isRow and (at > a) and (at <= b) then
+      begin
+        was := Length(d.Columns);
+        cols := nil;
+        SetLength(cols, was + count);
+        for k := 0 to was - 1 do
+          if k < at - a then cols[k] := d.Columns[k] else cols[k + count] := d.Columns[k];
+        d.Columns := cols;
+        d.FilterXml := '';
+        for k := 0 to High(d.Columns) do begin d.Columns[k].Calculated := ''; d.Columns[k].TotalsFormula := ''; end;
+      end;
+      if a >= at then Inc(a, count);
+      if b >= at then Inc(b, count);
+    end
+    else
+    begin
+      { without its header row it is not a table any more }
+      if isRow and d.Header and (d.R1 >= at) and (d.R1 <= last) then continue;
+      if isRow and d.Totals and (d.R2 >= at) and (d.R2 <= last) then d.Totals := False;
+      if not isRow then
+      begin
+        cols := nil;
+        n := 0;
+        SetLength(cols, Length(d.Columns));
+        for k := 0 to High(d.Columns) do
+          if (a + k < at) or (a + k > last) then begin cols[n] := d.Columns[k]; Inc(n); end;
+        if n <> Length(d.Columns) then d.FilterXml := '';
+        SetLength(cols, n);
+        d.Columns := cols;
+      end;
+      if (a >= at) and (a <= last) then a := at else if a > last then Dec(a, last - at + 1);
+      if (b >= at) and (b <= last) then b := at - 1 else if b > last then Dec(b, last - at + 1);
+      if b < a then continue;
+    end;
+    if isRow then begin d.R1 := a; d.R2 := b; end else begin d.C1 := a; d.C2 := b; end;
+    SetLength(left, Length(left) + 1);
+    left[High(left)] := d;
+  end;
+  Tables := left;
+  Inc(TablesVersion);
+end;
+
 function TSheetLayout.AutoOn: Boolean;
 begin
   Result := AutoR1 > 0;
@@ -1692,6 +1772,7 @@ begin
   if isRow then RemapSizes(FRows, at, count, False, 0, MaxRow) else RemapSizes(FCols, at, count, False, 0, MaxCol);
   if isRow then RemapSizes(FRowStyle, at, count, False, 0, MaxRow) else RemapSizes(FColStyle, at, count, False, 0, MaxCol);
   RemapMerges(isRow, at, count, False, 0);
+  RemapTables(isRow, at, count, False, 0);
   RemapConds(isRow, at, count, False, 0);
   RemapValsNotes(isRow, at, count, False, 0);
   RemapPivots(isRow, at, count, False, 0);
@@ -1727,6 +1808,7 @@ begin
   if isRow then RemapSizes(FRows, first, n, True, last, MaxRow) else RemapSizes(FCols, first, n, True, last, MaxCol);
   if isRow then RemapSizes(FRowStyle, first, n, True, last, MaxRow) else RemapSizes(FColStyle, first, n, True, last, MaxCol);
   RemapMerges(isRow, first, n, True, last);
+  RemapTables(isRow, first, n, True, last);
   RemapConds(isRow, first, n, True, last);
   RemapValsNotes(isRow, first, n, True, last);
   RemapPivots(isRow, first, n, True, last);

@@ -1,0 +1,186 @@
+program table_test;
+{ Excel tables: references to them in formulas }
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, uSheet, uWorkbook, uCalc, uFormula, uLimits, uStyles, uTable, uEditOps, uXlsx, uOds, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib;
+
+var
+  total, bad: Integer;
+  b: TWorkbook;
+  calc: TCalc;
+  sh, other: TSheet;
+
+procedure Check(ok: Boolean; const what: string);
+begin
+  Inc(total);
+  if not ok then begin Inc(bad); WriteLn('FAIL: ', what); end;
+end;
+
+function Num(s: TSheet; r, c: Integer): Double;
+var
+  cell: TCell;
+begin
+  calc.Recalc;
+  cell := s.Find(r, c);
+  if (cell = nil) or (cell.Val.Kind <> vkNum) then Result := -999 else Result := cell.Val.Num;
+end;
+
+function Text(s: TSheet; r, c: Integer): string;
+begin
+  if s.Find(r, c) = nil then Result := '' else Result := s.Find(r, c).Raw;
+end;
+
+{ Sales in A1:D5: a header, three rows of data and a totals row }
+procedure Build;
+var
+  d: TTableDef;
+  i: Integer;
+  names: array[0..3] of string = ('Item', 'Qty', 'Unit Price', 'Amount');
+begin
+  b := TWorkbook.Create;
+  sh := b.Add('Data');
+  other := b.Add('Other');
+  calc := TCalc.CreateBook(b);
+  d := Default(TTableDef);
+  d.Name := 'Sales';
+  d.R1 := 1; d.C1 := 1; d.R2 := 5; d.C2 := 4;
+  d.Header := True;
+  d.Totals := True;
+  SetLength(d.Columns, 4);
+  for i := 0 to 3 do
+  begin
+    d.Columns[i].Name := names[i];
+    sh.Put(1, i + 1, '''' + names[i]);
+  end;
+  SetLength(sh.Layout.Tables, 1);
+  sh.Layout.Tables[0] := d;
+  Inc(sh.Layout.TablesVersion);
+  for i := 2 to 4 do
+  begin
+    sh.Put(i, 1, '''item ' + IntToStr(i));
+    sh.Put(i, 2, IntToStr(i));
+    sh.Put(i, 3, '10');
+  end;
+  sh.Put(2, 4, '=Sales[[#This Row];[Qty]]*Sales[[#This Row];[Unit Price]]');
+  sh.Put(3, 4, '=[@Qty]*[@[Unit Price]]');
+  sh.Put(4, 4, '=Sales[@Qty]*Sales[@Unit Price]');
+  sh.Put(5, 4, '=SUBTOTAL(109;Sales[Amount])');
+end;
+
+procedure Formula(const f: string; want: Double);
+begin
+  other.Put(1, 1, f);
+  Check(Abs(Num(other, 1, 1) - want) < 1e-9, f + ' gave ' + FloatToStr(Num(other, 1, 1)) + ', not ' + FloatToStr(want));
+end;
+
+var
+  i: Integer;
+  again: TWorkbook;
+  c2: TCalc;
+  dir: string;
+begin
+  if ParamCount > 0 then dir := ParamStr(1) else dir := GetTempDir;
+  FormulaDialect := fdOpen;
+  MaxRow := HardMaxRow;
+  MaxCol := HardMaxCol;
+  Build;
+  Check((Num(sh, 2, 4) = 20) and (Num(sh, 3, 4) = 30) and (Num(sh, 4, 4) = 40), 'the three ways of writing this row');
+  Check(Num(sh, 5, 4) = 90, 'the totals row');
+  Formula('=SUM(Sales[Amount])', 90);
+  Formula('=SUM(sales[amount])', 90);
+  sh.Layout.Tables[0].Name := 'Ümsatz';
+  { (a column of typed numbers: the others name the table by its old name) }
+  Formula('=SUM(Ümsatz[Qty])', 9);
+  Formula('=1+SUM(Ümsatz[[#Data];[Unit Price]])', 31);
+  sh.Layout.Tables[0].Name := 'Sales';
+  Formula('=SUM(Sales[[Qty]:[Unit Price]])', 39);
+  Formula('=SUM(Sales[[#Totals];[Amount]])', 90);
+  Formula('=Sales[[#Totals];[Amount]]*2', 180);
+  Formula('=ROWS(Sales[#All])', 5);
+  Formula('=ROWS(Sales[#Data])', 3);
+  Formula('=ROWS(Sales[])', 3);
+  Formula('=COLUMNS(Sales[#Headers])', 4);
+  Formula('=ROWS(Sales[[#Headers];[#Data]])', 4);
+  Formula('=SUMIF(Sales[Qty];">2";Sales[Amount])', 70);
+  Formula('=INDEX(Sales[Amount];2)', 30);
+  Formula('=SUMPRODUCT(Sales[Qty];Sales[Unit Price])', 90);
+
+  { a change in the table reaches the formulas that use it }
+  other.Put(2, 1, '=SUM(Sales[Amount])');
+  Check(Num(other, 2, 1) = 90, 'sum from another sheet');
+  sh.Put(2, 2, '5');
+  Check((Num(other, 2, 1) = 120) and (Num(sh, 5, 4) = 120), 'recalculated after a change');
+  sh.Put(2, 2, '2');
+
+  { rows put inside the table belong to it }
+  InsertRows(sh, 3, 1);
+  Check(sh.Layout.Tables[0].R2 = 6, 'a row put in makes it longer');
+  sh.Put(3, 4, '100');
+  Check(Num(other, 2, 1) = 190, 'and is counted: ' + FloatToStr(Num(other, 2, 1)));
+  DeleteRows(sh, 3, 3);
+  Check((sh.Layout.Tables[0].R2 = 5) and (Num(other, 2, 1) = 90), 'and taken out again');
+
+  { a renamed header renames the column, and the formulas follow }
+  sh.Put(1, 2, '''Count');
+  Check(b.SyncTables, 'a header changed');
+  Check(sh.Layout.Tables[0].Columns[1].Name = 'Count', 'the column has the new name');
+  Check(Pos('[Count]', Text(sh, 2, 4)) > 0, 'a full reference follows: ' + Text(sh, 2, 4));
+  Check(Text(sh, 3, 4) = '=[@Count]*[@[Unit Price]]', 'the short one too: ' + Text(sh, 3, 4));
+  Check((Num(sh, 2, 4) = 20) and (Num(sh, 3, 4) = 30), 'and they still work');
+  Check(not b.SyncTables, 'nothing more to do');
+
+  { a column put in gets a name }
+  InsertCols(sh, 2, 1);
+  b.SyncTables;
+  Check((Length(sh.Layout.Tables[0].Columns) = 5) and (sh.Layout.Tables[0].Columns[1].Name = 'Column2') and (Text(sh, 1, 2) = '''Column2'),
+    'a new column is named: ' + sh.Layout.Tables[0].Columns[1].Name);
+  Check(Num(other, 2, 1) = 90, 'the sum is still right');
+  DeleteCols(sh, 2, 2);
+  Check((Length(sh.Layout.Tables[0].Columns) = 4) and (Num(other, 2, 1) = 90), 'and taken out again');
+
+  { what is not there }
+  other.Put(3, 1, '=SUM(Sales[Nothing])');
+  calc.Recalc;
+  Check(other.Find(3, 1).Val.Kind = vkErr, 'an unknown column is an error');
+  other.Put(3, 1, '=SUM(Nothing[Amount])');
+  calc.Recalc;
+  Check(other.Find(3, 1).Val.Kind = vkErr, 'an unknown table is an error');
+
+  { through an .xlsx file and back; an .ods file gets the cells instead }
+  other.Put(3, 1, '=SUM(Sales[Amount])');
+  sh.Put(3, 4, '=[@Count]*[@[Unit Price]]');
+  sh.Layout.Tables[0].Style := 'TableStyleMedium2';
+  sh.Layout.Tables[0].RowStripes := True;
+  sh.Layout.Tables[0].Filter := True;
+  SaveXlsx(b, dir + 't.xlsx');
+  SaveOds(b, dir + 't.ods');
+  again := TWorkbook.Create;
+  again.Add('x');
+  LoadXlsx(again, dir + 't.xlsx');
+  Check(Length(again[0].Layout.Tables) = 1, 'the table is read back');
+  if Length(again[0].Layout.Tables) = 1 then
+    with again[0].Layout.Tables[0] do
+      Check((Name = 'Sales') and Header and Totals and Filter and RowStripes and (R2 = 5) and (C2 = 4) and (Columns[1].Name = 'Count') and
+        (Style = 'TableStyleMedium2'), 'as it was');
+  Check(Text(again[0], 3, 4) = '=Sales[[#This Row];[Count]]*Sales[[#This Row];[Unit Price]]', 'the short form is written in full: ' + Text(again[0], 3, 4));
+  c2 := TCalc.CreateBook(again);
+  c2.Recalc;
+  Check((again[1].Find(3, 1).Val.Num = 90) and (again[0].Find(5, 4).Val.Num = 90), 'and calculates');
+  c2.Free;
+  again.Free;
+  again := TWorkbook.Create;
+  again.Add('x');
+  LoadOds(again, dir + 't.ods');
+  Check(Pos('[', Text(again[0], 3, 4) + Text(again[1], 3, 1)) = 0, 'no table references in .ods: ' + Text(again[0], 3, 4) + '  ' + Text(again[1], 3, 1));
+  c2 := TCalc.CreateBook(again);
+  c2.Recalc;
+  Check((again[1].Find(3, 1).Val.Num = 90) and (again[0].Find(3, 4).Val.Num = 30), 'the cells say the same');
+  c2.Free;
+  again.Free;
+
+  { without its header row it is no table }
+  DeleteRows(sh, 1, 1);
+  Check(Length(sh.Layout.Tables) = 0, 'gone with its header');
+
+  WriteLn(total - bad, '/', total, ' checks passed');
+  if bad > 0 then Halt(1);
+end.

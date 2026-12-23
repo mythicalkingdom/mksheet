@@ -48,7 +48,7 @@ type
     function Pending: Boolean;
     function AnyAllChanged: Boolean;
     procedure ClearLogs;
-    function ResolveName(sheet: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
+    function ResolveName(sheet, row, col: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
     procedure RunNatural(full: Boolean);
     procedure RunSweeps;
   public
@@ -75,7 +75,7 @@ type
 
 implementation
 
-uses SysUtils, Generics.Collections, uFuncLib, uCellFmt, uFilter;
+uses SysUtils, Generics.Collections, uFuncLib, uCellFmt, uFilter, uTable;
 
 type
   TCalcSource = class(TCellSource)
@@ -170,7 +170,8 @@ var
   r: TRange;
   found: TSheet;
 begin
-  Result := FCalc.FBook.FindName(FHome, name, found, r);
+  if IsTableRef(name) then Result := FCalc.FBook.ResolveTable(FHome, AtRow, AtCol, name, found, r)
+  else Result := FCalc.FBook.FindName(FHome, name, found, r);
   if Result then
   begin
     { the cells are read where the name is }
@@ -347,7 +348,7 @@ begin
   inherited Destroy;
 end;
 
-function TCalc.ResolveName(sheet: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
+function TCalc.ResolveName(sheet, row, col: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
 var
   r: TRange;
   sh, found: TSheet;
@@ -356,7 +357,8 @@ begin
   onSheet := sheet;
   sh := FBook.ById(sheet);
   if sh = nil then exit;
-  Result := FBook.FindName(sh, name, found, r);
+  if IsTableRef(name) then Result := FBook.ResolveTable(sh, row, col, name, found, r)
+  else Result := FBook.FindName(sh, name, found, r);
   if Result then
   begin
     onSheet := found.SheetId;
@@ -438,6 +440,8 @@ begin
   FNaturalPass := FSheet.RecalcOrder = roNatural;
   TCalcSource(FSource).Home := FSheet;
   FSource.Active := 0;
+  FSource.AtRow := FSheet.PointerRow;
+  FSource.AtCol := FSheet.PointerCol;
   Result := f.Eval(FSource);
 end;
 
@@ -447,7 +451,7 @@ var
   oldHome: TSheet;
   oldActive: Integer;
   wasArray, wasBad: Boolean;
-  atRow, atCol, rows, cols: Integer;
+  atRow, atCol, rows, cols, wasRow, wasCol: Integer;
 begin
   if not FNaturalPass then exit;        { ordered sweeps use current values }
   if not cell.Dirty then exit;
@@ -463,12 +467,15 @@ begin
   wasArray := src.ArrayMode; wasBad := src.ArrBad;
   atRow := src.ArrRow; atCol := src.ArrCol; rows := src.ArrRows; cols := src.ArrCols;
   src.ArrayMode := False;
+  wasRow := src.AtRow; wasCol := src.AtCol;
+  src.AtRow := cell.Row; src.AtCol := cell.Col;
   src.Home := sheet;
   src.Active := 0;
   cell.Visiting := True;
   cell.Val := cell.Formula.Eval(src);
   cell.Visiting := False;
   src.ArrayMode := wasArray; src.ArrBad := wasBad;
+  src.AtRow := wasRow; src.AtCol := wasCol;
   src.ArrRow := atRow; src.ArrCol := atCol; src.ArrRows := rows; src.ArrCols := cols;
   cell.Dirty := False;
   src.Home := oldHome;
@@ -520,6 +527,7 @@ begin
         for i := 0 to cells.Count - 1 do
         begin
           cell := TCell(cells[i]);
+          src.AtRow := cell.Row; src.AtCol := cell.Col;
           cell.Val := cell.Formula.Eval(FSource);
         end;
     end;
@@ -616,6 +624,7 @@ begin
     for i := 0 to FBook.Count - 1 do
     begin
       Inc(namesVer, FBook[i].NamesVersion);
+      Inc(namesVer, FBook[i].Layout.TablesVersion);
       FBook[i].TrackChanges := True;
     end;
     { 1. the index of what depends on what, brought up to date with what changed }
@@ -737,6 +746,7 @@ begin
       begin
         src.Home := TSheet(sheetList[i]);
         src.Active := 0;
+        src.AtRow := cell.Row; src.AtCol := cell.Col;
         cell.Val := cell.Formula.Eval(src);
         cell.Dirty := False;
       end;

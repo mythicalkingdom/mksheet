@@ -26,6 +26,7 @@ type
     function ParseString: TNode;
     function ParseRefOrName: TNode;
     function ParseBracket: TNode;
+    function TableName(start, bracket: Integer): TNode;
     function CallFunc(const name: string; start: Integer): TNode;
     function RefAt(out ref: TRefNode; bracket: Boolean): Boolean;
     function FuncNamed(const name: string): TFuncNode;
@@ -397,6 +398,11 @@ begin
     P := q;
     exit(CallFunc(id, start));
   end;
+  { Table1[Column]: held as a name, which whoever looks it up takes apart }
+  { (a table's name may have letters of any language) }
+  q := start;
+  while (q <= Length(S)) and (S[q] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', '\', #128..#255]) do Inc(q);
+  if (q > start) and (q <= Length(S)) and (S[q] = '[') then exit(TableName(start, q));
   if (id = 'TRUE') or (id = 'FALSE') then
   begin
     f := FuncNamed(id);
@@ -431,6 +437,21 @@ begin
   TNameNode(Result).Name := id;
 end;
 
+function TOParser.TableName(start, bracket: Integer): TNode;
+var
+  e: Integer;
+  ref: TTableRef;
+  text: string;
+begin
+  e := BracketEnd(S, bracket);
+  if e = 0 then Fail(bracket);
+  text := Copy(S, start, e - start);
+  if not ParseTableRef(text, ref) then Fail(start);
+  P := e;
+  Result := New(TNameNode.Create);
+  TNameNode(Result).Name := text;
+end;
+
 { [.A1]  [.A1:.B2]  [$Sheet1.A1:.B2]  [Sheet1.A1:Sheet1.B2] }
 function TOParser.ParseBracket: TNode;
 var
@@ -439,6 +460,8 @@ var
   start, r, c: Integer;
 begin
   start := P;
+  { [@Column], inside the table itself }
+  if (P < Length(S)) and (S[P + 1] = '@') then exit(TableName(start, start));
   Inc(P);
   if LinesAt(rg, True) then
   begin
@@ -516,7 +539,7 @@ begin
         Result := paren;
       end;
     '[': Result := ParseBracket;
-    '$', 'A'..'Z', 'a'..'z', '_', '''': Result := ParseRefOrName;
+    '$', 'A'..'Z', 'a'..'z', '_', '''', #128..#255: Result := ParseRefOrName;
   else
     Fail(P);
   end;

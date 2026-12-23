@@ -28,7 +28,7 @@ unit uUndo;
 
 interface
 
-uses uPageSetup, Classes, SysUtils, uSheet, uWorkbook, uStyles;
+uses uPageSetup, uTable, Classes, SysUtils, uSheet, uWorkbook, uStyles;
 
 type
   TSnapCell = record
@@ -51,6 +51,7 @@ type
     FVisibility, FTitleRow1, FTitleRow2, FTitleCol1, FTitleCol2: Integer;
     FPrintAreas: array of TMerge;
     FPage: TPageSetup;
+    FTables: TTableDefs;
     { what else a sheet holds (kept by TakeAll) }
     FHidRows, FHidCols, FAutoCols: TIntArray;
     FAutoVals: array of string;
@@ -298,6 +299,7 @@ begin
   FVisibility := lay.Visibility;
   FPrintAreas := Copy(lay.PrintAreas);
   FPage := lay.Page;
+  FTables := Copy(lay.Tables);
   FTitleRow1 := lay.TitleRow1; FTitleRow2 := lay.TitleRow2; FTitleCol1 := lay.TitleCol1; FTitleCol2 := lay.TitleCol2;
   FHidRows := lay.HiddenRows;
   n := 0;
@@ -346,6 +348,8 @@ begin
   lay := sh.Layout;
   lay.PrintAreas := Copy(FPrintAreas);
   lay.Page := FPage;
+  lay.Tables := Copy(FTables);
+  Inc(lay.TablesVersion);
   lay.TitleRow1 := FTitleRow1; lay.TitleRow2 := FTitleRow2; lay.TitleCol1 := FTitleCol1; lay.TitleCol2 := FTitleCol2;
   { showing and hiding a sheet is not undone, so only a sheet put back whole takes its old state }
   if FFull then lay.Visibility := FVisibility;

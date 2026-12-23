@@ -123,6 +123,26 @@ begin
   if Result = 0 then Result := TCell(a).Col - TCell(b).Col;
 end;
 
+var
+  SavedBook: TWorkbook;        { the one being written }
+
+{ an .ods file has no tables: a formula that names one is written with the cells it means }
+function PlainFormula(sh: TSheet; cell: TCell): string;
+var
+  text: string;
+  f: TFormula;
+  at_: Integer;
+begin
+  Result := cell.Formula.FileText;
+  if (sh = nil) or (SavedBook = nil) or (Pos('[', cell.Formula.Text) = 0) then exit;
+  text := SavedBook.TableFormula(sh, cell, True);
+  if (text <> cell.Formula.Text) and CompileFormula(text, f, at_) then
+  begin
+    Result := f.FileText;
+    f.Free;
+  end;
+end;
+
 { sh: the sheet of the cell, for array formulas (nil where only values matter) }
 function CellXml(cell: TCell; sh: TSheet = nil): string;
 var
@@ -147,7 +167,7 @@ begin
       { the other cells of a block hold their values only }
     end
     else
-      attr := ' table:formula="of:' + XmlEsc(cell.Formula.FileText) + '"';
+      attr := ' table:formula="of:' + XmlEsc(PlainFormula(sh, cell)) + '"';
     v := cell.Val;
     case v.Kind of
       vkNum:
@@ -1892,6 +1912,7 @@ var
   streams: TList;
   ms2: TMemoryStream;
 begin
+  SavedBook := book;
   book.BaseFile := ExpandFileName(fileName);
   mset := TMemoryStream.Create;
   sett := '';

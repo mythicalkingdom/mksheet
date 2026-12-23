@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
+uses uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
 
 type
   TRelList = array of TKeptRel;
@@ -44,6 +44,8 @@ const
   NsRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   RelComments = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments';
   RelVml = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing';
+  RelTable = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/table';
+  TableType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml';
   RelPivot = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable';
   RelPivotCache = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition';
 
@@ -129,7 +131,7 @@ const
 { Between the two spellings the separators and the sheet marks change; strings and quoted sheet names are left alone. }
 function Translate(const f: string; toExcel: Boolean): string;
 var
-  i, j, n: Integer;
+  i, j, n, depth: Integer;
   c: Char;
   name: string;
 begin
@@ -170,6 +172,26 @@ begin
         Inc(i);
       end;
       continue;
+    end;
+    { Table1[[#This Row],[Amount]]: column names are left alone, the separators between the parts change }
+    if (c = '[') and (i > 1) and (f[i - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', '\', #128..#255]) then
+    begin
+      j := BracketEnd(f, i);
+      if j > 0 then
+      begin
+        depth := 0;
+        while i < j do
+        begin
+          c := f[i];
+          if c = '''' then begin Result := Result + Copy(f, i, 2); Inc(i, 2); continue; end;
+          if c = '[' then Inc(depth) else if c = ']' then Dec(depth);
+          if (depth = 1) and toExcel and (c = ';') then c := ',';
+          if (depth = 1) and (not toExcel) and (c = ',') then c := ';';
+          Result := Result + c;
+          Inc(i);
+        end;
+        continue;
+      end;
     end;
     { an error written in a formula is left as it is: its ! names no sheet }
     if c = '#' then
@@ -553,6 +575,8 @@ function DefinedNamesXml(book: TWorkbook): string; forward;
 function AutoFilterXml(sh: TSheet): string; forward;
 function CommentsXml(sh: TSheet): string; forward;
 function LinksXml(book: TWorkbook; sh: TSheet; var rels: string): string; forward;
+function TableXml(book: TWorkbook; sh: TSheet; const d: TTableDef; id: Integer): string; forward;
+function TablePartsXml(lay: TSheetLayout): string; forward;
 function HasPictures(sh: TSheet): Boolean; forward;
 function PicturesXml(sh: TSheet; next: Integer; var rels: string; var files: TRelList; var mediaCount: Integer;
   exts: TStringList): string; forward;
@@ -602,15 +626,20 @@ var
   function CellXml(cl: TCell; rr, cc: Integer): string;
   var
     arr: TArrayPlace;
+    typed: Double;
   begin
     ref := ColLetters(cc) + IntToStr(rr);
     sattr := '';
     idx := lay.StyleIndex(rr, cc);
     if idx <> 0 then sattr := ' s="' + IntToStr(idx) + '"';
     if cl = nil then exit('<c r="' + ref + '"' + sattr + '/>');
+    { a number typed into the totals row of a table: Excel stops unless it is there as a formula }
+    k := lay.TableAt(rr, cc);
+    if (k >= 0) and lay.Tables[k].Totals and (rr = lay.Tables[k].R2) and (cl.Formula = nil) and IsNumberLiteral(cl.Raw, typed) then
+      exit('<c r="' + ref + '"' + sattr + '><f>' + Num(typed) + '</f><v>' + Num(typed) + '</v></c>');
     if cl.Formula <> nil then
     begin
-      f := NumberLinks(OpenToExcelFormula(Copy(cl.Formula.Text, 2, MaxInt)));
+      f := NumberLinks(OpenToExcelFormula(Copy(book.TableFormula(sh, cl, False), 2, MaxInt)));
       val := cl.Val;
       case val.Kind of
         vkNum:
@@ -747,7 +776,7 @@ begin
     Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page);
     if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
     if lay.NoteCount > 0 then Result := Result + '<legacyDrawing r:id="rId3"/>';
-    Result := Result + '</worksheet>'#10;
+    Result := Result + TablePartsXml(lay) + '</worksheet>'#10;
     k := 0;
     if k = 1 then;
   finally
@@ -844,6 +873,7 @@ var
   pivots: Integer;
   pcaches, cx, tx: string;
   prels: array of string;
+  tables: Integer;
 
   procedure AddText(const name, text: string);
   var
@@ -882,6 +912,8 @@ var
   end;
 
 begin
+  { Excel wants the columns of a table called what their header cells say }
+  book.SyncTables;
   z := TZipper.Create;
   streams := TList.Create;
   strings := TTextTable.Create;
@@ -939,6 +971,17 @@ begin
       end;
     end;
     if pcaches <> '' then pcaches := '<pivotCaches>' + pcaches + '</pivotCaches>';
+    { the tables, numbered through the workbook }
+    tables := 0;
+    for i := 0 to book.Count - 1 do
+      for k := 0 to High(book[i].Layout.Tables) do
+      begin
+        Inc(tables);
+        AddText('xl/tables/table' + IntToStr(tables) + '.xml', TableXml(book, book[i], book[i].Layout.Tables[k], tables));
+        ct := ct + '<Override PartName="/xl/tables/table' + IntToStr(tables) + '.xml" ContentType="' + TableType + '"/>';
+        prels[i] := prels[i] + '<Relationship Id="rIdT' + IntToStr(k + 1) + '" Type="' + RelTable + '" Target="../tables/table' +
+          IntToStr(tables) + '.xml"/>';
+      end;
     { the other workbooks that are read: a part for each file, with the cells of it that are known }
     linkRefs := '';
     LinkMarks := nil;
@@ -1686,6 +1729,7 @@ end;
 {$I uXlsxChartRead.inc}
 
 {$I uXlsxKept.inc}
+{$I uXlsxTables.inc}
 {$I uXlsxPivot.inc}
 
 { what else the file holds that is not read }
@@ -1946,6 +1990,7 @@ begin
         ReadAutoFilter(book[i], shdoc, leftOut);
         srels := PartRels(sink, targets[i]);
         ReadLinks(book, book[i], shdoc, srels, leftOut);
+        ReadTables(book[i], sink, srels, leftOut);
         ReadPictures(book[i], sink, targets[i], shdoc, srels, media, leftOut);
         ReadComments(book[i], sink, targets[i]);
       finally

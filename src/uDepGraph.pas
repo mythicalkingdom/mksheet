@@ -33,7 +33,7 @@ uses Classes, SysUtils, Generics.Collections, uFormula;
 
 type
   { resolves a range name for the formulas that use it }
-  TNameResolver = function(sheet: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean of object;
+  TNameResolver = function(sheet, row, col: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean of object;
 
   TDepEntry = record
     Formula: Int64;
@@ -146,7 +146,7 @@ procedure TCollect.AddName(const name: string);
 var
   onSheet, r1, c1, r2, c2: Integer;
 begin
-  if Assigned(Resolve) and Resolve(Integer(Key shr 40), name, onSheet, r1, c1, r2, c2) then
+  if Assigned(Resolve) and Resolve(Integer(Key shr 40), Integer((Key shr 16) and $FFFFFF), Integer(Key and $FFFF), name, onSheet, r1, c1, r2, c2) then
     G.AddRange(Key, Ver, onSheet, r1, c1, r2, c2);
 end;
 
