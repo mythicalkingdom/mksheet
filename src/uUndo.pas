@@ -54,6 +54,7 @@ type
     FConds: array of TCondRule;
     FVals: array of TValRule;
     FNotes: array of TNote;
+    FKept: TKeptItems;
     FCharts: TChartDefArray;
     FChartsOnly: Boolean;
     FLayoutOnly: Boolean;
@@ -269,6 +270,7 @@ begin
   for i := 0 to lay.ValCount - 1 do FVals[i] := lay.Val(i);
   SetLength(FNotes, lay.NoteCount);
   for i := 0 to lay.NoteCount - 1 do FNotes[i] := lay.NoteItem(i);
+  FKept := Copy(lay.Kept);
   names := TStringList.Create;
   try
     sh.NameList(names);
@@ -316,6 +318,7 @@ begin
     lay.SetNote(note.R, note.C, '');
   end;
   for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
+  lay.Kept := Copy(FKept);
   sh.ClearNames;
   for i := 0 to High(FNames) do sh.SetName(FNames[i].Name, FNames[i].Rng);
 end;

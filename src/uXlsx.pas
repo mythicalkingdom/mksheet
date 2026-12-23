@@ -34,7 +34,10 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils;
+uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils;
+
+type
+  TRelList = array of TKeptRel;
 
 const
   NsMain = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -361,10 +364,16 @@ function ValidationsXml(sh: TSheet): string; forward;
 function DefinedNamesXml(book: TWorkbook): string; forward;
 function AutoFilterXml(sh: TSheet): string; forward;
 function CommentsXml(sh: TSheet): string; forward;
+function LinksXml(book: TWorkbook; sh: TSheet; var rels: string): string; forward;
+function HasPictures(sh: TSheet): Boolean; forward;
+function PicturesXml(sh: TSheet; next: Integer; var rels: string; var files: TRelList; var mediaCount: Integer;
+  exts: TStringList): string; forward;
+function MediaType(const ext: string): string; forward;
 function NotesVml(sh: TSheet; drawing: Integer): string; forward;
 
-function SheetXml(sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
+function SheetXml(book: TWorkbook; sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
+  linkRels: string;
   cells, extra: TList;
   lay: TSheetLayout;
   i, k, r, lastRow, c, mi: Integer;
@@ -506,8 +515,9 @@ begin
       end;
       Result := Result + '</mergeCells>';
     end;
-    Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh);
-    if lay.ChartCount > 0 then Result := Result + '<drawing r:id="rId1"/>';
+    linkRels := '';
+    Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels);
+    if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
     if lay.NoteCount > 0 then Result := Result + '<legacyDrawing r:id="rId3"/>';
     Result := Result + '</worksheet>'#10;
     k := 0;
@@ -527,8 +537,10 @@ var
   z: TZipper;
   streams: TList;
   strings, dxfs: TStringList;
-  i, k, drawings, charts, notes: Integer;
-  ct, wb, rels, ss, drels: string;
+  i, k, drawings, charts, notes, mediaCount: Integer;
+  ct, wb, rels, ss, drels, dxml, pictures: string;
+  exts: TStringList;
+  files: TRelList;
 
   procedure AddText(const name, text: string);
   var
@@ -547,6 +559,8 @@ begin
   strings := TStringList.Create;
   strings.CaseSensitive := True;
   dxfs := TStringList.Create;
+  exts := TStringList.Create;
+  mediaCount := 0;
   try
     ct := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
@@ -572,7 +586,9 @@ begin
     for i := 0 to book.Count - 1 do
     begin
       drels := '';
-      if book[i].Layout.ChartCount > 0 then drels := RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
+      { the addresses of the sheet's links }
+      LinksXml(book, book[i], drels);
+      if (book[i].Layout.ChartCount > 0) or HasPictures(book[i]) then drels := drels + RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
       if book[i].Layout.NoteCount > 0 then
       begin
         Inc(notes);
@@ -583,11 +599,16 @@ begin
           RelXml(3, RelVml, '../drawings/vmlDrawing' + IntToStr(notes) + '.vml');
       end;
       if drels <> '' then AddText('xl/worksheets/_rels/sheet' + IntToStr(i + 1) + '.xml.rels', RelsHead + drels + '</Relationships>');
-      if book[i].Layout.ChartCount = 0 then continue;
+      if (book[i].Layout.ChartCount = 0) and not HasPictures(book[i]) then continue;
       Inc(drawings);
       ct := ct + '<Override PartName="/xl/drawings/drawing' + IntToStr(drawings) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
-      AddText('xl/drawings/drawing' + IntToStr(drawings) + '.xml', DrawingXml(book[i]));
       drels := RelsHead;
+      files := nil;
+      pictures := PicturesXml(book[i], book[i].Layout.ChartCount + 1, drels, files, mediaCount, exts);
+      for k := 0 to High(files) do AddText(files[k].Target, files[k].Data);
+      dxml := DrawingXml(book[i]);
+      Insert(pictures, dxml, Pos('</xdr:wsDr>', dxml));
+      AddText('xl/drawings/drawing' + IntToStr(drawings) + '.xml', dxml);
       for k := 0 to book[i].Layout.ChartCount - 1 do
       begin
         Inc(charts);
@@ -597,6 +618,7 @@ begin
       end;
       AddText('xl/drawings/_rels/drawing' + IntToStr(drawings) + '.xml.rels', drels + '</Relationships>');
     end;
+    for i := 0 to exts.Count - 1 do ct := ct + '<Default Extension="' + exts[i] + '" ContentType="' + MediaType(exts[i]) + '"/>';
     if notes > 0 then ct := ct + '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>';
     ct := ct + '</Types>';
     AddText('[Content_Types].xml', ct);
@@ -606,7 +628,7 @@ begin
     AddText('xl/_rels/workbook.xml.rels', rels);
     { the sheets first: they collect the strings and the looks of the conditional formats }
     for i := 0 to book.Count - 1 do
-      AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', SheetXml(book[i], strings, dxfs, ''));
+      AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', SheetXml(book, book[i], strings, dxfs, ''));
     AddText('xl/styles.xml', StylesXml(book.Styles, dxfs));
     ss := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<sst xmlns="' + NsMain + '" count="' + IntToStr(strings.Count) + '" uniqueCount="' + IntToStr(strings.Count) + '">';
     for i := 0 to strings.Count - 1 do
@@ -620,6 +642,7 @@ begin
     streams.Free;
     strings.Free;
     dxfs.Free;
+    exts.Free;
     z.Free;
   end;
 end;
@@ -1115,8 +1138,10 @@ end;
 
 {$I uXlsxChartRead.inc}
 
+{$I uXlsxKept.inc}
+
 { what else the file holds that is not read }
-procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings);
+procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil);
 var
   list: TList;
   n: TDOMNode;
@@ -1125,9 +1150,6 @@ begin
   if doc <> nil then
   begin
     n := doc.DocumentElement;
-    list := NodeChildren(Child(n, 'hyperlinks'), 'hyperlink');
-    LeftOut(left, 'links', list.Count);
-    list.Free;
     exit;
   end;
   { the workbook as a whole }
@@ -1137,7 +1159,8 @@ begin
   list.Free;
   for k := 0 to sink.Names.Count - 1 do
   begin
-    if Pos('xl/media/', sink.Names[k]) = 1 then LeftOut(left, 'pictures');
+    { pictures other than those taken along: in page headers, backgrounds and the like }
+    if (Pos('xl/media/', sink.Names[k]) = 1) and (media.IndexOf(sink.Names[k]) < 0) then LeftOut(left, 'other pictures');
     if (Pos('xl/pivotTables/', sink.Names[k]) = 1) and (Pos('_rels', sink.Names[k]) = 0) then LeftOut(left, 'pivot tables');
     if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros');
   end;
@@ -1145,6 +1168,8 @@ end;
 
 procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings);
 var
+  srels: TRelList;
+  media: TStringList;
   sink: TZipSink;
   uz: TUnZipper;
   wdoc, rdoc, sdoc, ssdoc, shdoc: TXMLDocument;
@@ -1158,6 +1183,7 @@ var
   target, rid, base: string;
   sh: TSheet;
 begin
+  media := TStringList.Create;
   if FormulaDialect <> fdOpen then raise Exception.Create('Excel files need the OpenFormula dialect');
   sink := TZipSink.Create;
   uz := TUnZipper.Create;
@@ -1248,15 +1274,19 @@ begin
         ReadSheetValidations(book[i], shdoc, leftOut);
         ReadLeftOut(wdoc, sink, shdoc, leftOut);
         ReadAutoFilter(book[i], shdoc, leftOut);
+        srels := PartRels(sink, targets[i]);
+        ReadLinks(book, book[i], shdoc, srels, leftOut);
+        ReadPictures(book[i], sink, targets[i], shdoc, srels, media, leftOut);
         ReadComments(book[i], sink, targets[i]);
       finally
         shdoc.Free;
       end;
     end;
-    ReadLeftOut(wdoc, sink, nil, leftOut);
+    ReadLeftOut(wdoc, sink, nil, leftOut, media);
     ReadNames(book, wdoc, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);
   finally
+    media.Free;
     sdoc.Free;
     ssdoc.Free;
     rdoc.Free;
@@ -1273,3 +1303,4 @@ begin
 end;
 
 end.
+

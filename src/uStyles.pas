@@ -86,6 +86,26 @@ type
     HideValue: Boolean;                     { a bar or icons without the number (kept for Excel; still shown here) }
   end;
 
+  { a part that a picture or shape of an Excel file points to }
+  TKeptRel = record
+    Id, Kind, Target: string;
+    External: Boolean;
+    Data: RawByteString;                    { the file itself, when it is inside the workbook }
+  end;
+
+  { What an Excel file holds that is not shown or used here, held so that saving as .xlsx writes it back: a link on a range
+    of cells, or a picture or shape anchored to cells.  It moves with rows and columns. }
+  TKeptItem = record
+    IsLink: Boolean;
+    R1, C1, R2, C2: Integer;                { the cells of a link; the corner cells of a picture }
+    Target, Location, Display, Tip: string; { a link: outside address, place in the workbook (sheets as numbers) }
+    OneCell: Boolean;                       { a picture of a fixed size at R1, C1 }
+    DX1, DY1, DX2, DY2: Int64;              { offsets into the corner cells; DX2, DY2 the size when OneCell }
+    EditAs, Xml: string;
+    Rels: array of TKeptRel;
+  end;
+  TKeptItems = array of TKeptItem;
+
   { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length,
     4 date (V1 and V2 written 2026-12-31), 5 any value (only a message when the cell is selected);
     Op (not for a list) 0 between V1 and V2, 1 not between, 2 equal, 3 not equal, 4 greater than, 5 less than,
@@ -219,6 +239,7 @@ type
     AutoR1, AutoC1, AutoR2, AutoC2: Integer;
     AutoCols: array of Integer;
     AutoVals: array of string;
+    Kept: TKeptItems;               { from an Excel file; only written back }
     DefaultColWidth: Double;        { points }
     DefaultRowHeight: Double;
     function AutoOn: Boolean;
@@ -464,6 +485,7 @@ begin
   SetLength(FQueries, 0);
   SetLength(FRuns, 0);
   SetLength(FCharts, 0);
+  Kept := nil;
   FreezeRows := 0;
   FreezeCols := 0;
 end;
@@ -908,8 +930,37 @@ end;
 
 procedure TSheetLayout.RemapAnchors(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
 var
-  i, v: Integer;
+  i, v, a, b, n: Integer;
+  moved: TKeptItems;
+  k: TKeptItem;
+
+  { where a row or column goes; one that was deleted goes to the place of what went }
+  function Place(x: Integer): Integer;
+  begin
+    Result := x;
+    if not del then begin if x >= at then Result := x + count; end
+    else if x > last then Result := x - count
+    else if x >= at then Result := at;
+  end;
+
 begin
+  { a new array: what Undo holds is not to change }
+  moved := nil;
+  n := 0;
+  for i := 0 to High(Kept) do
+  begin
+    k := Kept[i];
+    if isRow then begin a := k.R1; b := k.R2; end else begin a := k.C1; b := k.C2; end;
+    { a link whose cells are all deleted goes; a picture stays }
+    if k.IsLink and del and (a >= at) and (b <= last) then Continue;
+    if k.IsLink and del and (b >= at) and (b <= last) then b := at - 1 else b := Place(b);
+    a := Place(a);
+    if isRow then begin k.R1 := a; k.R2 := b; end else begin k.C1 := a; k.C2 := b; end;
+    SetLength(moved, n + 1);
+    moved[n] := k;
+    Inc(n);
+  end;
+  Kept := moved;
   for i := 0 to High(FCharts) do
   begin
     if isRow then v := FCharts[i].Row else v := FCharts[i].Col;
