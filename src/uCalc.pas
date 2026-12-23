@@ -446,6 +446,8 @@ var
   src: TCalcSource;
   oldHome: TSheet;
   oldActive: Integer;
+  wasArray, wasBad: Boolean;
+  atRow, atCol, rows, cols: Integer;
 begin
   if not FNaturalPass then exit;        { ordered sweeps use current values }
   if not cell.Dirty then exit;
@@ -457,11 +459,17 @@ begin
   src := TCalcSource(FSource);
   oldHome := src.Home;
   oldActive := src.Active;
+  { (worked out in the middle of an array formula it is its own formula all the same) }
+  wasArray := src.ArrayMode; wasBad := src.ArrBad;
+  atRow := src.ArrRow; atCol := src.ArrCol; rows := src.ArrRows; cols := src.ArrCols;
+  src.ArrayMode := False;
   src.Home := sheet;
   src.Active := 0;
   cell.Visiting := True;
   cell.Val := cell.Formula.Eval(src);
   cell.Visiting := False;
+  src.ArrayMode := wasArray; src.ArrBad := wasBad;
+  src.ArrRow := atRow; src.ArrCol := atCol; src.ArrRows := rows; src.ArrCols := cols;
   cell.Dirty := False;
   src.Home := oldHome;
   src.Active := oldActive;

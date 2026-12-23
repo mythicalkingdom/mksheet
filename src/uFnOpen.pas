@@ -24,7 +24,7 @@ interface
 
 implementation
 
-uses SysUtils, Math, uFormula, uFnTime, uLimits;
+uses SysUtils, Math, Classes, uFormula, uFnTime, uLimits, uNumFmt, uDates;
 
 type
   TDoubles = array of Double;
@@ -844,12 +844,33 @@ end;
 
 { ---------------------------------------------------------------- statistics }
 
+procedure SortDoubles(var v: TDoubles; lo, hi: Integer);
+var
+  i, j: Integer;
+  p, t: Double;
+begin
+  repeat
+    i := lo; j := hi;
+    p := v[(lo + hi) div 2];
+    repeat
+      while v[i] < p do Inc(i);
+      while v[j] > p do Dec(j);
+      if i <= j then
+      begin
+        t := v[i]; v[i] := v[j]; v[j] := t;
+        Inc(i); Dec(j);
+      end;
+    until i > j;
+    if lo < j then SortDoubles(v, lo, j);
+    lo := i;
+  until i >= hi;
+end;
+
 function Sorted(const a: TNodeArray; s: TCellSource; out v: TDoubles; from, upto: Integer): Boolean;
 var
   acc: TCollectAcc;
   sub: TNodeArray;
-  i, j, k: Integer;
-  x: Double;
+  i: Integer;
 begin
   SetLength(sub, upto - from + 1);
   for i := from to upto do sub[i - from] := a[i];
@@ -860,14 +881,7 @@ begin
   finally
     acc.Free;
   end;
-  for i := 1 to High(v) do
-  begin
-    x := v[i];
-    j := i - 1;
-    while (j >= 0) and (v[j] > x) do begin v[j + 1] := v[j]; Dec(j); end;
-    v[j + 1] := x;
-  end;
-  k := 0;
+  if Length(v) > 1 then SortDoubles(v, 0, High(v));
 end;
 
 function FnMedian(const a: TNodeArray; s: TCellSource): TValue;
@@ -1134,6 +1148,8 @@ begin
   Result := StrValue('');
 end;
 
+{$I uFnMore.inc}
+
 initialization
   { the same in both languages }
   SetOFName('ABS', 'ABS');
@@ -1184,6 +1200,7 @@ initialization
   SetOFName('TIME', 'TIME');
   { new }
   RegisterOFFunc('IF', 2, 3, @FnIfO);
+  RegisterMore;
   RegisterOFFunc('AND', 1, 255, @FnAnd, True);
   RegisterOFFunc('OR', 1, 255, @FnOr, True);
   RegisterOFFunc('NOT', 1, 1, @FnNot, True);

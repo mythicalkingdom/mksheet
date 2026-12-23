@@ -153,6 +153,8 @@ type
     constructor Create;
     destructor Destroy; override;
     function Eval(src: TCellSource): TValue;
+    { the cells the whole formula names, when it is a reference or a range name }
+    function Reference(src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
     { True when this is =ARRAYFORMULA(...): the block and the cell's place in it, and the expression }
     function ArrayParts(out rows, cols, row, col: Integer; out text, fileText_: string): Boolean;
     { canonical text with every reference run through the mapper }
@@ -191,6 +193,7 @@ function EmptyValue: TValue;
 { ---- the @function registry ---- }
 type
   TFuncProc = function(const args: TNodeArray; src: TCellSource): TValue;
+  TRefProc = function(const args: TNodeArray; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
 
 { Library units register their functions at start-up.  opcode is the number in
   the worksheet file format, or -1 when none is known (such a formula can be
@@ -210,6 +213,8 @@ function ArgNumber(node: TNode; src: TCellSource; out d: Double; out bad: TValue
 function ArgString(node: TNode; src: TCellSource; out s: string; out bad: TValue): Boolean;
 { the rectangle an argument stands for: a range, a single cell or a range name }
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+{ an argument written as nothing, as in OFFSET(A1;1;0;;2) }
+function IsOmitted(node: TNode): Boolean;
 
 { The formula language of the program: the Release 2 one (@SUM(A1..B2), formulas start with
   + - ( @ # $ or a digit) or OpenFormula (=SUM(A1:B2;C3), formulas start with =).  A program
@@ -228,6 +233,8 @@ function FormulaStart(ch: Char): Boolean;
 procedure SetOFName(const name, ofName: string; returnsBool: Boolean = False);
 procedure RegisterOFFunc(const ofName: string; minArgs, maxArgs: Integer; proc: TFuncProc;
                          returnsBool: Boolean = False);
+{ the function added as ofName gives a reference: proc says which cells (and sets the source's Active) }
+procedure SetRefFunc(const ofName: string; proc: TRefProc);
 function FindOFFunc(const ofName: string): Integer;
 
 var
@@ -298,6 +305,12 @@ type
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
     procedure Emit(w: TRpnWriter); override;
+  end;
+
+  { nothing between two separators: 0 to a function that does not ask }
+  TOmittedNode = class(TNumNode)
+  public
+    function ToText: string; override;
   end;
 
   TStrNode = class(TNode)
@@ -393,6 +406,7 @@ type
     RangeMask: Integer;        { bit n set: argument n is a range, stored as a range token }
     OFName: string;            { the OpenFormula name, '' if it has none }
     Bool: Boolean;             { OpenFormula: the result is a truth value }
+    Ref: TRefProc;             { nil, or: the function gives a reference (OFFSET, INDIRECT) }
   end;
 
   TFuncNode = class(TNode)
@@ -539,6 +553,16 @@ function RefText(r, c: Integer; absR, absC: Boolean): string; forward;
 function TNumNode.Eval(src: TCellSource): TValue;
 begin
   Result := NumValue(Value);
+end;
+
+function TOmittedNode.ToText: string;
+begin
+  Result := '';
+end;
+
+function IsOmitted(node: TNode): Boolean;
+begin
+  Result := node is TOmittedNode;
 end;
 
 function TNumNode.ToText: string;
@@ -816,6 +840,7 @@ begin
   Funcs[i].IsList := isList;
   Funcs[i].RangeMask := 0;
   Funcs[i].OFName := '';
+  Funcs[i].Ref := nil;
   Funcs[i].Bool := False;
 end;
 
@@ -842,6 +867,11 @@ procedure RegisterOFFunc(const ofName: string; minArgs, maxArgs: Integer; proc: 
 begin
   RegisterFunc('OF:' + ofName, minArgs, maxArgs, -1, False, proc);
   SetOFName('OF:' + ofName, ofName, returnsBool);
+end;
+
+procedure SetRefFunc(const ofName: string; proc: TRefProc);
+begin
+  Funcs[FindOFFunc(ofName)].Ref := proc;
 end;
 
 function FindOFFunc(const ofName: string): Integer;
@@ -874,7 +904,7 @@ end;
 function TakesArrays(const ofName: string): Boolean;
 const
   Names = ' SUM SUMSQ PRODUCT AVERAGE AVERAGEA MIN MINA MAX MAXA COUNT COUNTA MEDIAN MODE STDEV STDEVP STDEVA STDEV.S STDEV.P ' +
-    'VAR VARP VARA VAR.S VAR.P AND OR XOR LARGE SMALL MATCH XMATCH INDEX XLOOKUP VLOOKUP HLOOKUP LOOKUP NPV IRR CONCAT TEXTJOIN ' +
+    'VAR VARP VARA VAR.S VAR.P RANK.AVG SUMSQ MAXIFS MINIFS CONCAT TEXTJOIN AND OR XOR LARGE SMALL MATCH XMATCH INDEX XLOOKUP VLOOKUP HLOOKUP LOOKUP NPV IRR CONCAT TEXTJOIN ' +
     'PERCENTILE QUARTILE PERCENTILE.INC QUARTILE.INC RANK RANK.EQ RANK.AVG ';
 begin
   Result := (ofName <> '') and (Pos(' ' + ofName + ' ', Names) > 0);
@@ -890,6 +920,7 @@ var
 begin
   Result := nil;
   if (node is TRangeNode) or (node is TRefNode) or (node is TNameNode) then exit;
+  if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) then exit;
   oldRow := src.ArrRow; oldCol := src.ArrCol; oldRows := src.ArrRows; oldCols := src.ArrCols; oldBad := src.ArrBad;
   try
     src.ArrRow := 0; src.ArrCol := 0; src.ArrRows := 0; src.ArrCols := 0; src.ArrBad := False;
@@ -964,6 +995,15 @@ begin
   if Funcs[Def].Bool and (FormulaDialect = fdOpen) and (Result.Kind = vkNum) then Result.IsBool := True;
 end;
 
+{ functions that OpenFormula does not have, or has otherwise: an .ods file marks them as Excel's }
+function NeedsMicrosoft(const ofName: string): Boolean;
+const
+  Names = ' XLOOKUP IFS SWITCH MAXIFS MINIFS TEXTJOIN CONCAT STDEV.S STDEV.P VAR.S VAR.P PERCENTILE.INC QUARTILE.INC ' +
+    'RANK.EQ RANK.AVG CEILING FLOOR CEILING.MATH FLOOR.MATH ';
+begin
+  Result := Pos(' ' + ofName + ' ', Names) > 0;
+end;
+
 function TFuncNode.ToText: string;
 var
   i: Integer;
@@ -971,7 +1011,7 @@ begin
   if (FormulaDialect = fdOpen) and (Funcs[Def].OFName <> '') then
   begin
     Result := Funcs[Def].OFName + '(';
-    if FileForm and (Funcs[Def].OFName = 'XLOOKUP') then Result := 'COM.MICROSOFT.' + Result;
+    if FileForm and NeedsMicrosoft(Funcs[Def].OFName) then Result := 'COM.MICROSOFT.' + Result;
     for i := 0 to High(Args) do
     begin
       if i > 0 then Result := Result + ';';
@@ -1136,7 +1176,9 @@ begin
     Result := True;
   end
   else if node is TNameNode then
-    Result := src.LookupName(TNameNode(node).Name, r1, c1, r2, c2);
+    Result := src.LookupName(TNameNode(node).Name, r1, c1, r2, c2)
+  else if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) then
+    Result := Funcs[TFuncNode(node).Def].Ref(TFuncNode(node).Args, src, r1, c1, r2, c2);
 end;
 
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
@@ -1232,6 +1274,12 @@ begin
   end;
 end;
 
+function TFormula.Reference(src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+begin
+  r1 := 0; c1 := 0; r2 := 0; c2 := 0;
+  Result := ((FRoot is TRefNode) or (FRoot is TRangeNode) or (FRoot is TNameNode)) and RectOf(FRoot, src, r1, c1, r2, c2);
+end;
+
 function TFormula.ArrayParts(out rows, cols, row, col: Integer; out text, fileText_: string): Boolean;
 var
   f: TFuncNode;
@@ -1313,8 +1361,12 @@ var
 begin
   n := UpperCase(FuncName(Def));
   if Copy(n, 1, 3) = 'OF:' then Delete(n, 1, 3);
-  if (n = 'NOW') or (n = 'TODAY') or (n = 'RAND') or (n = 'CELLPOINTER') or (n = 'CELL') or (n = 'SUBTOTAL') then c.AddVolatile;   { hiding rows changes a subtotal }
-  for i := 0 to High(Args) do Args[i].Refs(c);
+  if (n = 'NOW') or (n = 'TODAY') or (n = 'RAND') or (n = 'RANDBETWEEN') or (n = 'CELLPOINTER') or (n = 'CELL') or
+     (n = 'OFFSET') or (n = 'INDIRECT') or (n = 'SUBTOTAL') then c.AddVolatile;   { hiding rows changes a subtotal }
+  { OFFSET counts from its reference without reading it: the cell may well be its own, or one that depends on it }
+  i := 0;
+  if (n = 'OFFSET') and (Length(Args) > 0) and ((Args[0] is TRefNode) or (Args[0] is TRangeNode)) then i := 1;
+  for i := i to High(Args) do Args[i].Refs(c);
 end;
 
 function TNameNode.Mapped(m: TRefMapper): string;

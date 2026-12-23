@@ -88,6 +88,10 @@ begin
   Result := c in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.'];
 end;
 
+const
+  NewerFunctions = ' XLOOKUP IFS SWITCH IFNA MAXIFS MINIFS TEXTJOIN CONCAT DAYS ISOWEEKNUM STDEV.S STDEV.P VAR.S VAR.P ' +
+    'PERCENTILE.INC QUARTILE.INC RANK.EQ RANK.AVG CEILING.MATH FLOOR.MATH ';
+
 { Between the two spellings the separators and the sheet marks change; strings and quoted sheet names are left alone. }
 function Translate(const f: string; toExcel: Boolean): string;
 var
@@ -149,6 +153,17 @@ begin
     if (not toExcel) and (c = ',') then begin Result := Result + ';'; Inc(i); continue; end;
     if c in ['A'..'Z', 'a'..'z', '_', '$'] then
     begin
+      { a function, whose name may have a dot; one Excel added later is marked in the file }
+      j := i;
+      while (j <= n) and (f[j] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.']) do Inc(j);
+      if (j <= n) and (f[j] = '(') and (j > i) and (FindOFFunc(UpperCase(Copy(f, i, j - i))) >= 0) then
+      begin
+        name := Copy(f, i, j - i);
+        if toExcel and (Pos(' ' + UpperCase(name) + ' ', NewerFunctions) > 0) then name := '_xlfn.' + name;
+        Result := Result + name;
+        i := j;
+        continue;
+      end;
       { a word: a sheet name when a . (or !) follows and no second dot }
       j := i;
       if f[j] = '$' then Inc(j);
@@ -160,8 +175,6 @@ begin
         i := j + 1;
         continue;
       end;
-      { a function Excel added later is marked in the file }
-      if toExcel and SameText(name, 'XLOOKUP') and (j <= n) and (f[j] = '(') then name := '_xlfn.' + name;
       Result := Result + name;
       i := j;
       continue;

@@ -260,7 +260,13 @@ begin
     Inc(P)
   else
     repeat
-      arg := ParseCmp;
+      if (Peek = ';') or (Peek = ',') or (Peek = ')') then
+      begin
+        arg := TOmittedNode.Create;
+        New(arg);
+      end
+      else
+        arg := ParseCmp;
       SetLength(f.Args, Length(f.Args) + 1);
       f.Args[High(f.Args)] := arg;
       if (Peek = ';') or (Peek = ',') then
