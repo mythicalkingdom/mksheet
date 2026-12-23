@@ -133,6 +133,18 @@ begin
       end;
       continue;
     end;
+    { an error written in a formula is left as it is: its ! names no sheet }
+    if c = '#' then
+    begin
+      for name in ErrorNames do
+        if SameText(Copy(f, i, Length(name)), name) then break;
+      if SameText(Copy(f, i, Length(name)), name) then
+      begin
+        Result := Result + name;
+        Inc(i, Length(name));
+        continue;
+      end;
+    end;
     if toExcel and (c = ';') then begin Result := Result + ','; Inc(i); continue; end;
     if (not toExcel) and (c = ',') then begin Result := Result + ';'; Inc(i); continue; end;
     if c in ['A'..'Z', 'a'..'z', '_', '$'] then
@@ -888,6 +900,10 @@ begin
     2: Result := '0.00';
     3: Result := '#,##0';
     4: Result := '#,##0.00';
+    5: Result := '"$"#,##0_);\("$"#,##0\)';
+    6: Result := '"$"#,##0_);[Red]\("$"#,##0\)';
+    7: Result := '"$"#,##0.00_);\("$"#,##0.00\)';
+    8: Result := '"$"#,##0.00_);[Red]\("$"#,##0.00\)';
     9: Result := '0%';
     10: Result := '0.00%';
     11: Result := '0.00E+00';
@@ -904,6 +920,11 @@ begin
     38: Result := '#,##0;[Red](#,##0)';
     39: Result := '#,##0.00;(#,##0.00)';
     40: Result := '#,##0.00;[Red](#,##0.00)';
+    { the accounting styles: the comma and currency buttons of Excel }
+    41: Result := '_(* #,##0_);_(* \(#,##0\);_(* "-"_);_(@_)';
+    42: Result := '_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)';
+    43: Result := '_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)';
+    44: Result := '_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)';
     45: Result := 'mm:ss';
     46: Result := 'h:mm:ss';
     47: Result := 'mm:ss.0';
@@ -1070,7 +1091,7 @@ type
     Text: string;
   end;
 
-procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray);
+procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray; var unread: Integer);
 var
   root, sd, row, cell, f, v, n, pane: TDOMNode;
   ref, t, ftext, vtext, fType, si, raw, cached: string;
@@ -1202,8 +1223,11 @@ begin
               begin
                 sh.Put(rr, cc, raw);
                 if sh.Find(rr, cc).Formula = nil then
+                begin
                   { not a formula we can read: keep what the file says it is worth }
+                  Inc(unread);
                   if cached <> '' then sh.Put(rr, cc, cached);
+                end;
               end
               else if cached <> '' then
                 sh.Put(rr, cc, cached);
@@ -1288,6 +1312,7 @@ var
   i: Integer;
   target, rid, base: string;
   sh: TSheet;
+  unread: Integer = 0;
 begin
   media := TStringList.Create;
   if FormulaDialect <> fdOpen then raise Exception.Create('Excel files need the OpenFormula dialect');
@@ -1380,7 +1405,7 @@ begin
       shdoc := ParseXml(sink.Get(targets[i]));
       try
         book[i].Layout.Clear;
-        ReadSheet(book[i], shdoc, strings, xf);
+        ReadSheet(book[i], shdoc, strings, xf, unread);
         if Child(shdoc.DocumentElement, 'sheetPr') <> nil then
           book[i].Layout.CodeName := Attr(Child(shdoc.DocumentElement, 'sheetPr'), 'codeName');
         ReadSheetConds(book[i], shdoc, dxfs, leftOut);
@@ -1396,6 +1421,8 @@ begin
       end;
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
+    if (unread > 0) and (leftOut <> nil) then
+      leftOut.Add('formulas that cannot be read (their last results are kept as plain values)=' + IntToStr(unread));
     ReadNames(book, wdoc, leftOut);
     ReadPivots(book, sink, targets, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);

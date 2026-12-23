@@ -3,7 +3,7 @@
 program xlsx_test;
 {$mode objfpc}{$H+}
 
-uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uNumFmt, uOds, uXlsx;
+uses SysUtils, Classes, Process, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uFnOpen, uStyles, uNumFmt, uOds, uXlsx;
 
 var
   Fails, Total: Integer;
@@ -213,6 +213,35 @@ begin
     end
     else
       Check(False, 'LibreOffice wrote the xlsx');
+    calc2.Free;
+    b2.Free;
+  end;
+  { errors written in formulas, such as the table of a lookup on a deleted sheet }
+  Check(ExcelToOpenFormula('VLOOKUP(A1,#REF!,2,0)') = 'VLOOKUP(A1;#REF!;2;0)', 'from Excel, #REF!: ' + ExcelToOpenFormula('VLOOKUP(A1,#REF!,2,0)'));
+  Check(OpenToExcelFormula('IF(A1=#N/A;#DIV/0!;1)') = 'IF(A1=#N/A,#DIV/0!,1)', 'to Excel, errors');
+  b2 := TWorkbook.Create;
+  s1 := b2.Add('Errors');
+  s1.Put(1, 1, '=VLOOKUP(B1;#REF!;2;0)');
+  s1.Put(2, 1, '=#N/A');
+  s1.Put(3, 1, '=ISERROR(#DIV/0!)');
+  for r := 0 to High(ErrorNames) do
+  begin
+    s1.Put(4, 1, '=ISERROR(' + ErrorNames[r] + ')');
+    Check(s1.Find(4, 1).Formula <> nil, 'read: ' + ErrorNames[r]);
+  end;
+  Check((s1.Find(1, 1).Formula <> nil) and (s1.Find(2, 1).Formula <> nil) and (s1.Find(3, 1).Formula <> nil), 'formulas with errors in them are read');
+  SaveXlsx(b2, dir + 'err.xlsx');
+  SaveOds(b2, dir + 'err.ods');
+  b2.Free;
+  for r := 0 to 1 do
+  begin
+    b2 := TWorkbook.Create;
+    b2.Add('x');
+    calc2 := TCalc.CreateBook(b2);
+    if r = 0 then LoadXlsx(b2, dir + 'err.xlsx') else LoadOds(b2, dir + 'err.ods');
+    calc2.Recalc;
+    Check(Raw(b2[0], 1, 1) = '=VLOOKUP(B1;#REF!;2;0)', 'kept through a save: ' + Raw(b2[0], 1, 1));
+    Check(Raw(b2[0], 2, 1) = '=#N/A', 'and #N/A: ' + Raw(b2[0], 2, 1));
     calc2.Free;
     b2.Free;
   end;

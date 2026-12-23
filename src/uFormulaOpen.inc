@@ -378,9 +378,21 @@ end;
 function TOParser.ParsePrimary: TNode;
 var
   paren: TParenNode;
+  err: TErrNode;
+  w: string;
 begin
   SkipWs;
   if P > Length(S) then Fail(P);
+  if S[P] = '#' then
+    for w in ErrorNames do
+      if SameText(Copy(S, P, Length(w)), w) then
+      begin
+        err := TErrNode.Create;
+        New(err);
+        err.Name := w;
+        Inc(P, Length(w));
+        exit(err);
+      end;
   case S[P] of
     '0'..'9':
       begin

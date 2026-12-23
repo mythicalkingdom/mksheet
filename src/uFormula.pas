@@ -143,6 +143,10 @@ type
     property Root: TNode read FRoot;
   end;
 
+const
+  { the errors a formula may hold; a typed array, as a bare list cuts each name to the first one's length }
+  ErrorNames: array[0..6] of string = ('#REF!', '#N/A', '#VALUE!', '#DIV/0!', '#NAME?', '#NUM!', '#NULL!');
+
 function NumValue(d: Double): TValue;
 function StrValue(const s: string): TValue;
 function ErrValue: TValue;
@@ -269,6 +273,16 @@ type
   TStrNode = class(TNode)
   public
     Value: string;
+    function Eval(src: TCellSource): TValue; override;
+    function ToText: string; override;
+    function Mapped(m: TRefMapper): string; override;
+    procedure Emit(w: TRpnWriter); override;
+  end;
+
+  { an error written in a formula, such as the #REF! left where a sheet was deleted (OpenFormula only: uFormulaOpen.inc) }
+  TErrNode = class(TNode)
+  public
+    Name: string;              { as written: '#REF!' }
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -500,6 +514,32 @@ end;
 function TNumNode.ToText: string;
 begin
   Result := NumToRaw(Value);
+end;
+
+function TErrNode.Eval(src: TCellSource): TValue;
+begin
+  if Name = '#N/A' then Result := NAValue
+  else if Name = '#REF!' then Result := ErrValueOf(ecRef)
+  else if Name = '#DIV/0!' then Result := ErrValueOf(ecDiv0)
+  else if Name = '#NAME?' then Result := ErrValueOf(ecName)
+  else if Name = '#NUM!' then Result := ErrValueOf(ecNum)
+  else Result := ErrValue;
+end;
+
+function TErrNode.ToText: string;
+begin
+  Result := Name;
+end;
+
+function TErrNode.Mapped(m: TRefMapper): string;
+begin
+  Result := Name;
+end;
+
+{ a worksheet file has only the functions @NA and @ERR for these }
+procedure TErrNode.Emit(w: TRpnWriter);
+begin
+  if Name = '#N/A' then w.PutFunc(31, 0, False) else w.PutFunc(32, 0, False);
 end;
 
 function TStrNode.Eval(src: TCellSource): TValue;
