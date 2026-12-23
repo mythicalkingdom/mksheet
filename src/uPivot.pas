@@ -95,31 +95,37 @@ begin
   Result := CompareItems(list[i], list[j]);
 end;
 
-procedure AddItem(list: TStringList; const s: string);
-var
-  i: Integer;
-begin
-  for i := 0 to list.Count - 1 do
-    if AnsiSameText(list[i], s) then exit;
-  list.Add(s);
-end;
-
 procedure PivotItems(sh: TSheet; const def: TPivotDef; const field: string; list: TStrings);
 var
   names: TStringArray;
-  items: TStringList;
-  r, c: Integer;
+  items, seen: TStringList;
+  r, c, p: Integer;
+  s, key: string;
 begin
   list.Clear;
   names := PivotFieldNames(sh, def.SR1, def.SC1, def.SR2, def.SC2);
   c := FieldColumn(names, def, field);
   if c = 0 then exit;
   items := TStringList.Create;
+  seen := TStringList.Create;
   try
-    for r := def.SR1 + 1 to def.SR2 do AddItem(items, AutoText(sh, r, c));
+    { one of each, whatever the case; found in a sorted list, as a field can have many thousands }
+    seen.Sorted := True;
+    seen.CaseSensitive := True;
+    for r := def.SR1 + 1 to def.SR2 do
+    begin
+      s := AutoText(sh, r, c);
+      key := AnsiLowerCase(s);
+      if not seen.Find(key, p) then
+      begin
+        seen.Add(key);
+        items.Add(s);
+      end;
+    end;
     items.CustomSort(@ListCompare);
     list.Assign(items);
   finally
+    seen.Free;
     items.Free;
   end;
 end;

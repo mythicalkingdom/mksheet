@@ -34,7 +34,7 @@ function ExcelToOpenFormula(const f: string): string;
 
 implementation
 
-uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils;
+uses DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs;
 
 type
   TRelList = array of TKeptRel;
@@ -242,8 +242,37 @@ begin
     BorderSideXml('top', s.Borders[2]) + BorderSideXml('bottom', s.Borders[3]) + '<diagonal/></border>';
 end;
 
+type
+  { the shared texts in the order met, found again by hash: looking through the list takes minutes for a large book }
+  TTextTable = class(TStringList)
+  public
+    Places: TFPDataHashTable;          { text -> its number + 1 }
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+constructor TTextTable.Create;
+begin
+  inherited Create;
+  Places := TFPDataHashTable.Create;
+end;
+
+destructor TTextTable.Destroy;
+begin
+  Places.Free;
+  inherited Destroy;
+end;
+
 function Intern(l: TStringList; const x: string): Integer;
 begin
+  if l is TTextTable then
+  begin
+    Result := Integer(PtrUInt(TTextTable(l).Places.Items[x])) - 1;
+    if Result >= 0 then exit;
+    Result := l.Add(x);
+    TTextTable(l).Places.Add(x, Pointer(PtrUInt(Result + 1)));
+    exit;
+  end;
   Result := l.IndexOf(x);
   if Result < 0 then Result := l.Add(x);
 end;
@@ -389,6 +418,7 @@ var
   val: TValue;
   idx: Word;
   rowsOfCells: TStringList;
+  rowsOut: TStringStream;        { the rows: one string grown row by row takes minutes for a large sheet }
 
   function RowAttr(rr: Integer): string;
   begin
@@ -431,8 +461,7 @@ begin
   lay := sh.Layout;
   cells := TList.Create;
   seen := TStringList.Create;
-  seen.Sorted := True;
-  seen.Duplicates := dupIgnore;
+  rowsOut := TStringStream.Create('');
   extra := TList.Create;
   rowsOfCells := TStringList.Create;
   try
@@ -456,18 +485,19 @@ begin
     for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
     rowsSet := lay.HiddenRows;
     for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
+    seen.Sort;                     { once, at the end: keeping it sorted while adding takes minutes too }
     lastRow := -1;
     rowX := '';
     for i := 0 to seen.Count - 1 do
     begin
+      if (i > 0) and (seen[i] = seen[i - 1]) then continue;
       r := Integer(StrToInt64('$' + seen[i]) shr 16);
       c := Integer(StrToInt64('$' + seen[i]) and $FFFF);
       if r <> lastRow then
       begin
         if lastRow >= 0 then
         begin
-          body := body + '<row r="' + IntToStr(lastRow) + '"';
-          body := body + RowAttr(lastRow) + '>' + rowX + '</row>';
+          rowsOut.WriteString('<row r="' + IntToStr(lastRow) + '"' + RowAttr(lastRow) + '>' + rowX + '</row>');
         end;
         lastRow := r;
         rowX := '';
@@ -477,9 +507,9 @@ begin
     end;
     if lastRow >= 0 then
     begin
-      body := body + '<row r="' + IntToStr(lastRow) + '"';
-      body := body + RowAttr(lastRow) + '>' + rowX + '</row>';
+      rowsOut.WriteString('<row r="' + IntToStr(lastRow) + '"' + RowAttr(lastRow) + '>' + rowX + '</row>');
     end;
+    body := rowsOut.DataString;
     Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">';
     if lay.CodeName <> '' then Result := Result + '<sheetPr codeName="' + XmlEsc(lay.CodeName) + '"/>';
     Result := Result + '<sheetViews><sheetView workbookViewId="0"' + sel + '>';
@@ -527,6 +557,7 @@ begin
     rowsOfCells.Free;
     extra.Free;
     seen.Free;
+    rowsOut.Free;
     cells.Free;
   end;
 end;
@@ -537,6 +568,7 @@ procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
   z: TZipper;
   streams: TList;
+  sst: TStringStream;
   strings, dxfs: TStringList;
   i, k, drawings, charts, notes, mediaCount: Integer;
   ct, wb, rels, ss, drels, dxml, pictures: string;
@@ -583,8 +615,7 @@ var
 begin
   z := TZipper.Create;
   streams := TList.Create;
-  strings := TStringList.Create;
-  strings.CaseSensitive := True;
+  strings := TTextTable.Create;
   dxfs := TStringList.Create;
   exts := TStringList.Create;
   mediaCount := 0;
@@ -663,10 +694,17 @@ begin
     for i := 0 to book.Count - 1 do
       AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', SheetXml(book, book[i], strings, dxfs, ''));
     AddText('xl/styles.xml', StylesXml(book.Styles, dxfs));
-    ss := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<sst xmlns="' + NsMain + '" count="' + IntToStr(strings.Count) + '" uniqueCount="' + IntToStr(strings.Count) + '">';
-    for i := 0 to strings.Count - 1 do
-      ss := ss + '<si><t xml:space="preserve">' + XmlEsc(strings[i]) + '</t></si>';
-    ss := ss + '</sst>'#10;
+    sst := TStringStream.Create('');
+    try
+      sst.WriteString('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<sst xmlns="' + NsMain + '" count="' +
+        IntToStr(strings.Count) + '" uniqueCount="' + IntToStr(strings.Count) + '">');
+      for i := 0 to strings.Count - 1 do
+        sst.WriteString('<si><t xml:space="preserve">' + XmlEsc(strings[i]) + '</t></si>');
+      sst.WriteString('</sst>'#10);
+      ss := sst.DataString;
+    finally
+      sst.Free;
+    end;
     AddText('xl/sharedStrings.xml', ss);
     if FileExists(fileName) then DeleteFile(fileName);
     z.SaveToFile(fileName);
@@ -993,7 +1031,7 @@ begin
 end;
 
 type
-  TShared = record
+  TSharedTexts = record
     Row, Col: Integer;
     Text: string;
   end;
@@ -1003,7 +1041,7 @@ var
   root, sd, row, cell, f, v, n, pane: TDOMNode;
   ref, t, ftext, vtext, fType, si, raw, cached: string;
   r, c, i, k, mn, mx, rr, cc: Integer;
-  shared: array of TShared;
+  shared: array of TSharedTexts;
   idx: Integer;
   w: Double;
   mp: TShiftMapper;

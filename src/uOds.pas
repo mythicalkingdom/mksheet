@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
+uses DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -1272,7 +1272,7 @@ var
   keys: TInt64Array;
   rows: TIntArray;
   mg: TMerge;
-  seen: TStringList;
+  seen: specialize TDictionary<Int64, Byte>;      { the cells that have an item }
   vi, nj, cnt: Integer;
   vq: TValRule;
   extra: string;
@@ -1296,26 +1296,28 @@ var
 
 begin
   lay := sh.Layout;
+  seen := nil;
   cells := TList.Create;
   frames := TStringList.Create;
-  seen := TStringList.Create;
-  seen.Sorted := True;
-  seen.Duplicates := dupIgnore;
   try
     sh.EachCell(@CollectAll, cells);
+    { sized at once: keys taken from one hash table in its own order crowd together in a second one that is still
+      growing, and every look-up then walks a long way }
+    keys := lay.StyledKeys;
+    seen := specialize TDictionary<Int64, Byte>.Create((cells.Count + Length(keys)) * 2 + 64);
     n := 0;
     for i := 0 to cells.Count - 1 do
     begin
       cell := TCell(cells[i]);
       AddItem(cell.Row, cell.Col, cell, False, 1, 1);
-      seen.Add(IntToHex((Int64(cell.Row) shl 16) or cell.Col, 12));
+      seen.AddOrSetValue((Int64(cell.Row) shl 16) or cell.Col, 0);
     end;
     keys := lay.StyledKeys;
     for i := 0 to High(keys) do
-      if seen.IndexOf(IntToHex(keys[i], 12)) < 0 then
+      if not seen.ContainsKey(keys[i]) then
       begin
         AddItem(Integer(keys[i] shr 16), Integer(keys[i] and $FFFF), nil, False, 1, 1);
-        seen.Add(IntToHex(keys[i], 12));
+        seen.AddOrSetValue(keys[i], 0);
       end;
     { cells that only carry a validation rule or a note (a rule over a large range is cut at 20000 cells) }
     for vi := 0 to lay.ValCount - 1 do
@@ -1326,10 +1328,10 @@ begin
       begin
         for c := vq.C1 to vq.C2 do
         begin
-          if seen.IndexOf(IntToHex((Int64(r) shl 16) or c, 12)) < 0 then
+          if not seen.ContainsKey((Int64(r) shl 16) or c) then
           begin
             AddItem(r, c, nil, False, 1, 1);
-            seen.Add(IntToHex((Int64(r) shl 16) or c, 12));
+            seen.AddOrSetValue((Int64(r) shl 16) or c, 0);
           end;
           Inc(cnt);
         end;
@@ -1337,10 +1339,10 @@ begin
       end;
     end;
     for nj := 0 to lay.NoteCount - 1 do
-      if seen.IndexOf(IntToHex((Int64(lay.NoteItem(nj).R) shl 16) or lay.NoteItem(nj).C, 12)) < 0 then
+      if not seen.ContainsKey((Int64(lay.NoteItem(nj).R) shl 16) or lay.NoteItem(nj).C) then
       begin
         AddItem(lay.NoteItem(nj).R, lay.NoteItem(nj).C, nil, False, 1, 1);
-        seen.Add(IntToHex((Int64(lay.NoteItem(nj).R) shl 16) or lay.NoteItem(nj).C, 12));
+        seen.AddOrSetValue((Int64(lay.NoteItem(nj).R) shl 16) or lay.NoteItem(nj).C, 0);
       end;
     for nj := 0 to lay.ChartCount - 1 do
     begin
@@ -1348,10 +1350,10 @@ begin
       extra := IntToStr(cd.Row) + ' ' + IntToStr(cd.Col);
       objects.Add(ChartContentXml(book, sh, cd));
       frames.Values[extra] := frames.Values[extra] + ChartFrameXml(book, cd, 'Object ' + IntToStr(objects.Count), nj);
-      if seen.IndexOf(IntToHex((Int64(cd.Row) shl 16) or cd.Col, 12)) < 0 then
+      if not seen.ContainsKey((Int64(cd.Row) shl 16) or cd.Col) then
       begin
         AddItem(cd.Row, cd.Col, nil, False, 1, 1);
-        seen.Add(IntToHex((Int64(cd.Row) shl 16) or cd.Col, 12));
+        seen.AddOrSetValue((Int64(cd.Row) shl 16) or cd.Col, 0);
       end;
     end;
     { merged cells: the first cell spans, the others are covered }
@@ -1377,18 +1379,18 @@ begin
     { a row that has only a height }
     rows := lay.RowsSet;
     for i := 0 to High(rows) do
-      if seen.IndexOf(IntToHex(Int64(rows[i]) shl 16, 12)) < 0 then
+      if not seen.ContainsKey(Int64(rows[i]) shl 16) then
       begin
         { a row marker: a column-0 item }
         AddItem(rows[i], 0, nil, False, 1, 1);
-        seen.Add(IntToHex(Int64(rows[i]) shl 16, 12));
+        seen.AddOrSetValue(Int64(rows[i]) shl 16, 0);
       end;
     rows := lay.HiddenRows;
     for i := 0 to High(rows) do
-      if seen.IndexOf(IntToHex(Int64(rows[i]) shl 16, 12)) < 0 then
+      if not seen.ContainsKey(Int64(rows[i]) shl 16) then
       begin
         AddItem(rows[i], 0, nil, False, 1, 1);
-        seen.Add(IntToHex(Int64(rows[i]) shl 16, 12));
+        seen.AddOrSetValue(Int64(rows[i]) shl 16, 0);
       end;
     SetLength(items, n);
     SortItems(items);
