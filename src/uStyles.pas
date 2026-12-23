@@ -78,6 +78,10 @@ type
     Low, Mid, High: Integer;                { colour scale: $RRGGBB of the lowest, middle and highest; Mid -1 two colours.
                                               A data bar's colour is Low }
     IconSet: Integer;                       { icon set: see CondIconSets in uCondFmt }
+    { thresholds other than the usual ones of a scale, bar or icon set: one for each point, "type value" separated by '|',
+      the type min, max, num, percent, percentile or formula, with '>' before it where the value itself is not enough;
+      '' the usual }
+    Stops: string;
   end;
 
   { Data validation: what a cell may be given.  Kind 0 whole number, 1 decimal number, 2 list, 3 text length,

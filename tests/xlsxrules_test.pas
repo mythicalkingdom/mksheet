@@ -77,7 +77,7 @@ begin
     '<sheetData><row r="2" hidden="1"/></sheetData><autoFilter ref="A1:B3"/>' +
     '<conditionalFormatting sqref="A1:A3">' +
     '<cfRule type="timePeriod" priority="1" timePeriod="today"/><cfRule type="aboveAverage" priority="2" stdDev="1"/>' +
-    '<cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="num" val="5"/><cfvo type="num" val="9"/></iconSet></cfRule>' +
+    '<cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="num" val="5"/><cfvo type="num" val="9"/></iconSet></cfRule><cfRule type="containsErrors" priority="4"/>' +
     '</conditionalFormatting><dataValidations count="2">' +
     '<dataValidation type="custom" showErrorMessage="1" sqref="A1"><formula1>A1&gt;0</formula1></dataValidation>' +
     '<dataValidation type="list" showErrorMessage="1" sqref="B1"><formula1>Other!$A$1:$A$3</formula1></dataValidation>' +
@@ -175,9 +175,9 @@ begin
   b2.Free; b2 := TWorkbook.Create; b2.Add('x');
   left := TStringList.Create;
   LoadXlsx(b2, dir + 'other.xlsx', left);
-  Check((b2[0].Layout.CondCount = 1) and (b2[0].Layout.ValCount = 2), 'the rules we have are taken: ' + IntToStr(b2[0].Layout.CondCount));
+  Check((b2[0].Layout.CondCount = 3) and (b2[0].Layout.ValCount = 2), 'the rules we have are taken: ' + IntToStr(b2[0].Layout.CondCount));
   left.Sort;
-  Check(left.CommaText = '"conditional formats=2","settings of colour scales, data bars or icons=1"',
+  Check(left.CommaText = '"conditional formats=1"',
     'the rest is reported: ' + left.CommaText);
   left.Free;
   b2.Free;

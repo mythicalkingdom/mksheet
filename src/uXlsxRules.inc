@@ -51,6 +51,27 @@ begin
   Result := Result + '</dxf>';
 end;
 
+{ the formula Excel writes beside a time period (it goes by the period, not by this) }
+function PeriodFormula(const period, cell: string): string;
+var
+  d: string;
+begin
+  d := 'FLOOR(' + cell + ',1)';
+  case period of
+    'today': Result := d + '=TODAY()';
+    'yesterday': Result := d + '=TODAY()-1';
+    'tomorrow': Result := d + '=TODAY()+1';
+    'last7Days': Result := 'AND(TODAY()-' + d + '<=6,' + d + '<=TODAY())';
+    'thisWeek': Result := 'AND(TODAY()-ROUNDDOWN(' + cell + ',0)<=WEEKDAY(TODAY())-1,ROUNDDOWN(' + cell + ',0)-TODAY()<=7-WEEKDAY(TODAY()))';
+    'lastWeek': Result := 'AND(TODAY()-ROUNDDOWN(' + cell + ',0)>=WEEKDAY(TODAY()),TODAY()-ROUNDDOWN(' + cell + ',0)<WEEKDAY(TODAY())+7)';
+    'nextWeek': Result := 'AND(ROUNDDOWN(' + cell + ',0)-TODAY()>(7-WEEKDAY(TODAY())),ROUNDDOWN(' + cell + ',0)-TODAY()<(15-WEEKDAY(TODAY())))';
+    'thisMonth': Result := 'AND(MONTH(' + cell + ')=MONTH(TODAY()),YEAR(' + cell + ')=YEAR(TODAY()))';
+    'lastMonth': Result := 'AND(MONTH(' + cell + ')=MONTH(EDATE(TODAY(),-1)),YEAR(' + cell + ')=YEAR(EDATE(TODAY(),-1)))';
+  else
+    Result := 'AND(MONTH(' + cell + ')=MONTH(EDATE(TODAY(),1)),YEAR(' + cell + ')=YEAR(EDATE(TODAY(),1)))';
+  end;
+end;
+
 { one rule; '' when it cannot be written }
 function CfRuleXml(const q: TCondRule; priority: Integer; dxfs: TStringList): string;
 const
@@ -70,6 +91,30 @@ var
     Result := '<color rgb="' + ArgbColor(c) + '"/>';
   end;
 
+  { point k of the rule's own thresholds, or the usual one given }
+  function Cfvo(k: Integer; const usual: string): string;
+  var
+    s, value: string;
+    p: Integer;
+    orEqual: Boolean;
+    parts: TStringArray;
+  begin
+    Result := usual;
+    parts := q.Stops.Split(['|']);
+    if (q.Stops = '') or (k > High(parts)) then exit;
+    s := parts[k];
+    orEqual := Copy(s, 1, 1) <> '>';
+    if not orEqual then Delete(s, 1, 1);
+    p := Pos(' ', s);
+    value := '';
+    if p > 0 then begin value := Trim(Copy(s, p + 1, MaxInt)); SetLength(s, p - 1); end;
+    if Copy(value, 1, 1) = '=' then Delete(value, 1, 1);
+    Result := '<cfvo type="' + s + '"';
+    if value <> '' then Result := Result + ' val="' + XmlEsc(value) + '"';
+    if not orEqual then Result := Result + ' gte="0"';
+    Result := Result + '/>';
+  end;
+
 begin
   Result := '';
   first := RefText(q.R1, q.C1);
@@ -79,21 +124,21 @@ begin
     case q.Op of
       coScale:
         begin
-          Result := head + 'colorScale"><colorScale><cfvo type="min"/>';
+          Result := head + 'colorScale"><colorScale>' + Cfvo(0, '<cfvo type="min"/>');
           if q.Mid >= 0 then
-            if q.V1 = 'percentile' then Result := Result + '<cfvo type="percentile" val="50"/>'
-            else Result := Result + '<cfvo type="percent" val="50"/>';
-          Result := Result + '<cfvo type="max"/>' + Color(q.Low);
+            if q.V1 = 'percentile' then Result := Result + Cfvo(1, '<cfvo type="percentile" val="50"/>')
+            else Result := Result + Cfvo(1, '<cfvo type="percent" val="50"/>');
+          Result := Result + Cfvo(1 + Ord(q.Mid >= 0), '<cfvo type="max"/>') + Color(q.Low);
           if q.Mid >= 0 then Result := Result + Color(q.Mid);
           Result := Result + Color(q.High) + '</colorScale></cfRule>';
         end;
       coBar:
-        Result := head + 'dataBar"><dataBar><cfvo type="min"/><cfvo type="max"/>' + Color(q.Low) + '</dataBar></cfRule>';
+        Result := head + 'dataBar"><dataBar>' + Cfvo(0, '<cfvo type="min"/>') + Cfvo(1, '<cfvo type="max"/>') + Color(q.Low) + '</dataBar></cfRule>';
     else
     begin
       Result := head + 'iconSet"><iconSet iconSet="' + CondIconSets[q.IconSet] + '">';
       for k := 0 to IconCount(q.IconSet) - 1 do
-        Result := Result + '<cfvo type="percent" val="' + IntToStr(IconPercent(IconCount(q.IconSet), k)) + '"/>';
+        Result := Result + Cfvo(k, '<cfvo type="percent" val="' + IntToStr(IconPercent(IconCount(q.IconSet), k)) + '"/>');
       Result := Result + '</iconSet></cfRule>';
     end;
     end;
@@ -119,8 +164,16 @@ begin
         if q.Op = coBottom then a := a + ' bottom="1"';
         Result := head + 'top10"' + a + '/>';
       end;
-    coAbove: Result := head + 'aboveAverage"/>';
-    coBelow: Result := head + 'aboveAverage" aboveAverage="0"/>';
+    coAbove, coBelow:
+      begin
+        a := '';
+        if q.Op = coBelow then a := ' aboveAverage="0"';
+        if q.V2 = '=' then a := a + ' equalAverage="1"';
+        if StrToIntDef(Trim(q.V1), 0) <> 0 then a := a + ' stdDev="' + IntToStr(StrToIntDef(Trim(q.V1), 0)) + '"';
+        Result := head + 'aboveAverage"' + a + '/>';
+      end;
+    coPeriod:
+      Result := head + 'timePeriod" timePeriod="' + q.V1 + '">' + Formula(PeriodFormula(q.V1, first)) + '</cfRule>';
     coDuplicate: Result := head + 'duplicateValues"/>';
     coUnique: Result := head + 'uniqueValues"/>';
     coFormula:
@@ -416,6 +469,25 @@ var
     Result := (Attr(e_, name) = '1') or (Attr(e_, name) = 'true');
   end;
 
+  { all the points as a rule keeps them }
+  function AllPoints: string;
+  var
+    p: TDOMNode;
+    i: Integer;
+    s: string;
+  begin
+    Result := '';
+    for i := 0 to stops.Count - 1 do
+    begin
+      p := TDOMNode(stops[i]);
+      s := Attr(p, 'type');
+      if (s <> 'min') and (s <> 'max') then s := s + ' ' + Attr(p, 'val');
+      if (Attr(p, 'gte') = '0') then s := '>' + s;
+      if i > 0 then Result := Result + '|';
+      Result := Result + s;
+    end;
+  end;
+
   { the points of a scale, bar or sign set: kind k of them, the value when it matters }
   function Point(k: Integer; const kind1, kind2: string; value: Integer): Boolean;
   var
@@ -510,10 +582,17 @@ begin
   end;
   if typ = 'aboveAverage' then
   begin
-    { "or equal" and standard deviations: not here }
-    if On_(n, 'equalAverage') or (StrToIntDef(Attr(n, 'stdDev'), 0) <> 0) then exit;
+    if On_(n, 'equalAverage') then q.V2 := '=';
+    if StrToIntDef(Attr(n, 'stdDev'), 0) <> 0 then q.V1 := Attr(n, 'stdDev');
     if (Attr(n, 'aboveAverage') = '0') or (Attr(n, 'aboveAverage') = 'false') then q.Op := coBelow else q.Op := coAbove;
     exit(True);
+  end;
+  if typ = 'timePeriod' then
+  begin
+    q.Op := coPeriod;
+    for i := 0 to High(CondPeriods) do
+      if Attr(n, 'timePeriod') = CondPeriods[i] then q.V1 := CondPeriods[i];
+    exit(q.V1 <> '');
   end;
   if typ = 'duplicateValues' then begin q.Op := coDuplicate; exit(True); end;
   if typ = 'uniqueValues' then begin q.Op := coUnique; exit(True); end;
@@ -530,12 +609,9 @@ begin
       if colors.Count > 2 then q.Mid := Color(1, $FFEB84) else q.Mid := -1;
       if stops.Count = colors.Count then
       begin
-        simplified := not (Point(0, 'min', 'min', -1) and Point(stops.Count - 1, 'max', 'max', -1));
-        if stops.Count = 3 then
-        begin
-          if not Point(1, 'percent', 'percentile', 50) then simplified := True
-          else if Point(1, 'percentile', 'percentile', 50) then q.V1 := 'percentile';
-        end;
+        if not (Point(0, 'min', 'min', -1) and Point(stops.Count - 1, 'max', 'max', -1) and
+          ((stops.Count = 2) or Point(1, 'percent', 'percentile', 50))) then q.Stops := AllPoints
+        else if (stops.Count = 3) and Point(1, 'percentile', 'percentile', 50) then q.V1 := 'percentile';
       end;
       exit(True);
     finally
@@ -551,7 +627,7 @@ begin
     try
       q.Op := coBar;
       q.Low := Color(0, $638EC6);
-      if stops.Count = 2 then simplified := not (Point(0, 'min', 'min', -1) and Point(1, 'max', 'max', -1));
+      if (stops.Count = 2) and not (Point(0, 'min', 'min', -1) and Point(1, 'max', 'max', -1)) then q.Stops := AllPoints;
       if (Attr(e, 'showValue') = '0') then simplified := True;
       exit(True);
     finally
@@ -574,7 +650,7 @@ begin
     try
       if stops.Count <> IconCount(q.IconSet) then exit;
       for i := 1 to stops.Count - 1 do
-        if not Point(i, 'percent', 'percent', IconPercent(stops.Count, i)) then simplified := True;
+        if not Point(i, 'percent', 'percent', IconPercent(stops.Count, i)) then q.Stops := AllPoints;
       if On_(e, 'reverse') or (Attr(e, 'showValue') = '0') then simplified := True;
       exit(True);
     finally

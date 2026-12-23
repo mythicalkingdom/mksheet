@@ -363,9 +363,53 @@ function CondVisualXml(const q: TCondRule): string;
     Result := Result + '/>';
   end;
 
+  { a rule's own point k }
+  function Own(const tag: string; k, color: Integer): string;
+  var
+    s, value, more: string;
+    p: Integer;
+    d: Double;
+    fs: TFormatSettings;
+  begin
+    fs := DefaultFormatSettings;
+    fs.DecimalSeparator := '.';
+    s := q.Stops.Split(['|'])[k];
+    more := '';
+    { LibreOffice has no "more than"; we keep it for ourselves }
+    if Copy(s, 1, 1) = '>' then begin Delete(s, 1, 1); more := ' calcext:gte="false"'; end;
+    p := Pos(' ', s);
+    value := '0';
+    if p > 0 then begin value := Trim(Copy(s, p + 1, MaxInt)); SetLength(s, p - 1); end;
+    if s = 'min' then s := 'minimum' else if s = 'max' then s := 'maximum' else if s = 'num' then s := 'number';
+    { a value from a cell is a formula to LibreOffice }
+    if (s = 'number') and not TryStrToFloat(value, d, fs) then s := 'formula';
+    Result := '<calcext:' + tag + ' calcext:value="' + XmlEsc(value) + '" calcext:type="' + s + '"' + more;
+    if color >= 0 then Result := Result + ' calcext:color="' + ColorToText(color) + '"';
+    Result := Result + '/>';
+  end;
+
 var
   k: Integer;
 begin
+  if q.Stops <> '' then
+  begin
+    k := Length(q.Stops.Split(['|']));
+    if (q.Op = coScale) and (k = 2 + Ord(q.Mid >= 0)) then
+    begin
+      Result := '<calcext:color-scale>' + Own('color-scale-entry', 0, q.Low);
+      if k = 3 then Result := Result + Own('color-scale-entry', 1, q.Mid);
+      exit(Result + Own('color-scale-entry', k - 1, q.High) + '</calcext:color-scale>');
+    end;
+    if (q.Op = coBar) and (k = 2) then
+      exit('<calcext:data-bar calcext:positive-color="' + ColorToText(q.Low) + '" calcext:negative-color="#ff0000" calcext:axis-color="#000000">' +
+        Own('formatting-entry', 0, -1) + Own('formatting-entry', 1, -1) + '</calcext:data-bar>');
+    if (q.Op = coIcons) and (k = IconCount(q.IconSet)) then
+    begin
+      Result := '<calcext:icon-set calcext:icon-set-type="' + CondIconSets[q.IconSet] + '">';
+      for k := 0 to IconCount(q.IconSet) - 1 do Result := Result + Own('formatting-entry', k, -1);
+      exit(Result + '</calcext:icon-set>');
+    end;
+  end;
   case q.Op of
     coScale:
       begin
@@ -394,6 +438,8 @@ function CondConditionText(const q: TCondRule; const base: string): string;
     Result := StringReplace(v, '"', '""', [rfReplaceAll]);
   end;
 
+var
+  rng: string;
 begin
   case q.Op of
     0: Result := '=' + CondValueText(q.V1);
@@ -411,8 +457,26 @@ begin
     12: Result := 'ends-with("' + Esc(q.V1) + '")';
     17: if q.V2 = '%' then Result := 'top-percent(' + Trim(q.V1) + ')' else Result := 'top-elements(' + Trim(q.V1) + ')';
     18: if q.V2 = '%' then Result := 'bottom-percent(' + Trim(q.V1) + ')' else Result := 'bottom-elements(' + Trim(q.V1) + ')';
-    19: Result := 'above-average';
-    20: Result := 'below-average';
+    19, 20:
+      begin
+        if StrToIntDef(Trim(q.V1), 0) <> 0 then
+        begin
+          { no word for deviations: the same said as a formula }
+          rng := '[.$' + ColName(q.C1) + '$' + IntToStr(q.R1) + ':.$' + ColName(q.C2) + '$' + IntToStr(q.R2) + ']';
+          Result := 'formula-is([.' + base + ']';
+          if q.Op = 19 then Result := Result + '>' else Result := Result + '<';
+          if q.V2 = '=' then Result := Result + '=';
+          Result := Result + 'AVERAGE(' + rng + ')';
+          if q.Op = 19 then Result := Result + '+' else Result := Result + '-';
+          Result := Result + IntToStr(StrToIntDef(Trim(q.V1), 0)) + '*STDEVP(' + rng + '))';
+        end
+        else
+        begin
+          if q.Op = 19 then Result := 'above-' else Result := 'below-';
+          if q.V2 = '=' then Result := Result + 'equal-';
+          Result := Result + 'average';
+        end;
+      end;
     21: Result := 'duplicate';
     22: Result := 'unique';
     13: if CondFormulaToOds(q.V1) <> '' then Result := 'formula-is(' + CondFormulaToOds(q.V1) + ')' else Result := '';
@@ -425,6 +489,21 @@ function OdsPlainSheet(const sheet: string): string;
 begin
   if (sheet <> '') and (Pos(' ', sheet) = 0) and (Pos('''', sheet) = 0) and (Pos('.', sheet) = 0) then Result := sheet
   else Result := '''' + StringReplace(sheet, '''', '''''', [rfReplaceAll]) + '''';
+end;
+
+{ "last7Days" as LibreOffice writes it, "last-7-days" }
+function OdsPeriod(const period: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 1 to Length(period) do
+  begin
+    if period[i] in ['A'..'Z', '7'] then Result := Result + '-';
+    Result := Result + LowerCase(period[i]);
+    if period[i] = '7' then Result := Result + '-';
+  end;
+  Result := StringReplace(Result, '--', '-', [rfReplaceAll]);
 end;
 
 function CondFormatsXml(sh: TSheet; const sheet: string): string;
@@ -442,6 +521,13 @@ begin
     begin
       Result := Result + '<calcext:conditional-format calcext:target-range-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) +
         ':' + XmlEsc(sn) + '.' + ColName(q.C2) + IntToStr(q.R2) + '">' + CondVisualXml(q) + '</calcext:conditional-format>';
+      Continue;
+    end;
+    if q.Op = coPeriod then
+    begin
+      Result := Result + '<calcext:conditional-format calcext:target-range-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) +
+        ':' + XmlEsc(sn) + '.' + ColName(q.C2) + IntToStr(q.R2) + '"><calcext:date-is calcext:style="' + CondStyleName(q) +
+        '" calcext:date="' + OdsPeriod(q.V1) + '"/></calcext:conditional-format>';
       Continue;
     end;
     cond := CondConditionText(q, ColName(q.C1) + IntToStr(q.R1));
@@ -2570,6 +2656,8 @@ begin
   if s = '' then exit;
   if s = 'above-average' then begin q.Op := 19; exit(True); end;
   if s = 'below-average' then begin q.Op := 20; exit(True); end;
+  if s = 'above-equal-average' then begin q.Op := 19; q.V2 := '='; exit(True); end;
+  if s = 'below-equal-average' then begin q.Op := 20; q.V2 := '='; exit(True); end;
   if s = 'duplicate' then begin q.Op := 21; exit(True); end;
   if s = 'unique' then begin q.Op := 22; exit(True); end;
   if Copy(s, 1, 13) = 'top-elements(' then begin q.Op := 17; q.V1 := Unq(Inner('top-elements(')); exit(True); end;
@@ -2678,6 +2766,52 @@ var
   i, n: Integer;
   colors: array[0..2] of Integer;
 
+  { the points of the scale, bar or set as a rule keeps them, '' when they are the usual ones }
+  function Points(isScale, isBar: Boolean): string;
+  var
+    p: TDOMNode;
+    s, value, one: string;
+    k, count: Integer;
+    usual: Boolean;
+  begin
+    Result := '';
+    count := 0;
+    p := c.FirstChild;
+    while p <> nil do
+    begin
+      if p.NodeType = ELEMENT_NODE then Inc(count);
+      p := p.NextSibling;
+    end;
+    usual := True;
+    k := 0;
+    p := c.FirstChild;
+    while p <> nil do
+    begin
+      if p.NodeType = ELEMENT_NODE then
+      begin
+        s := Attr(p, 'calcext:type');
+        value := Attr(p, 'calcext:value');
+        if (s = 'minimum') or (s = 'auto-minimum') then one := 'min'
+        else if (s = 'maximum') or (s = 'auto-maximum') then one := 'max'
+        else if s = 'number' then one := 'num ' + value
+        else one := s + ' ' + value;
+        if Attr(p, 'calcext:gte') = 'false' then one := '>' + one;
+        if isScale then
+          usual := usual and (((k = 0) and (one = 'min')) or ((k = count - 1) and (one = 'max')) or
+            ((count = 3) and (k = 1) and ((one = 'percent 50') or (one = 'percentile 50'))))
+        else if isBar then
+          usual := usual and (((k = 0) and (one = 'min')) or ((k = 1) and (one = 'max')))
+        else
+          usual := usual and ((k = 0) or ((s = 'percent') and (count > 0) and (value = IntToStr(IconPercent(count, k)))));
+        if k > 0 then Result := Result + '|';
+        Result := Result + one;
+        Inc(k);
+      end;
+      p := p.NextSibling;
+    end;
+    if usual then Result := '';
+  end;
+
   function Color(const v: string): Integer;
   begin
     if (Length(v) = 7) and (v[1] = '#') then Result := StrToIntDef('$' + Copy(v, 2, 6), -1) else Result := -1;
@@ -2701,6 +2835,7 @@ begin
       e := e.NextSibling;
     end;
     if n < 2 then exit(False);
+    q.Stops := Points(True, False);
     q.Op := coScale;
     q.Low := colors[0];
     q.High := colors[n - 1];
@@ -2709,6 +2844,7 @@ begin
   else if name = 'calcext:data-bar' then
   begin
     q.Op := coBar;
+    q.Stops := Points(False, True);
     i := Color(Attr(c, 'calcext:positive-color'));
     if i >= 0 then q.Low := i else q.Low := $638EC6;
   end
@@ -2716,6 +2852,7 @@ begin
   begin
     q.Op := coIcons;
     typ := Attr(c, 'calcext:icon-set-type');
+    q.Stops := Points(False, False);
     q.IconSet := 0;                       { a set we do not have is shown as arrows }
     for i := 0 to High(CondIconSets) do
       if typ = CondIconSets[i] then q.IconSet := i;
@@ -2761,6 +2898,21 @@ begin
         begin
           q := NewCondRule(NormRange(r1, c1, r2, c2), 0, '', '');
           if (c.NodeType = ELEMENT_NODE) and ReadCondVisual(c, q) then sh.Layout.AddCond(q);
+          if (c.NodeType = ELEMENT_NODE) and (UTF8Encode(c.NodeName) = 'calcext:date-is') then
+          begin
+            q := NewCondRule(NormRange(r1, c1, r2, c2), coPeriod, '', '');
+            for p := 0 to High(CondPeriods) do
+              if Attr(c, 'calcext:date') = OdsPeriod(CondPeriods[p]) then q.V1 := CondPeriods[p];
+            nm := Attr(c, 'calcext:style');
+            if (q.V1 <> '') and (nm <> '') then
+            begin
+              st := Ctx.Book.Styles.Get(StyleNumber(nm));
+              q.FontColor := st.FontColor;
+              q.BackColor := st.BackColor;
+              q.Bold := st.Bold; q.Italic := st.Italic; q.Underline := st.Underline; q.Strike := st.Strike;
+              sh.Layout.AddCond(q);
+            end;
+          end;
           if (c.NodeType = ELEMENT_NODE) and (UTF8Encode(c.NodeName) = 'calcext:condition') then
           begin
             q := NewCondRule(NormRange(r1, c1, r2, c2), 0, '', '');

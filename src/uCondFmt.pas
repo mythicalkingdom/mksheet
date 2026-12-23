@@ -23,12 +23,12 @@ interface
 uses Classes, uSheet, uStyles, uCalc;
 
 const
-  CondOpNames: array[0..22] of string = (
+  CondOpNames: array[0..23] of string = (
     'equals', 'does not equal', 'contains', 'begins with', 'is greater than', 'is less than',
     'is greater than or equal to', 'is less than or equal to', 'is empty', 'is not empty',
     'is between', 'is not between', 'ends with', 'formula is true',
     'colour scale', 'data bar', 'icons', 'is among the highest', 'is among the lowest', 'is above the average', 'is below the average',
-    'is a duplicate', 'is there only once');
+    'is a duplicate', 'is there only once', 'date is');
   coFormula = 13;
   coScale = 14;
   coBar = 15;
@@ -39,6 +39,12 @@ const
   coBelow = 20;
   coDuplicate = 21;
   coUnique = 22;
+  coPeriod = 23;          { a date in the period V1, one of CondPeriods }
+  { above and below the average may be so many standard deviations from it (V1), or take the average itself (V2 = '=') }
+  CondPeriods: array[0..9] of string = ('today', 'yesterday', 'tomorrow', 'last7Days', 'thisWeek', 'lastWeek', 'nextWeek',
+    'thisMonth', 'lastMonth', 'nextMonth');
+  CondPeriodNames: array[0..9] of string = ('today', 'yesterday', 'tomorrow', 'in the last 7 days', 'this week', 'last week',
+    'next week', 'this month', 'last month', 'next month');
   { the names Excel and LibreOffice give the icon sets; the first character is the number of signs }
   CondIconSets: array[0..16] of string = ('3Arrows', '3TrafficLights1', '3Symbols', '3Flags', '3ArrowsGray', '3TrafficLights2',
     '3Signs', '3Symbols2', '4Arrows', '4ArrowsGray', '4RedToBlack', '4Rating', '4TrafficLights', '5Arrows', '5ArrowsGray',
@@ -58,7 +64,7 @@ type
   public
     Key: string;
     Nums: array of Double;        { sorted }
-    Mean: Double;
+    Mean, Deviation: Double;
     Seen: TStringList;            { the values as keys, sorted; Objects: how often }
     destructor Destroy; override;
   end;
@@ -84,7 +90,7 @@ function IconPercent(n, k: Integer): Integer;
 
 function CondMeets(sh: TSheet; r, c: Integer; const rule: TCondRule; calc: TCalc = nil; cache: TCondCache = nil): Boolean;
 
-function CondVisualAt(sh: TSheet; r, c: Integer; cache: TCondCache): TCondVisual;
+function CondVisualAt(sh: TSheet; r, c: Integer; cache: TCondCache; calc: TCalc = nil): TCondVisual;
 
 { the formula of a rule as it reads for the cell (r, c) of its range }
 function CondFormulaAt(const rule: TCondRule; r, c: Integer): string;
@@ -97,7 +103,7 @@ procedure ApplyCondLook(const rule: TCondRule; var st: TCellStyle);
 
 implementation
 
-uses SysUtils, Math, Generics.Collections, uFilter, uFormula, uEditOps, uCellFmt;
+uses SysUtils, Math, Generics.Collections, uFilter, uFormula, uEditOps, uCellFmt, uDates, uFnTime;
 
 function NewCondRule(const g: TRange; op: Integer; const v1, v2: string): TCondRule;
 begin
@@ -240,6 +246,9 @@ begin
   sum := 0;
   for i := 0 to s.N - 1 do sum := sum + Result.Nums[i];
   if s.N > 0 then Result.Mean := sum / s.N;
+  sum := 0;
+  for i := 0 to s.N - 1 do sum := sum + Sqr(Result.Nums[i] - Result.Mean);
+  if s.N > 0 then Result.Deviation := Sqrt(sum / s.N);
   SetLength(FList, Length(FList) + 1);
   FList[High(FList)] := Result;
 end;
@@ -250,7 +259,7 @@ var
   stats: TCondStats;
   own: TCondCache;
   cell: TCell;
-  d: Double;
+  d, mark: Double;
   i, n, count: Integer;
   key: string;
 begin
@@ -275,8 +284,14 @@ begin
     n := Length(stats.Nums);
     if (n = 0) or not CellNumber(cell, d) then exit;
     case rule.Op of
-      coAbove: Result := d > stats.Mean;
-      coBelow: Result := d < stats.Mean;
+      coAbove, coBelow:
+        begin
+          mark := StrToIntDef(Trim(rule.V1), 0) * stats.Deviation;
+          if rule.Op = coBelow then mark := -mark;
+          mark := stats.Mean + mark;
+          if rule.V2 = '=' then Result := Abs(d - mark) < 1e-9 else Result := False;
+          if rule.Op = coAbove then Result := Result or (d > mark) else Result := Result or (d < mark);
+        end;
     else
       count := StrToIntDef(Trim(rule.V1), 0);
       if count <= 0 then exit;
@@ -287,6 +302,86 @@ begin
   finally
     own.Free;
   end;
+end;
+
+{ is the date d in the period, seen from today?  Weeks run from Sunday, as Excel has them. }
+function InPeriod(const period: string; d: Double): Boolean;
+var
+  day, today, week: Integer;
+  y, m, dd, ty, tm, td, months: Integer;
+begin
+  day := Trunc(d);
+  today := Trunc(ClockNow());
+  week := today - (today - 1) mod 7;           { the Sunday that began it: day 1 was a Sunday }
+  case period of
+    'today': Result := day = today;
+    'yesterday': Result := day = today - 1;
+    'tomorrow': Result := day = today + 1;
+    'last7Days': Result := (day > today - 7) and (day <= today);
+    'thisWeek': Result := (day >= week) and (day < week + 7);
+    'lastWeek': Result := (day >= week - 7) and (day < week);
+    'nextWeek': Result := (day >= week + 7) and (day < week + 14);
+  else
+    Result := False;
+    if (day < 1) or not SerialToDate(day, y, m, dd) or not SerialToDate(today, ty, tm, td) then exit;
+    months := (y * 12 + m) - (ty * 12 + tm);
+    case period of
+      'thisMonth': Result := months = 0;
+      'lastMonth': Result := months = -1;
+      'nextMonth': Result := months = 1;
+    end;
+  end;
+end;
+
+{ where point k of a rule's own thresholds lies among the numbers of the range; False: it cannot be worked out }
+function PointAt(sh: TSheet; const rule: TCondRule; const point: string; const stats: TCondStats; calc: TCalc;
+  out at: Double; out orEqual: Boolean): Boolean;
+var
+  typ, value: string;
+  p, n, k: Integer;
+  lo, hi, x, pos_: Double;
+  f: TFormula;
+  epos: Integer;
+  v: TValue;
+  fs: TFormatSettings;
+begin
+  Result := False;
+  orEqual := Copy(point, 1, 1) <> '>';
+  typ := point;
+  if not orEqual then Delete(typ, 1, 1);
+  p := Pos(' ', typ);
+  value := '';
+  if p > 0 then begin value := Trim(Copy(typ, p + 1, MaxInt)); SetLength(typ, p - 1); end;
+  n := Length(stats.Nums);
+  lo := stats.Nums[0];
+  hi := stats.Nums[n - 1];
+  if typ = 'min' then begin at := lo; exit(True); end;
+  if typ = 'max' then begin at := hi; exit(True); end;
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  if not TryStrToFloat(value, x, fs) then
+  begin
+    if value = '' then exit;
+    if value[1] <> '=' then value := '=' + value;
+    if (calc = nil) or not CompileFormula(value, f, epos) then exit;
+    v := calc.EvalFormulaOn(sh, f);
+    f.Free;
+    if v.Kind <> vkNum then exit;
+    x := v.Num;
+  end;
+  case typ of
+    'percent': at := lo + (hi - lo) * x / 100;
+    'percentile':
+      begin
+        pos_ := Max(0, Min(100, x)) / 100 * (n - 1);
+        k := Trunc(pos_);
+        at := stats.Nums[k];
+        if k < n - 1 then at := at + (pos_ - k) * (stats.Nums[k + 1] - at);
+      end;
+  else
+    at := x;
+  end;
+  Result := True;
 end;
 
 function Blend(a, b: Integer; t: Double): Integer;
@@ -300,13 +395,16 @@ begin
   Result := (Part(16) shl 16) or (Part(8) shl 8) or Part(0);
 end;
 
-function CondVisualAt(sh: TSheet; r, c: Integer; cache: TCondCache): TCondVisual;
+function CondVisualAt(sh: TSheet; r, c: Integer; cache: TCondCache; calc: TCalc): TCondVisual;
 var
   i, k, n: Integer;
   q: TCondRule;
   cell: TCell;
   stats: TCondStats;
   d, lo, hi, t, mid: Double;
+  points: TStringArray;
+  at: array of Double;
+  orEqual: array of Boolean;
 begin
   Result.ScaleColor := -1;
   Result.Bar := -1;
@@ -328,9 +426,30 @@ begin
     if hi > lo then t := (d - lo) / (hi - lo) else t := 0.5;
     if t < 0 then t := 0;
     if t > 1 then t := 1;
+    points := nil;
+    if q.Stops <> '' then
+    begin
+      points := q.Stops.Split(['|']);
+      SetLength(at, Length(points));
+      SetLength(orEqual, Length(points));
+      for k := 0 to High(points) do
+        if not PointAt(sh, q, points[k], stats, calc, at[k], orEqual[k]) then points := nil;
+      if (points = nil) or ((q.Op = coScale) and (Length(points) <> 2 + Ord(q.Mid >= 0))) or
+         ((q.Op = coBar) and (Length(points) <> 2)) or ((q.Op = coIcons) and (Length(points) <> IconCount(q.IconSet))) then
+        points := nil;
+    end;
     case q.Op of
       coScale:
-        if Result.ScaleColor < 0 then
+        if (Result.ScaleColor < 0) and (points <> nil) then
+        begin
+          k := High(points);
+          if d <= at[0] then Result.ScaleColor := q.Low
+          else if d >= at[k] then Result.ScaleColor := q.High
+          else if (k = 2) and (d < at[1]) then Result.ScaleColor := Blend(q.Low, q.Mid, (d - at[0]) / (at[1] - at[0]))
+          else if k = 2 then Result.ScaleColor := Blend(q.Mid, q.High, (d - at[1]) / (at[2] - at[1]))
+          else Result.ScaleColor := Blend(q.Low, q.High, (d - at[0]) / (at[1] - at[0]));
+        end
+        else if Result.ScaleColor < 0 then
         begin
           if q.Mid < 0 then Result.ScaleColor := Blend(q.Low, q.High, t)
           else
@@ -347,7 +466,11 @@ begin
         if Result.Bar < 0 then
         begin
           { from zero when nothing is negative, so that the lengths compare }
-          if (lo >= 0) and (hi > 0) then Result.Bar := d / hi else Result.Bar := t;
+          if points <> nil then
+          begin
+            if at[1] > at[0] then Result.Bar := (d - at[0]) / (at[1] - at[0]) else Result.Bar := Ord(d >= at[1]);
+          end
+          else if (lo >= 0) and (hi > 0) then Result.Bar := d / hi else Result.Bar := t;
           if Result.Bar < 0 then Result.Bar := 0;
           if Result.Bar > 1 then Result.Bar := 1;
           Result.BarColor := q.Low;
@@ -358,13 +481,20 @@ begin
           Result.IconSet := q.IconSet;
           Result.Icon := 0;
           for k := 1 to IconCount(q.IconSet) - 1 do
-            if t >= IconPercent(IconCount(q.IconSet), k) / 100 then Result.Icon := k;
+            if points <> nil then
+            begin
+              if (d > at[k]) or (orEqual[k] and (d = at[k])) then Result.Icon := k;
+            end
+            else if t >= IconPercent(IconCount(q.IconSet), k) / 100 then Result.Icon := k;
         end;
     end;
   end;
 end;
 
 function CondMeets(sh: TSheet; r, c: Integer; const rule: TCondRule; calc: TCalc; cache: TCondCache): Boolean;
+var
+  cell: TCell;
+  d: Double;
 begin
   case rule.Op of
     0..9: Result := CellMeets(sh, r, c, TFilterOp(rule.Op), rule.V1);
@@ -373,6 +503,11 @@ begin
     12: Result := CellMeets(sh, r, c, foEndsWith, rule.V1);
     coFormula: Result := FormulaTrue(sh, r, c, rule, calc);
     coTop..coUnique: Result := RangeMeets(sh, r, c, rule, cache);
+    coPeriod:
+      begin
+        cell := sh.Find(r, c);
+        Result := (cell <> nil) and CellNumber(cell, d) and InPeriod(rule.V1, d);
+      end;
   else
     Result := False;
   end;
