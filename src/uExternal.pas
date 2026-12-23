@@ -5,7 +5,7 @@ unit uExternal;
 
 interface
 
-uses Classes, SysUtils, uSheet, uWorkbook, uFormula;
+uses Classes, SysUtils, uSheet, uWorkbook, uFormula, uStyles;
 
 { does a formula of book read the file whose name is given? }
 function ReadsFile(book: TWorkbook; const fileName: string): Boolean;
@@ -31,6 +31,33 @@ type
 { the cell (r, c) of the source to (toR, toC) of the destination; the looks are not touched.  Leaves the destination
   workbook the active one }
 procedure CopyCellAcross(var a: TAcrossCopy; r, c, toR, toC: Integer);
+
+type
+  { a whole sheet copied into a workbook (the same one or another).  Fill in the books and files; the rest comes back }
+  TSheetTransfer = record
+    SrcBook, DstBook: TWorkbook;
+    SrcFile, DstFile: string;          { '' = never saved }
+    KeptAsValue: Integer;              { formulas that became values }
+    ChartsLeft: Integer;               { charts left out: they draw from another sheet }
+    PivotsPlain: Integer;              { pivot tables that are now ordinary cells }
+    LinksDropped: Integer;             { Excel hyperlinks to places that did not come }
+    RulesLeft: Integer;                { conditional formats and validations that read a sheet that did not come }
+  end;
+
+  { a formula to be given another text }
+  TNewText = record
+    SheetId, R, C: Integer;
+    Raw: string;
+  end;
+  TNewTexts = array of TNewText;
+
+{ a copy of src at position at of the destination (its count: the end), under its name or that with a number.
+  Leaves the destination the active workbook }
+function TransferSheet(var a: TSheetTransfer; src: TSheet; at: Integer): TSheet;
+
+{ the formulas of book that read the sheet numbered fromId, written again to read newName ('Sheet' or '[file]Sheet');
+  the sheet skip is left out.  Nothing is changed; book is left the active one }
+function Retargeted(book: TWorkbook; fromId: Integer; const newName: string; skip: TSheet): TNewTexts;
 
 implementation
 
@@ -64,6 +91,16 @@ begin
   if sheet <> Id then exit;
   SetLength(Areas, Length(Areas) + 1);
   Areas[High(Areas)] := NormRange(r1, c1, r2, c2);
+end;
+
+procedure CollectFormulas(cell: TCell; data: Pointer);
+begin
+  if cell.Formula <> nil then TList(data).Add(cell);
+end;
+
+procedure CollectAllCells(cell: TCell; data: Pointer);
+begin
+  TList(data).Add(cell);
 end;
 
 procedure CollectCell(cell: TCell; data: Pointer);
@@ -127,6 +164,9 @@ type
     Src, Dst: TWorkbook;
     SrcFile, DstFile: string;
     Failed: Boolean;                   { some sheet cannot be named from the destination }
+    Same: Boolean;                     { copied within one workbook: other sheets keep their names }
+    OwnId: Integer;                    { a whole sheet goes: references to it are to the new one, OwnName }
+    OwnName: string;
     function IdOf(const name: string): Integer; override;
     function NameOf(id: Integer): string; override;
     function Linked(sheet: Integer): string;
@@ -174,6 +214,8 @@ function TAcrossNames.NameOf(id: Integer): string;
 var
   e: TExternalSheet;
 begin
+  if (OwnId <> 0) and (id = OwnId) then exit(OwnName);
+  if Same then exit(Src.NameOf(id));
   e := Src.ExternalById(id);
   if e = nil then exit(Linked(id));
   if (DstFile <> '') and SameText(e.Book, ExtractFileName(DstFile)) and (Dst.Find(e.Sheet) <> nil) then Result := e.Sheet
@@ -307,6 +349,311 @@ begin
     w.Free;
   end;
   if Result then Inc(book.Version);
+end;
+
+{ raw, read in a.SrcBook, as the destination writes it; with no link possible, names.Failed }
+function Translated(names: TAcrossNames; m: TRefMapper; const raw: string): string;
+var
+  f: TFormula;
+  pos: Integer;
+begin
+  Result := raw;
+  f := nil;
+  SheetDirectory := nil;
+  names.Src.Activate;
+  try
+    if CompileFormula(raw, f, pos) then
+    begin
+      SheetDirectory := names;
+      Result := f.MappedText(m);
+    end;
+  finally
+    f.Free;
+    SheetDirectory := nil;
+  end;
+end;
+
+function Retargeted(book: TWorkbook; fromId: Integer; const newName: string; skip: TSheet): TNewTexts;
+var
+  i, k, n: Integer;
+  list: TList;
+  w: TWanted;
+  names: TAcrossNames;
+  m: TAcrossMapper;
+  cell: TCell;
+  raw: string;
+begin
+  Result := nil;
+  n := 0;
+  list := TList.Create;
+  w := TWanted.Create;
+  names := TAcrossNames.Create;
+  m := TAcrossMapper.Create;
+  try
+    w.Id := fromId;
+    names.Src := book;
+    names.Dst := book;
+    names.Same := True;
+    names.OwnId := fromId;
+    names.OwnName := newName;
+    m.Names := names;
+    for i := 0 to book.Count - 1 do
+    begin
+      if book[i] = skip then continue;
+      list.Clear;
+      book[i].EachCell(@CollectFormulas, list);
+      for k := 0 to list.Count - 1 do
+      begin
+        cell := TCell(list[k]);
+        w.Areas := nil;
+        book.Activate;
+        TFormula(cell.Formula).CollectRefs(w);
+        if Length(w.Areas) = 0 then continue;
+        m.SrcSheet := book[i];
+        m.DstSheet := book[i];
+        raw := Translated(names, m, cell.Raw);
+        SetLength(Result, n + 1);
+        Result[n].SheetId := book[i].SheetId;
+        Result[n].R := cell.Row;
+        Result[n].C := cell.Col;
+        Result[n].Raw := raw;
+        Inc(n);
+      end;
+    end;
+  finally
+    m.Free;
+    names.Free;
+    w.Free;
+    list.Free;
+    book.Activate;
+  end;
+end;
+
+function TransferSheet(var a: TSheetTransfer; src: TSheet; at: Integer): TSheet;
+var
+  names: TAcrossNames;
+  m: TAcrossMapper;
+  dst: TSheet;
+  list: TList;
+  keys: TStringList;
+  i, k, n, was: Integer;
+  cell, made: TCell;
+  base, name, raw: string;
+  g: TRange;
+  d: Double;
+  p: Char;
+  t: string;
+  same: Boolean;
+
+  { a rule's formula as the destination reads it; False when it would have to read another workbook, which Excel does
+    not allow a rule to do }
+  function InRule(var s: string): Boolean;
+  var
+    had: Boolean;
+    now_: string;
+  begin
+    Result := True;
+    if (s = '') or (s[1] <> '=') then exit;
+    had := Pos('[', s) > 0;
+    names.Failed := False;
+    now_ := Translated(names, m, s);
+    Result := same or (not names.Failed and (had or (Pos('[', now_) = 0)));
+    s := now_;
+  end;
+
+  function Came(const ref: TChartRef): Boolean;
+  begin
+    Result := (ref.R1 = 0) or same or (ref.SheetId = src.SheetId);
+  end;
+
+  procedure Point(var ref: TChartRef);
+  begin
+    if (ref.R1 > 0) and (ref.SheetId = src.SheetId) then ref.SheetId := dst.SheetId;
+  end;
+
+  function Whole(const chart: TChartDef): Boolean;
+  var
+    s: Integer;
+  begin
+    Result := Came(chart.Categories);
+    for s := 0 to High(chart.Series) do
+      with chart.Series[s] do
+        Result := Result and Came(NameRef) and Came(Values) and Came(XValues) and Came(Sizes);
+  end;
+
+var
+  chart: TChartDef;
+  rule: TCondRule;
+  val: TValRule;
+  item: TKeptItem;
+  pivot: TPivotDef;
+  mark: string;
+begin
+  same := a.SrcBook = a.DstBook;
+  a.KeptAsValue := 0; a.ChartsLeft := 0; a.PivotsPlain := 0; a.LinksDropped := 0; a.RulesLeft := 0;
+  base := a.SrcBook.Names[a.SrcBook.IndexOf(src)];
+  name := base;
+  n := 2;
+  while a.DstBook.Find(name) <> nil do
+  begin
+    t := ' (' + IntToStr(n) + ')';
+    name := Copy(base, 1, 31 - Length(t)) + t;
+    Inc(n);
+  end;
+  dst := a.DstBook.Add(name);
+  Result := dst;
+  if dst = nil then exit;
+  if (at >= 0) and (at < a.DstBook.Count - 1) then a.DstBook.Move(a.DstBook.Count - 1, at);
+
+  dst.GlobalWidth := src.GlobalWidth;
+  dst.GlobalFmt := src.GlobalFmt;
+  dst.GlobalLabelPrefix := src.GlobalLabelPrefix;
+  dst.ZeroDisplay := src.ZeroDisplay;
+  dst.TitleR1 := src.TitleR1; dst.TitleR2 := src.TitleR2; dst.TitleC1 := src.TitleC1; dst.TitleC2 := src.TitleC2;
+  for i := 1 to HardMaxCol do
+    if src.ColWidthIsSet(i) then dst.SetColWidth(i, src.ColWidthSetting(i));
+  keys := TStringList.Create;
+  try
+    src.NameList(keys);
+    for i := 0 to keys.Count - 1 do
+      if src.FindName(keys[i], g) then dst.SetName(keys[i], g);
+  finally
+    keys.Free;
+  end;
+
+  names := TAcrossNames.Create;
+  m := TAcrossMapper.Create;
+  list := TList.Create;
+  try
+    names.Src := a.SrcBook;
+    names.Dst := a.DstBook;
+    names.SrcFile := a.SrcFile;
+    names.DstFile := a.DstFile;
+    names.Same := same;
+    names.OwnId := src.SheetId;
+    names.OwnName := name;
+    m.Names := names;
+    m.SrcSheet := src;
+    m.DstSheet := dst;
+    m.Block := NormRange(1, 1, MaxRow, MaxCol);
+
+    src.EachCell(@CollectAllCells, list);
+    for k := 0 to list.Count - 1 do
+    begin
+      cell := TCell(list[k]);
+      raw := cell.Raw;
+      if cell.Formula <> nil then
+      begin
+        names.Failed := False;
+        raw := Translated(names, m, raw);
+        if names.Failed then
+        begin
+          Inc(a.KeptAsValue);
+          a.SrcBook.Activate;
+          if CellNumber(cell, d) then raw := NumToRaw(d)
+          else if TextOf(cell, p, t) then raw := '''' + t
+          else raw := '=' + ErrText(cell.Val);
+        end;
+      end;
+      a.DstBook.Activate;
+      made := dst.Put(cell.Row, cell.Col, raw);
+      made.Fmt := cell.Fmt;
+    end;
+
+    a.DstBook.Activate;
+    dst.Layout.AssignFrom(src.Layout);
+    for i := dst.Layout.CondCount - 1 downto 0 do
+    begin
+      rule := dst.Layout.Cond(i);
+      { a condition by formula may be written without its = }
+      if (rule.Op = 13) and (rule.V1 <> '') and (rule.V1[1] <> '=') then rule.V1 := '=' + rule.V1;
+      if InRule(rule.V1) and InRule(rule.V2) then dst.Layout.SetCond(i, rule)
+      else
+      begin
+        dst.Layout.DeleteCond(i);
+        Inc(a.RulesLeft);
+      end;
+    end;
+    for i := dst.Layout.ValCount - 1 downto 0 do
+    begin
+      val := dst.Layout.Val(i);
+      if InRule(val.V1) and InRule(val.V2) then dst.Layout.SetVal(i, val)
+      else
+      begin
+        dst.Layout.DeleteVal(i);
+        Inc(a.RulesLeft);
+      end;
+    end;
+    a.DstBook.Activate;
+
+    for i := dst.Layout.ChartCount - 1 downto 0 do
+    begin
+      chart := CopyChart(dst.Layout.Chart(i));
+      if not Whole(chart) then
+      begin
+        dst.Layout.DeleteChart(i);
+        Inc(a.ChartsLeft);
+        continue;
+      end;
+      Point(chart.Categories);
+      for k := 0 to High(chart.Series) do
+        with chart.Series[k] do
+        begin
+          Point(NameRef); Point(Values); Point(XValues); Point(Sizes);
+        end;
+      dst.Layout.SetChart(i, chart);
+    end;
+
+    n := 0;
+    for i := 0 to High(dst.Layout.Pivots) do
+    begin
+      pivot := dst.Layout.Pivots[i];
+      if pivot.SourceSheet = src.SheetId then pivot.SourceSheet := dst.SheetId
+      else if not same then
+      begin
+        Inc(a.PivotsPlain);
+        continue;
+      end;
+      dst.Layout.Pivots[n] := pivot;
+      Inc(n);
+    end;
+    SetLength(dst.Layout.Pivots, n);
+
+    { places in the workbook that Excel hyperlinks name, as sheet numbers between #1 marks }
+    if not same then
+    begin
+      n := 0;
+      mark := #1 + IntToStr(src.SheetId) + #1;
+      for i := 0 to High(dst.Layout.Kept) do
+      begin
+        item := dst.Layout.Kept[i];
+        if item.IsLink and (item.Location <> '') then
+        begin
+          item.Location := StringReplace(item.Location, mark, #2, [rfReplaceAll]);
+          if Pos(#1, item.Location) > 0 then
+          begin
+            Inc(a.LinksDropped);
+            item.Location := '';
+            if item.Target = '' then continue;
+          end;
+          item.Location := StringReplace(item.Location, #2, #1 + IntToStr(dst.SheetId) + #1, [rfReplaceAll]);
+        end;
+        dst.Layout.Kept[n] := item;
+        Inc(n);
+      end;
+      SetLength(dst.Layout.Kept, n);
+    end
+    else
+      for i := 0 to High(dst.Layout.Kept) do
+        dst.Layout.Kept[i].Location := StringReplace(dst.Layout.Kept[i].Location, #1 + IntToStr(src.SheetId) + #1,
+          #1 + IntToStr(dst.SheetId) + #1, [rfReplaceAll]);
+    Inc(a.DstBook.Version);
+  finally
+    list.Free;
+    m.Free;
+    names.Free;
+    a.DstBook.Activate;
+  end;
 end;
 
 end.

@@ -389,6 +389,8 @@ type
     { the styles of a block go to another place (the target block is cleared first); with move the source is cleared }
     procedure CopyStyles(r1, c1, r2, c2, toR, toC: Integer; move: Boolean);
     procedure ClearStyles(r1, c1, r2, c2: Integer);
+    { everything another sheet's layout holds, taken over; its styles are looked up in this one's table }
+    procedure AssignFrom(src: TSheetLayout);
   end;
 
 function DefaultCellStyle: TCellStyle;
@@ -532,6 +534,57 @@ begin
   FHidCols.Free;
   if FOwnTable then Styles.Free;
   inherited Destroy;
+end;
+
+procedure TSheetLayout.AssignFrom(src: TSheetLayout);
+var
+  pair: TStyleMap.TDictionaryPair;
+  i: Integer;
+
+  procedure Sizes(from, into: TSizeMap);
+  var
+    s: TSizeMap.TDictionaryPair;
+  begin
+    into.Clear;
+    for s in from do into.Add(s.Key, s.Value);
+  end;
+
+  procedure Looks(from, into: TSizeMap);
+  var
+    s: TSizeMap.TDictionaryPair;
+  begin
+    into.Clear;
+    for s in from do into.Add(s.Key, Styles.Intern(src.Styles.Get(Word(Round(s.Value)))));
+  end;
+
+begin
+  Clear;
+  for pair in src.FCells do FCells.AddOrSetValue(pair.Key, Styles.Intern(src.Styles.Get(pair.Value)));
+  Looks(src.FColStyle, FColStyle);
+  Looks(src.FRowStyle, FRowStyle);
+  Sizes(src.FCols, FCols);
+  Sizes(src.FRows, FRows);
+  Sizes(src.FHidRows, FHidRows);
+  Sizes(src.FHidCols, FHidCols);
+  FMerges := Copy(src.FMerges);
+  FConds := Copy(src.FConds);
+  FVals := Copy(src.FVals);
+  FNotes := Copy(src.FNotes);
+  FQueries := Copy(src.FQueries);
+  FRuns := Copy(src.FRuns);
+  SetLength(FCharts, Length(src.FCharts));
+  for i := 0 to High(FCharts) do FCharts[i] := CopyChart(src.FCharts[i]);
+  Kept := Copy(src.Kept);
+  Pivots := Copy(src.Pivots);
+  FreezeRows := src.FreezeRows;
+  FreezeCols := src.FreezeCols;
+  AutoR1 := src.AutoR1; AutoC1 := src.AutoC1; AutoR2 := src.AutoR2; AutoC2 := src.AutoC2;
+  AutoCols := Copy(src.AutoCols);
+  AutoVals := Copy(src.AutoVals);
+  PrintAreas := Copy(src.PrintAreas);
+  TitleRow1 := src.TitleRow1; TitleRow2 := src.TitleRow2; TitleCol1 := src.TitleCol1; TitleCol2 := src.TitleCol2;
+  DefaultColWidth := src.DefaultColWidth;
+  DefaultRowHeight := src.DefaultRowHeight;
 end;
 
 procedure TSheetLayout.Clear;

@@ -1,7 +1,7 @@
 program xlsxkept_test;
 { links and pictures of an Excel file: held, moved with rows and columns, and written back }
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, Process, Zipper, base64, uEditOps, uSheet, uWorkbook, uStyles, uXlsx, uChart, uLimits, uFormula;
+uses SysUtils, Classes, Process, Zipper, base64, uEditOps, uSheet, uWorkbook, uStyles, uXlsx, uChart, uLimits, uFormula, uExternal;
 const
   Ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   NsR = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -122,6 +122,57 @@ begin
   left.Free;
 end;
 
+{ the first sheet, with its pictures, links and chart, moved into another workbook }
+procedure Moved;
+var
+  from, into: TWorkbook;
+  made: TSheet;
+  a: TSheetTransfer;
+  left: TStringList;
+  d: TChartDef;
+  rule: TCondRule;
+  i, links, pictures: Integer;
+begin
+  left := TStringList.Create;
+  from := TWorkbook.Create; from.Add('x');
+  LoadXlsx(from, dir + 'src.xlsx', left);
+  d := Default(TChartDef);
+  d.Name := 'own'; d.Row := 6; d.Col := 2; d.W := 200; d.H := 120;
+  SetLength(d.Series, 1);
+  d.Series[0].Values := ChartRef(from[0].SheetId, 1, 1, 2, 1);
+  from[0].Layout.AddChart(d);
+  d.Name := 'other';
+  d.Series[0].Values := ChartRef(from[1].SheetId, 1, 1, 2, 1);
+  from[0].Layout.AddChart(d);
+  rule := Default(TCondRule);
+  rule.R1 := 1; rule.C1 := 1; rule.R2 := 1; rule.C2 := 1;
+  rule.Op := 13;
+  rule.V1 := '''Two words''.A1>0';
+  from[0].Layout.AddCond(rule);
+  rule.V1 := '$B$1>0';
+  from[0].Layout.AddCond(rule);
+  into := TWorkbook.Create; into.Add('Keep');
+  a.SrcBook := from; a.DstBook := into;
+  a.SrcFile := dir + 'src.xlsx'; a.DstFile := dir + 'moved.xlsx';
+  made := TransferSheet(a, from[0], 1);
+  Check((made <> nil) and (into.Count = 2) and (into.Names[1] = 'First'), 'the sheet arrives');
+  Check((made.Layout.ChartCount = 1) and (a.ChartsLeft = 1) and (made.Layout.Chart(0).Series[0].Values.SheetId = made.SheetId),
+    'its own chart comes, the other is left out');
+  Check((made.Layout.CondCount = 1) and (made.Layout.Cond(0).V1 = '=$B$1>0') and (a.RulesLeft = 1),
+    'a rule that reads a sheet which stayed is left out');
+  Check(a.LinksDropped = 1, 'the hyperlink to a sheet that stayed is dropped');
+  SaveXlsx(into, dir + 'moved.xlsx');
+  into.Free; into := TWorkbook.Create; into.Add('x');
+  LoadXlsx(into, dir + 'moved.xlsx', left);
+  links := 0; pictures := 0;
+  for i := 0 to High(into[1].Layout.Kept) do
+    if into[1].Layout.Kept[i].IsLink then Inc(links)
+    else if (Length(into[1].Layout.Kept[i].Rels) = 1) and (Length(into[1].Layout.Kept[i].Rels[0].Data) > 30) then Inc(pictures);
+  Check((links = 1) and (pictures = 1), Format('saved: %d links, %d pictures', [links, pictures]));
+  Check(into[1].Layout.ChartCount = 1, 'and the chart');
+  into.Free; from.Free; left.Free;
+end;
+
 var
   b: TWorkbook;
   left: TStringList;
@@ -187,6 +238,7 @@ begin
   end;
   b.Free;
   left.Free;
+  if ParamCount <= 1 then Moved;
   WriteLn(total - fails, '/', total, ' checks passed');
   if fails > 0 then Halt(1);
 end.
