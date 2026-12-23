@@ -122,7 +122,8 @@ begin
       w.Id := e.Id;
       Wanted(book, w);
       if Length(w.Areas) = 0 then continue;
-      if e.Path = '' then e.Path := ExpandFileName(fileName);
+      { the file may have been moved together with the one that reads it }
+      if (e.Path = '') or not FileExists(e.Path) then e.Path := ExpandFileName(fileName);
       src := source.Find(e.Sheet);
       data := nil;
       if src <> nil then
