@@ -22,7 +22,7 @@ unit uEditOps;
 
 interface
 
-uses uWorkbook, uLimits, uSheet, uStyles, uFormula, uTable;
+uses uWorkbook, uLimits, uSheet, uStyles, uFormula, uTable, uArray;
 
 const
   MaxEditCells = 300000;
@@ -36,6 +36,12 @@ function TableBelow(sh: TSheet; r, c: Integer): Integer;
 { makes it that row longer, before the cell is filled: the formatting of the row above comes down, and the formula
   of each column that has one in every row of the data }
 procedure ExtendTable(sh: TSheet; t, typedCol: Integer);
+
+{ Makes the cells of g a table called name.  Without a header row one is put in, the cells below moving down
+  (g comes back as what the table covers).  '' or why it cannot be done. }
+function MakeTable(sh: TSheet; var g: TRange; hasHeader: Boolean; const name: string): string;
+{ what stands in the way of one, without changing anything }
+function CanMakeTable(sh: TSheet; const g: TRange; hasHeader: Boolean): string;
 
 function MoveRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
 function ValuesRange(sh: TSheet; const src: TRange; toR, toC: Integer): string;
@@ -575,6 +581,96 @@ begin
     else if (lay.StyleIndex(last + 1, c) = 0) and (lay.StyleIndex(last, c) <> 0) then
       lay.SetStyle(last + 1, c, lay.StyleOf(last, c));
   end;
+end;
+
+function CanMakeTable(sh: TSheet; const g: TRange; hasHeader: Boolean): string;
+var
+  lay: TSheetLayout;
+  area: TRange;
+  i, r, c: Integer;
+  m: TMerge;
+  a: TArrayPlace;
+
+  function Over(r1, c1, rows, cols: Integer): Boolean;
+  begin
+    Result := (rows > 0) and (cols > 0) and (r1 <= area.R2) and (r1 + rows - 1 >= area.R1)
+      and (c1 <= area.C2) and (c1 + cols - 1 >= area.C1);
+  end;
+
+begin
+  Result := '';
+  lay := sh.Layout;
+  { a row of names with nothing below gets one empty row to hold data }
+  area := g;
+  if (not hasHeader) or (area.R1 = area.R2) then Inc(area.R2);
+  if area.R2 > MaxRow then exit('There is no room below for the table');
+  for i := 0 to High(lay.Tables) do
+    with lay.Tables[i] do
+      if Over(R1, C1, R2 - R1 + 1, C2 - C1 + 1) then exit('That overlaps another table');
+  for i := 0 to lay.MergeCount - 1 do
+  begin
+    m := lay.Merge(i);
+    if Over(m.R1, m.C1, m.R2 - m.R1 + 1, m.C2 - m.C1 + 1) then exit('A table cannot hold merged cells');
+  end;
+  for i := 0 to High(lay.Pivots) do
+    if Over(lay.Pivots[i].R, lay.Pivots[i].C, lay.Pivots[i].Rows, lay.Pivots[i].Cols) then exit('That overlaps a pivot table');
+  for i := 0 to lay.QueryCount - 1 do
+    if Over(lay.Query(i).R, lay.Query(i).C, Max(1, lay.Query(i).Rows), Max(1, lay.Query(i).Cols)) then
+      exit('That overlaps the rows of a database query');
+  for i := 0 to lay.RunCount - 1 do
+    if Over(lay.HelperRun(i).R, lay.HelperRun(i).C, lay.HelperRun(i).Rows, lay.HelperRun(i).Cols) then
+      exit('That overlaps what a helper filled');
+  for r := g.R1 to g.R2 do
+    for c := g.C1 to g.C2 do
+      if ArrayOf(sh.Find(r, c), a) then exit('A table cannot hold array formulas');
+end;
+
+function MakeTable(sh: TSheet; var g: TRange; hasHeader: Boolean; const name: string): string;
+var
+  lay: TSheetLayout;
+  area: TRange;
+  d: TTableDef;
+  r, c, n: Integer;
+
+  function Over(r1, c1, rows, cols: Integer): Boolean;
+  begin
+    Result := (rows > 0) and (cols > 0) and (r1 <= area.R2) and (r1 + rows - 1 >= area.R1)
+      and (c1 <= area.C2) and (c1 + cols - 1 >= area.C1);
+  end;
+
+begin
+  Result := CanMakeTable(sh, g, hasHeader);
+  if Result <> '' then exit;
+  lay := sh.Layout;
+  area := g;
+  if (not hasHeader) or (area.R1 = area.R2) then Inc(area.R2);
+  { the sheet's one AutoFilter gives way to the table's own buttons }
+  if lay.AutoOn and Over(lay.AutoR1, lay.AutoC1, lay.AutoR2 - lay.AutoR1 + 1, lay.AutoC2 - lay.AutoC1 + 1) then
+  begin
+    for r := lay.AutoR1 + 1 to lay.AutoR2 do lay.SetRowHidden(r, False);
+    lay.AutoR1 := 0;
+    SetLength(lay.AutoCols, 0);
+    SetLength(lay.AutoVals, 0);
+  end;
+  if not hasHeader then
+  begin
+    Result := InsertCells(sh, NormRange(g.R1, g.C1, g.R1, g.C2), True);
+    if Result <> '' then exit;
+    for c := g.C1 to g.C2 do sh.Put(g.R1, c, '''Column' + IntToStr(c - g.C1 + 1));
+  end;
+  g := area;
+  d := Default(TTableDef);
+  d.Name := name;
+  d.R1 := g.R1; d.C1 := g.C1; d.R2 := g.R2; d.C2 := g.C2;
+  d.Header := True;
+  d.Filter := True;
+  d.Style := 'TableStyleMedium2';
+  d.RowStripes := True;
+  SetLength(d.Columns, g.C2 - g.C1 + 1);      { (named from the header cells by the workbook) }
+  n := Length(lay.Tables);
+  SetLength(lay.Tables, n + 1);
+  lay.Tables[n] := d;
+  Inc(lay.TablesVersion);
 end;
 
 function CopyRange(sh: TSheet; const src, dst: TRange): string;

@@ -81,6 +81,7 @@ var
   before: TTableDefs;
   back, font: Integer;
   strong: Boolean;
+  g: TRange;
 begin
   if ParamCount > 0 then dir := ParamStr(1) else dir := GetTempDir;
   FormulaDialect := fdOpen;
@@ -236,6 +237,31 @@ begin
   { without its header row it is no table }
   DeleteRows(sh, 1, 1);
   Check(Length(sh.Layout.Tables) = 0, 'gone with its header');
+
+  { making one: with names in the first row, and without }
+  b.Free;
+  b := TWorkbook.Create;
+  sh := b.Add('Data');
+  b.Activate;
+  sh.Put(1, 1, 'Name'); sh.Put(1, 2, '2025'); sh.Put(2, 1, 'fig'); sh.Put(2, 2, '4'); sh.Put(3, 1, 'date'); sh.Put(3, 2, '6');
+  g := NormRange(1, 1, 3, 2);
+  Check(MakeTable(sh, g, True, 'Table1') = '', 'a table is made');
+  b.SyncTables;
+  Check((sh.Layout.Tables[0].Columns[0].Name = 'Name') and (sh.Layout.Tables[0].Columns[1].Name = '2025')
+    and (sh.Find(1, 2).Raw = '''2025'), 'a number among the column names becomes text');
+  Check(CanMakeTable(sh, NormRange(2, 2, 6, 6), True) <> '', 'not over another');
+  sh.Put(6, 1, '7'); sh.Put(6, 2, '8'); sh.Put(7, 1, '9'); sh.Put(7, 2, '10');
+  g := NormRange(6, 1, 7, 2);
+  Check(MakeTable(sh, g, False, 'Table2') = '', 'one without names');
+  b.SyncTables;
+  Check((g.R1 = 6) and (g.R2 = 8) and (sh.Find(6, 1).Raw = '''Column1') and (sh.Find(7, 1).Raw = '7') and (sh.Find(8, 2).Raw = '10'),
+    'gets a row of names, the data moving down');
+  g := NormRange(12, 1, 12, 2);
+  sh.Put(12, 1, 'x'); sh.Put(12, 2, 'y');
+  Check((MakeTable(sh, g, True, 'Table3') = '') and (sh.Layout.Tables[2].R2 = 13), 'names alone get an empty row of data');
+  b.SyncTables;
+  SaveXlsx(b, dir + 'h.xlsx');
+
 
   WriteLn(total - bad, '/', total, ' checks passed');
   if bad > 0 then Halt(1);
