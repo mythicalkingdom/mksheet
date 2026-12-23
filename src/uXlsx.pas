@@ -1295,7 +1295,7 @@ begin
   begin
     { pictures other than those taken along: in page headers, backgrounds and the like }
     if (Pos('xl/media/', sink.Names[k]) = 1) and (media.IndexOf(sink.Names[k]) < 0) then LeftOut(left, 'other pictures');
-    if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros (not run here; saved back to a .xlsm file)');
+    if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros (run one with Helpers, Run Macro; they are kept when saved as .xlsm)');
     if Pos('xl/ctrlProps/', sink.Names[k]) = 1 then LeftOut(left, 'buttons and other controls');
   end;
 end;

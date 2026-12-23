@@ -35,6 +35,13 @@ procedure AutoValues(sh: TSheet; col: Integer; list: TStrings);
 { shows the rows of the AutoFilter range, then hides those that miss a chosen value; returns the number of rows shown }
 function ApplyAutoFilter(sh: TSheet): Integer;
 
+const
+  { an AutoFilter choice that starts with this is a rule (">100", "<>0", "*north*") rather than a value to equal }
+  AutoRule = #1;
+
+{ true when the row is hidden by the sheet's AutoFilter (copying and deleting pass over such rows) }
+function FilteredOut(sh: TSheet; r: Integer): Boolean;
+
 implementation
 
 uses SysUtils, uFormula, uStyles;
@@ -172,6 +179,53 @@ begin
   end;
 end;
 
+function FilteredOut(sh: TSheet; r: Integer): Boolean;
+var
+  lay: TSheetLayout;
+begin
+  lay := sh.Layout;
+  Result := lay.AutoOn and (Length(lay.AutoCols) > 0) and (r > lay.AutoR1) and (r <= lay.AutoR2) and lay.RowHidden(r);
+end;
+
+{ a comparison in front, or * at either end }
+function MeetsRule(sh: TSheet; r, c: Integer; rule: string): Boolean;
+var
+  op: TFilterOp;
+  starts, ends: Boolean;
+  n: Integer;
+begin
+  op := foEquals;
+  n := 2;
+  if Copy(rule, 1, 2) = '<>' then op := foNotEquals
+  else if Copy(rule, 1, 2) = '>=' then op := foGreaterEq
+  else if Copy(rule, 1, 2) = '<=' then op := foLessEq
+  else
+  begin
+    n := 1;
+    if Copy(rule, 1, 1) = '>' then op := foGreater
+    else if Copy(rule, 1, 1) = '<' then op := foLess
+    else if Copy(rule, 1, 1) <> '=' then n := 0;
+  end;
+  Delete(rule, 1, n);
+  if rule = '' then
+  begin
+    if op = foNotEquals then exit(CellMeets(sh, r, c, foNotEmpty, ''));
+    exit(CellMeets(sh, r, c, foEmpty, ''));
+  end;
+  starts := rule[1] = '*';
+  ends := rule[Length(rule)] = '*';
+  if (op in [foEquals, foNotEquals]) and (starts or ends) then
+  begin
+    rule := StringReplace(rule, '*', '', [rfReplaceAll]);
+    if starts and ends then Result := CellMeets(sh, r, c, foContains, rule)
+    else if ends then Result := CellMeets(sh, r, c, foBeginsWith, rule)
+    else Result := CellMeets(sh, r, c, foEndsWith, rule);
+    if op = foNotEquals then Result := not Result;
+    exit;
+  end;
+  Result := CellMeets(sh, r, c, op, rule);
+end;
+
 function ApplyAutoFilter(sh: TSheet): Integer;
 var
   r, k: Integer;
@@ -183,7 +237,11 @@ begin
   begin
     ok := True;
     for k := 0 to High(sh.Layout.AutoCols) do
-      if CompareText(AutoText(sh, r, sh.Layout.AutoCols[k]), sh.Layout.AutoVals[k]) <> 0 then ok := False;
+      if Copy(sh.Layout.AutoVals[k], 1, 1) = AutoRule then
+      begin
+        if not MeetsRule(sh, r, sh.Layout.AutoCols[k], Copy(sh.Layout.AutoVals[k], 2, MaxInt)) then ok := False;
+      end
+      else if CompareText(AutoText(sh, r, sh.Layout.AutoCols[k]), sh.Layout.AutoVals[k]) <> 0 then ok := False;
     sh.Layout.SetRowHidden(r, not ok);
     if ok then Inc(Result);
   end;

@@ -60,3 +60,11 @@ must decode, re-encode to the same bytes and recalculate to the value the file s
 * Programs take a change when they move their mksheet checkout forward; the program's own tests are run first.
 
 The direction of the layer (workbook, OpenFormula, ODS, XLSX, data connections) is in [docs/PLAN.md](docs/PLAN.md).
+
+## Macros
+
+`uVbaProj` reads the VBA source kept in an `.xlsm` file, `uVbaParse` and `uVbaRun` run it, and `uVbaExcel` gives it the
+workbook. A host (a `TVbaHost`) supplies the message boxes; the interpreter has no access to files, programs or the
+network, and stops a macro that runs too long. They are written from Microsoft's published descriptions of the language
+and file format (MS-VBAL, MS-CFB, MS-OVBA) and of the Excel object model.
+

@@ -1,0 +1,411 @@
+{ Worksheet, Sheets, Workbook, Application, the window and WorksheetFunction (included by uVbaExcel) }
+
+type
+  TSheetObj = class(TVbaObject)
+    Host: TExcelHost;
+    Sheet: TSheet;
+    constructor CreateSheet(h: TExcelHost; sh: TSheet);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  TSheetsObj = class(TVbaObject)
+    Host: TExcelHost;
+    constructor CreateSheets(h: TExcelHost);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Items(out list: TVals): Boolean; override;
+  end;
+
+  TBookObj = class(TVbaObject)
+    Host: TExcelHost;
+    constructor CreateBook_(h: TExcelHost);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+  end;
+
+  TAppObj = class(TVbaObject)
+    Host: TExcelHost;
+    constructor CreateApp(h: TExcelHost);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  TWindowObj = class(TVbaObject)
+    Host: TExcelHost;
+    constructor CreateWindow_(h: TExcelHost);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+  end;
+
+  TFunctionsObj = class(TVbaObject)
+    Host: TExcelHost;
+    Raises: Boolean;
+    constructor CreateFunctions(h: TExcelHost; raises_: Boolean);
+    function TypeName: string; override;
+    function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+  end;
+
+function TSheetObj_(h: TExcelHost; sh: TSheet): TVbaObject;
+begin
+  Result := TSheetObj.CreateSheet(h, sh);
+end;
+
+constructor TSheetObj.CreateSheet(h: TExcelHost; sh: TSheet);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+  Sheet := sh;
+end;
+
+function TSheetObj.TypeName: string;
+begin
+  Result := 'Worksheet';
+end;
+
+function TSheetObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  whole, o: TRangeObj;
+  a, b: TVal;
+  i, maxR, maxC: Integer;
+
+  function Corner(const x: TVal): TRangeObj;
+  begin
+    if (x.K = vtObj) and (x.O is TRangeObj) then Result := TRangeObj(x.O)
+    else Result := TRangeObj(Host.RangeFromText(Sheet, ToStr(x)));
+  end;
+
+begin
+  Result := True;
+  v := VEmpty;
+  case name of
+    'range':
+      begin
+        a := Arg(args, 0, 'cell1');
+        if a.K = vtMissing then VbaFail(449, 'Range needs an address');
+        if not Has(args, 1, 'cell2') then
+        begin
+          o := Corner(a);
+          v := VObj(TRangeObj.CreateAreas(Host, o.Sheet, o.Areas, rsCells));
+        end
+        else
+        begin
+          { the block that holds both corners }
+          b := Arg(args, 1, 'cell2');
+          o := Corner(a);
+          whole := Corner(b);
+          v := VObj(TRangeObj.CreateBlock(Host, o.Sheet, Min(o.First.R1, whole.First.R1), Min(o.First.C1, whole.First.C1),
+            Max(o.First.R2, whole.First.R2), Max(o.First.C2, whole.First.C2)));
+        end;
+      end;
+    'cells', 'rows', 'columns':
+      begin
+        whole := TRangeObj.CreateBlock(Host, Sheet, 1, 1, MaxRow, MaxCol);
+        if name = 'rows' then whole.Shape := rsRows else if name = 'columns' then whole.Shape := rsCols;
+        if Length(args) = 0 then v := VObj(whole) else Result := whole.Get(name, args, v);
+      end;
+    'usedrange':
+      begin
+        maxR := 1;
+        maxC := 1;
+        UsedEnd(Sheet, maxR, maxC);
+        v := VObj(TRangeObj.CreateBlock(Host, Sheet, 1, 1, maxR, maxC));
+      end;
+    'name': v := VStr(Host.Book.Names[Host.Book.IndexOf(Sheet)]);
+    'codename': v := VStr(Sheet.Layout.CodeName);
+    'index': v := VNum(Host.Book.IndexOf(Sheet) + 1);
+    'visible':
+      case Sheet.Layout.Visibility of
+        svShown: v := VNum(-1);
+        svHidden: v := VNum(0);
+      else
+        v := VNum(2);
+      end;
+    'activate', 'select':
+      begin
+        if Sheet.Layout.Visibility <> svShown then VbaFail(1004, 'A hidden sheet cannot be selected');
+        Host.Active := Sheet;
+      end;
+    'calculate':
+      begin
+        Host.Wrote;
+        Host.Fresh;
+      end;
+    'paste':
+      begin
+        if Host.ClipSheet = nil then VbaFail(1004, 'Paste: nothing has been copied');
+        o := TRangeObj.CreateAreas(Host, Host.ClipSheet, Host.Clip, rsCells);
+        a := Arg(args, 0, 'destination');
+        if (a.K = vtObj) and (a.O is TRangeObj) then whole := TRangeObj(a.O)
+        else whole := TRangeObj.CreateAreas(Host, Sheet, Host.Selection(Sheet).Areas, rsCells);
+        o.CopyTo(whole, -4104);
+        if Host.ClipCut then
+        begin
+          ClearCut(Host.ClipSheet, Host.Clip[0], whole);
+          Host.ClipSheet := nil;
+        end;
+      end;
+    'autofiltermode': v := VBool(Sheet.Layout.AutoOn);
+    'showalldata':
+      if Sheet.Layout.AutoOn then
+      begin
+        SetLength(Sheet.Layout.AutoCols, 0);
+        SetLength(Sheet.Layout.AutoVals, 0);
+        ShowAllRows(Sheet, NormRange(Sheet.Layout.AutoR1, Sheet.Layout.AutoC1, Sheet.Layout.AutoR2, Sheet.Layout.AutoC2));
+        Sheet.MarkChanged;
+      end;
+    'evaluate': v := VObj(Host.RangeFromText(Sheet, ToStr(Arg(args, 0))));
+    'parent': v := VObj(TBookObj.CreateBook_(Host));
+  else
+    Result := False;
+  end;
+end;
+
+function TSheetObj.Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean;
+var
+  i, shown, state: Integer;
+begin
+  Result := True;
+  case name of
+    'name':
+      if not Host.Book.Rename(Sheet, ToStr(v)) then VbaFail(1004, 'That sheet name cannot be used: ' + ToStr(v));
+    'visible':
+      begin
+        state := svShown;
+        if v.K = vtBool then
+        begin
+          if v.N = 0 then state := svHidden;
+        end
+        else if ToLong(v) = 0 then state := svHidden
+        else if ToLong(v) = 2 then state := svVeryHidden;
+        if state <> svShown then
+        begin
+          shown := 0;
+          for i := 0 to Host.Book.Count - 1 do
+            if (Host.Book[i] <> Sheet) and (Host.Book[i].Layout.Visibility = svShown) then Inc(shown);
+          if shown = 0 then VbaFail(1004, 'A workbook needs one sheet that is not hidden');
+        end;
+        Sheet.Layout.Visibility := state;
+        if (state <> svShown) and (Host.Active = Sheet) then
+          for i := Host.Book.Count - 1 downto 0 do
+            if Host.Book[i].Layout.Visibility = svShown then Host.Active := Host.Book[i];
+        Sheet.MarkChanged;
+      end;
+    'autofiltermode':
+      if not ToBool(v) and Sheet.Layout.AutoOn then
+      begin
+        ShowAllRows(Sheet, NormRange(Sheet.Layout.AutoR1, Sheet.Layout.AutoC1, Sheet.Layout.AutoR2, Sheet.Layout.AutoC2));
+        Sheet.Layout.AutoR1 := 0;
+        SetLength(Sheet.Layout.AutoCols, 0);
+        SetLength(Sheet.Layout.AutoVals, 0);
+        Sheet.MarkChanged;
+      end;
+  else
+    Result := False;
+  end;
+end;
+
+constructor TSheetsObj.CreateSheets(h: TExcelHost);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+end;
+
+function TSheetsObj.TypeName: string;
+begin
+  Result := 'Sheets';
+end;
+
+function TSheetsObj.Items(out list: TVals): Boolean;
+var
+  i: Integer;
+begin
+  SetLength(list, Host.Book.Count);
+  for i := 0 to Host.Book.Count - 1 do list[i] := VObj(TSheetObj.CreateSheet(Host, Host.Book[i]));
+  Result := True;
+end;
+
+function TSheetsObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  sh: TSheet;
+  x: TVal;
+  at: Integer;
+begin
+  Result := True;
+  v := VEmpty;
+  case name of
+    'count': v := VNum(Host.Book.Count);
+    '', 'item': v := VObj(TSheetObj.CreateSheet(Host, Host.SheetByName(Arg(args, 0))));
+    'add':
+      begin
+        if Host.Book.Count >= 250 then VbaFail(1004, 'Too many sheets');
+        { Before and After say where; else before the active sheet }
+        at := Host.Book.IndexOf(Host.Active);
+        x := Arg(args, 0, 'before');
+        if (x.K = vtObj) and (x.O is TSheetObj) then at := Host.Book.IndexOf(TSheetObj(x.O).Sheet);
+        x := Arg(args, 1, 'after');
+        if (x.K = vtObj) and (x.O is TSheetObj) then at := Host.Book.IndexOf(TSheetObj(x.O).Sheet) + 1;
+        sh := Host.Book.Add('');
+        if sh = nil then VbaFail(1004, 'A sheet cannot be added');
+        sh.Layout.DefaultRowHeight := 15;
+        sh.Layout.DefaultColWidth := 56;
+        Host.Book.Move(Host.Book.Count - 1, at);
+        Host.Active := sh;
+        Host.Wrote;
+        v := VObj(TSheetObj.CreateSheet(Host, sh));
+      end;
+  else
+    Result := False;
+  end;
+end;
+
+constructor TBookObj.CreateBook_(h: TExcelHost);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+end;
+
+function TBookObj.TypeName: string;
+begin
+  Result := 'Workbook';
+end;
+
+function TBookObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+begin
+  Result := True;
+  v := VEmpty;
+  case name of
+    'sheets', 'worksheets': Result := Host.Global('worksheets', args, v);
+    'activesheet': v := VObj(TSheetObj.CreateSheet(Host, Host.Active));
+    'save', 'saveas', 'close', 'savecopyas':
+      VbaFail(70, 'Macros here cannot save or close files: save the workbook yourself when it has run');
+  else
+    Result := False;
+  end;
+end;
+
+constructor TAppObj.CreateApp(h: TExcelHost);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+end;
+
+function TAppObj.TypeName: string;
+begin
+  Result := 'Application';
+end;
+
+function TAppObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  s: string;
+  ok: Boolean;
+begin
+  Result := True;
+  v := VEmpty;
+  case name of
+    'worksheetfunction': v := VObj(TFunctionsObj.CreateFunctions(Host, True));
+    'calculate', 'calculatefull':
+      begin
+        Host.Wrote;
+        Host.Fresh;
+      end;
+    'screenupdating', 'displayalerts', 'enableevents': v := VBool(True);
+    'calculation': v := VNum(-4105);
+    'cutcopymode': v := VBool(Host.ClipSheet <> nil);
+    'decimalseparator': v := VStr('.');
+    'pathseparator': v := VStr('/');
+    'inputbox':
+      begin
+        ok := Host.InputBox(ToStr(Arg(args, 0, 'prompt')), '', '', s);
+        if ok then v := VStr(s) else v := VBool(False);
+      end;
+    'activesheet', 'activecell', 'selection', 'activewindow', 'activeworkbook', 'thisworkbook', 'range', 'cells', 'rows',
+    'columns', 'worksheets', 'sheets', 'union', 'intersect':
+      Result := Host.Global(name, args, v);
+  else
+    { Application.Sum(...), which gives an error value rather than stopping }
+    v := Host.WorksheetFunction_(name, args, False);
+  end;
+end;
+
+function TAppObj.Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean;
+begin
+  Result := True;
+  case name of
+    'cutcopymode': if not ToBool(v) then Host.ClipSheet := nil;
+    'screenupdating', 'displayalerts', 'enableevents', 'calculation', 'statusbar', 'cursor', 'displaystatusbar': ;
+  else
+    Result := False;
+  end;
+end;
+
+constructor TWindowObj.CreateWindow_(h: TExcelHost);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+end;
+
+function TWindowObj.TypeName: string;
+begin
+  Result := 'Window';
+end;
+
+function TWindowObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+begin
+  Result := True;
+  v := VEmpty;
+  case name of
+    'smallscroll', 'largescroll', 'scrollintoview': ;
+    'scrollrow', 'scrollcolumn': v := VNum(1);
+    'zoom': v := VNum(100);
+    'freezepanes': v := VBool((Host.Active.Layout.FreezeRows > 0) or (Host.Active.Layout.FreezeCols > 0));
+  else
+    Result := False;
+  end;
+end;
+
+function TWindowObj.Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean;
+var
+  s: TVbaSelection;
+begin
+  Result := True;
+  case name of
+    'freezepanes':
+      begin
+        s := Host.Selection(Host.Active);
+        Host.Active.Layout.FreezeRows := 0;
+        Host.Active.Layout.FreezeCols := 0;
+        if ToBool(v) then
+        begin
+          Host.Active.Layout.FreezeRows := s.ActR - 1;
+          Host.Active.Layout.FreezeCols := s.ActC - 1;
+        end;
+        Host.Active.MarkChanged;
+      end;
+    { where the view is scrolled to is left to the user }
+    'scrollrow', 'scrollcolumn', 'zoom', 'displaygridlines', 'view', 'tabratio': ;
+  else
+    Result := False;
+  end;
+end;
+
+constructor TFunctionsObj.CreateFunctions(h: TExcelHost; raises_: Boolean);
+begin
+  inherited Create(h.Pool);
+  Host := h;
+  Raises := raises_;
+end;
+
+function TFunctionsObj.TypeName: string;
+begin
+  Result := 'WorksheetFunction';
+end;
+
+function TFunctionsObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
+begin
+  v := Host.WorksheetFunction_(name, args, Raises);
+  Result := True;
+end;

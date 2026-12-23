@@ -143,11 +143,12 @@ type
     { takes the snapshot over; more: one action with the step before it }
     procedure Keep(const what: string; sh: TSheet; snap: TSheetSnap; more: Boolean = False);
     { a sheet has just been added }
-    procedure AddedSheet(const what: string; sh: TSheet);
+    { more: one action with the step before it }
+    procedure AddedSheet(const what: string; sh: TSheet; more: Boolean = False);
     { deletes the sheet, keeping it for Undo (not the only sheet of a book) }
     procedure DeleteSheet(const what: string; sh: TSheet);
     { a sheet has just been renamed }
-    procedure RenamedSheet(const what: string; sh: TSheet; const oldName: string);
+    procedure RenamedSheet(const what: string; sh: TSheet; const oldName: string; more: Boolean = False);
     { the last Undo or Redo added, removed or renamed a sheet }
     property SheetsChanged: Boolean read FSheetsChanged;
     procedure Clear;
@@ -787,10 +788,14 @@ begin
   SetLength(Result.Formulas, k);
 end;
 
-procedure TUndoStack.AddedSheet(const what: string; sh: TSheet);
+procedure TUndoStack.AddedSheet(const what: string; sh: TSheet; more: Boolean);
+var
+  e: TUndoEntry;
 begin
   FreeList(FRedo);
-  FUndo.Add(NewEntry(what, sh, ukAdded));
+  e := NewEntry(what, sh, ukAdded);
+  e.More := more and (FUndo.Count > 0);
+  FUndo.Add(e);
   Trim;
 end;
 
@@ -806,13 +811,14 @@ begin
   Trim;
 end;
 
-procedure TUndoStack.RenamedSheet(const what: string; sh: TSheet; const oldName: string);
+procedure TUndoStack.RenamedSheet(const what: string; sh: TSheet; const oldName: string; more: Boolean);
 var
   e: TUndoEntry;
 begin
   FreeList(FRedo);
   e := NewEntry(what, sh, ukRenamed);
   e.Name := oldName;
+  e.More := more and (FUndo.Count > 0);
   FUndo.Add(e);
   Trim;
 end;
