@@ -4,7 +4,7 @@ program vba_test;
 {$mode objfpc}{$H+}
 
 uses SysUtils, Classes, uLimits, uSheet, uStyles, uWorkbook, uCalc, uFormula, uFuncLib, uFnOpen,
-  uVbaValue, uVbaRun, uVbaExcel, uVbaProj;
+  uVbaValue, uVbaRun, uVbaExcel, uVbaProj, uFilter, uXlsx;
 
 var
   Fails, Total: Integer;
@@ -170,6 +170,27 @@ begin
   Check((Length(run.Macros) = 1) and (run.Macros[0].Name = 'A'), 'only public Subs without arguments are macros');
 end;
 
+{ a filter rule must come back from an XLSX file as it was }
+procedure RoundTrip(const rule: string);
+var
+  b2: TWorkbook;
+  f: string;
+  lay: TSheetLayout;
+begin
+  f := GetTempDir + 'vba_filter' + IntToStr(GetProcessID) + '.xlsx';
+  SaveXlsx(book, f);
+  b2 := TWorkbook.Create;
+  b2.Add('x');
+  try
+    LoadXlsx(b2, f);
+    lay := b2[0].Layout;
+    Check((Length(lay.AutoVals) = 1) and (lay.AutoVals[0] = AutoRule + rule), 'the rule ' + rule + ' is saved and read');
+  finally
+    b2.Free;
+    DeleteFile(f);
+  end;
+end;
+
 procedure Cells_;
 begin
   Ok('Range("A1") = 5' + #10 + 'Cells(2, 1).Value = 7' + #10 + 'Range("A3").Formula = "=SUM(A1:A2)"' + #10 +
@@ -243,6 +264,11 @@ begin
   Ok('Range("A1") = "n"' + #10 + 'Range("A2") = "north east": Range("A3") = "south"' + #10 +
     'Range("A1:A3").AutoFilter 1, "*east*"', 'a wildcard');
   Check(not sh.Layout.RowHidden(2) and sh.Layout.RowHidden(3), 'filtered by it');
+  RoundTrip('*east*');
+  Ok('Range("A1") = "n": Range("A2") = 5: Range("A3") = 1' + #10 + 'Range("A1:A3").AutoFilter 1, ">2"', 'a comparison');
+  RoundTrip('>2');
+  Ok('Range("A1") = "n": Range("A2") = 5: Range("B3") = 1' + #10 + 'Range("A1:B3").AutoFilter 1, "<>"', 'not blank');
+  RoundTrip('<>');
   Check(Pos('another workbook', Go('Range("A1").Formula = "=VLOOKUP(A2,''C:\x\[b.xlsx]S''!A:B,2,0)"')) > 0, 'links to other files are refused');
 
   Ok('Range("A1") = 1: Range("A2").Formula = "=A1+1"' + #10 + 'Range("A1:A2").Copy' + #10 + 'Range("C1").Select' + #10 +

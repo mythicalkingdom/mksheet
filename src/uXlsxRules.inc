@@ -1309,6 +1309,33 @@ end;
 
 { ---- AutoFilter ---- }
 
+{ the comparisons of a filter rule, as written in front of it and as XLSX names them }
+const
+  RuleSigns: array[0..5] of string = ('<>', '>=', '<=', '>', '<', '=');
+  RuleNames: array[0..5] of string = ('notEqual', 'greaterThanOrEqual', 'lessThanOrEqual', 'greaterThan', 'lessThan', 'equal');
+
+function RuleXml(rule: string): string;
+var
+  i: Integer;
+  name: string;
+begin
+  name := '';
+  for i := 0 to High(RuleSigns) do
+    if Copy(rule, 1, Length(RuleSigns[i])) = RuleSigns[i] then
+    begin
+      name := ' operator="' + RuleNames[i] + '"';
+      Delete(rule, 1, Length(RuleSigns[i]));
+      break;
+    end;
+  if rule = '' then
+  begin
+    { Excel writes "not blank" as not equal to a space }
+    if name = ' operator="notEqual"' then rule := ' '
+    else exit('<filters blank="1"/>');
+  end;
+  Result := '<customFilters><customFilter' + name + ' val="' + XmlEsc(rule) + '"/></customFilters>';
+end;
+
 function AutoFilterXml(sh: TSheet): string;
 var
   lay: TSheetLayout;
@@ -1328,7 +1355,8 @@ begin
     k := lay.AutoCrit(c);
     if k < 0 then Continue;
     Result := Result + '<filterColumn colId="' + IntToStr(c - lay.AutoC1) + '">';
-    if lay.AutoVals[k] = '' then Result := Result + '<filters blank="1"/>'
+    if Copy(lay.AutoVals[k], 1, 1) = AutoRule then Result := Result + RuleXml(Copy(lay.AutoVals[k], 2, MaxInt))
+    else if lay.AutoVals[k] = '' then Result := Result + '<filters blank="1"/>'
     else Result := Result + '<filters><filter val="' + XmlEsc(lay.AutoVals[k]) + '"/></filters>';
     Result := Result + '</filterColumn>';
   end;
@@ -1338,7 +1366,9 @@ end;
 procedure ReadAutoFilter(sh: TSheet; doc: TXMLDocument; left: TStrings);
 var
   af, f, one: TDOMNode;
-  cols, values: TList;
+  cols, values, rules: TList;
+  op, v: string;
+  k: Integer;
   rects: TRects;
   i, col: Integer;
   blank: Boolean;
@@ -1364,7 +1394,25 @@ begin
           if blank then sh.Layout.SetAutoCrit(col, '', True)
           else sh.Layout.SetAutoCrit(col, Attr(TDOMNode(values[0]), 'val'), True);
         end
-        else if TDOMNode(cols[i]).FirstChild <> nil then LeftOut(left, 'filter choices');
+        else
+        begin
+          { one comparison or wildcard }
+          rules := NodeChildren(Child(TDOMNode(cols[i]), 'customFilters'), 'customFilter');
+          try
+            if (col >= rects[0].C1) and (col <= rects[0].C2) and (rules.Count = 1) then
+            begin
+              op := Attr(TDOMNode(rules[0]), 'operator');
+              v := Attr(TDOMNode(rules[0]), 'val');
+              if (op = 'notEqual') and (v = ' ') then v := '';
+              for k := 0 to High(RuleNames) do
+                if (op = RuleNames[k]) and (op <> 'equal') then v := RuleSigns[k] + v;
+              sh.Layout.SetAutoCrit(col, AutoRule + v, True);
+            end
+            else if TDOMNode(cols[i]).FirstChild <> nil then LeftOut(left, 'filter choices');
+          finally
+            rules.Free;
+          end;
+        end;
       finally
         values.Free;
       end;
