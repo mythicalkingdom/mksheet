@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
+uses uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -949,7 +949,61 @@ begin
   if Result <> '' then Result := '<table:data-pilot-tables>' + Result + '</table:data-pilot-tables>';
 end;
 
-{ AutoFilter ranges (the buttons; what is hidden is saved with the rows) and database queries }
+{ what an AutoFilter shows of each filtered column, as filter conditions }
+function AutoFilterXml(sh: TSheet): string;
+const
+  Signs: array[0..5] of string = ('<>', '>=', '<=', '>', '<', '=');
+  Words: array[0..5] of string = ('!=', '>=', '<=', '>', '<', '=');
+var
+  lay: TSheetLayout;
+  k, i, n: Integer;
+  v, op, number: string;
+  starts, ends: Boolean;
+  d: Double;
+begin
+  Result := '';
+  lay := sh.Layout;
+  n := 0;
+  for k := 0 to High(lay.AutoCols) do
+  begin
+    v := lay.AutoVals[k];
+    op := '=';
+    if Copy(v, 1, 1) = AutoRule then
+    begin
+      Delete(v, 1, 1);
+      for i := 0 to High(Signs) do
+        if Copy(v, 1, Length(Signs[i])) = Signs[i] then
+        begin
+          op := Words[i];
+          Delete(v, 1, Length(Signs[i]));
+          break;
+        end;
+      starts := (v <> '') and (v[1] = '*');
+      ends := (v <> '') and (v[Length(v)] = '*');
+      if (starts or ends) and ((op = '=') or (op = '!=')) then
+      begin
+        v := StringReplace(v, '*', '', [rfReplaceAll]);
+        if starts and ends then begin if op = '=' then op := 'contains' else op := 'does-not-contain'; end
+        else if ends then begin if op = '=' then op := 'begins-with' else op := 'does-not-begin-with'; end
+        else if op = '=' then op := 'ends-with' else op := 'does-not-end-with';
+      end;
+    end;
+    number := '';
+    if v = '' then
+    begin
+      { not '!empty': LibreOffice writes that back as its opposite }
+      if op = '=' then op := 'empty';
+    end
+    else if IsNumberLiteral(v, d) then number := ' table:data-type="number"';
+    Result := Result + '<table:filter-condition table:field-number="' + IntToStr(lay.AutoCols[k] - lay.AutoC1) +
+      '" table:value="' + XmlEsc(v) + '" table:operator="' + XmlEsc(op) + '"' + number + '/>';
+    Inc(n);
+  end;
+  if n > 1 then Result := '<table:filter-and>' + Result + '</table:filter-and>';
+  if n > 0 then Result := '<table:filter>' + Result + '</table:filter>';
+end;
+
+{ AutoFilter ranges (the buttons, the choices; what is hidden is saved with the rows) and database queries }
 function DatabaseRangesXml(book: TWorkbook): string;
 var
   i, k, n: Integer;
@@ -979,7 +1033,7 @@ begin
       Inc(n);
       Result := Result + '<table:database-range table:name="__Anonymous_Sheet_DB__' + IntToStr(i) +
         '" table:target-range-address="' + XmlEsc(sn) + '.' + ColName(g.C1) + IntToStr(g.R1) + ':' + XmlEsc(sn) + '.' + ColName(g.C2) + IntToStr(g.R2) +
-        '" table:display-filter-buttons="true" table:contains-header="true"/>';
+        '" table:display-filter-buttons="true" table:contains-header="true">' + AutoFilterXml(book[i]) + '</table:database-range>';
     end;
   if n > 0 then Result := '<table:database-ranges>' + Result + '</table:database-ranges>'#10;
 end;
@@ -3130,6 +3184,73 @@ begin
   end;
 end;
 
+{ the AutoFilter's conditions back into the choices of its columns; one that says "either of these" is passed over }
+procedure Choices_(lay: TSheetLayout; n: TDOMNode);
+var
+  c, item: TDOMNode;
+  col: Integer;
+  op, v, rule: string;
+  items: Integer;
+begin
+  { "either of these" with one thing in it is only that thing (LibreOffice writes it so) }
+  if n.NodeName = 'table:filter-or' then
+  begin
+    items := 0;
+    c := n.FirstChild;
+    while c <> nil do
+    begin
+      if c.NodeType = ELEMENT_NODE then Inc(items);
+      c := c.NextSibling;
+    end;
+    if items > 1 then exit;
+  end;
+  if n.NodeName = 'table:filter-condition' then
+  begin
+    col := lay.AutoC1 + StrToIntDef(Attr(n, 'table:field-number'), -1);
+    if (col < lay.AutoC1) or (col > lay.AutoC2) then exit;
+    op := Attr(n, 'table:operator');
+    v := Attr(n, 'table:value');
+    { LibreOffice lists chosen values as items: one of them is what we can keep }
+    items := 0;
+    item := n.FirstChild;
+    while item <> nil do
+    begin
+      if item.NodeName = 'table:filter-set-item' then begin v := Attr(item, 'table:value'); Inc(items); end;
+      item := item.NextSibling;
+    end;
+    if items > 1 then exit;
+    { a chosen blank is '' }
+    if (op = 'empty') or ((op = '=') and (v = '')) then
+    begin
+      lay.SetAutoCrit(col, '', True);
+      exit;
+    end;
+    if op = '=' then
+    begin
+      lay.SetAutoCrit(col, v, True);
+      exit;
+    end;
+    if op = '!empty' then rule := '<>'
+    else if op = '!=' then rule := '<>' + v
+    else if (op = '>') or (op = '<') or (op = '>=') or (op = '<=') then rule := op + v
+    else if op = 'contains' then rule := '=*' + v + '*'
+    else if op = 'does-not-contain' then rule := '<>*' + v + '*'
+    else if op = 'begins-with' then rule := '=' + v + '*'
+    else if op = 'does-not-begin-with' then rule := '<>' + v + '*'
+    else if op = 'ends-with' then rule := '=*' + v
+    else if op = 'does-not-end-with' then rule := '<>*' + v
+    else exit;
+    lay.SetAutoCrit(col, AutoRule + rule, True);
+    exit;
+  end;
+  c := n.FirstChild;
+  while c <> nil do
+  begin
+    if c.NodeType = ELEMENT_NODE then Choices_(lay, c);
+    c := c.NextSibling;
+  end;
+end;
+
 procedure ReadDatabaseRanges(book: TWorkbook; ss: TDOMNode);
 var
   list, d: TDOMNode;
@@ -3153,7 +3274,10 @@ begin
         if ParseOdsAddr(a, sa, r1, c1) and ParseOdsAddr(b, sb, r2, c2) then
           for i := 0 to book.Count - 1 do
             if SameText(book.Names[i], sa) then
+            begin
               with book[i].Layout do begin AutoR1 := Min(r1, r2); AutoC1 := Min(c1, c2); AutoR2 := Max(r1, r2); AutoC2 := Max(c1, c2); end;
+              if d.FindNode('table:filter') <> nil then Choices_(book[i].Layout, d.FindNode('table:filter'));
+            end;
       end;
     end;
     if (d.NodeType = ELEMENT_NODE) and (d.FindNode('table:database-source-sql') <> nil) then
