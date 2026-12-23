@@ -37,6 +37,11 @@ function InsertCols(sh: TSheet; at, count: Integer): string;
 function DeleteRows(sh: TSheet; r1, r2: Integer): string;
 function DeleteCols(sh: TSheet; c1, c2: Integer): string;
 
+{ A block of cells goes in or out, those below it (down) or right of it moving along within its columns or rows.
+  Refused when that would tear a merged area, a filtered list, or a block a pivot table, query or helper fills. }
+function InsertCells(sh: TSheet; const g: TRange; down: Boolean): string;
+function DeleteCells(sh: TSheet; const g: TRange; up: Boolean): string;
+
 { Rewrites the rows of g: target row i gets the contents of source row order[i]
   (an offset into g, or -1 for an empty row).  Formulas move like /Copy: their
   relative references shift with the row. }
@@ -53,7 +58,7 @@ function OffsetFormula(const raw: string; dr, dc: Integer): string;
 
 implementation
 
-uses Classes, SysUtils, uFormula, uCellFmt, uWorkbook;
+uses Classes, SysUtils, Math, uFormula, uCellFmt, uWorkbook;
 
 type
   TSnap = record
@@ -87,6 +92,15 @@ type
     function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
   end;
 
+  { cells move along rows (IsRow) or columns, only within Lo..Hi of the other direction: at At, Count come or go }
+  TBlockMapper = class(TRefMapper)
+  public
+    IsRow, Del: Boolean;
+    Lo, Hi, At, Count: Integer;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+    function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; override;
+  end;
+
   TDeleteMapper = class(TRefMapper)
   public
     IsRow: Boolean;
@@ -118,8 +132,29 @@ begin
   end;
 end;
 
-{ the formulas of conditional formats follow inserted and deleted lines, like those in cells }
+procedure ShiftOwnConds(sh: TSheet; m: TRefMapper); forward;
+function BookOf(sh: TSheet): TWorkbook; forward;
+
+{ the formulas of conditional formats follow inserted and deleted lines, like those in cells (after RewriteAll) }
 procedure ShiftCondFormulas(sh: TSheet; m: TRefMapper);
+var
+  book: TWorkbook;
+  i, home: Integer;
+begin
+  home := m.Home;
+  book := BookOf(sh);
+  if book <> nil then
+    for i := 0 to book.Count - 1 do
+      if book[i] <> sh then
+      begin
+        m.Home := book[i].SheetId;
+        ShiftOwnConds(book[i], m);
+      end;
+  m.Home := home;
+  ShiftOwnConds(sh, m);
+end;
+
+procedure ShiftOwnConds(sh: TSheet; m: TRefMapper);
 var
   i: Integer;
   q: TCondRule;
@@ -265,7 +300,7 @@ begin
   if cell.Formula <> nil then PRewriteCtx(data)^.List.Add(cell);
 end;
 
-procedure RewriteAll(sh: TSheet; m: TRefMapper);
+procedure RewriteCells(sh: TSheet; m: TRefMapper);
 var
   ctx: TRewriteCtx;
   cells: TList;
@@ -302,13 +337,44 @@ begin
         sh.Put(r, c, fresh);
       end;
     end;
-    sh.RemapNames(m);
   finally
     cols.Free;
     rows.Free;
     txt.Free;
     cells.Free;
   end;
+end;
+
+{ the book that holds the sheet, or nil (declared above) }
+function BookOf(sh: TSheet): TWorkbook;
+begin
+  Result := nil;
+  if (SheetDirectory is TWorkbook) and (TWorkbook(SheetDirectory).IndexOf(sh) >= 0) then Result := TWorkbook(SheetDirectory);
+end;
+
+{ every formula that refers to cells of sh, on it or on another sheet of its book, and sh's range names.  Leaves m
+  set for formulas of sh itself. }
+procedure RewriteAll(sh: TSheet; m: TRefMapper);
+var
+  book: TWorkbook;
+  i: Integer;
+begin
+  book := BookOf(sh);
+  m.Sheet := 0;
+  m.Home := 0;
+  if book <> nil then
+  begin
+    m.Sheet := sh.SheetId;
+    for i := 0 to book.Count - 1 do
+      if book[i] <> sh then
+      begin
+        m.Home := book[i].SheetId;
+        RewriteCells(book[i], m);
+      end;
+    m.Home := sh.SheetId;
+  end;
+  RewriteCells(sh, m);
+  sh.RemapNames(m);
 end;
 
 { ---------------------------------------------------------------- between sheets }
@@ -623,8 +689,7 @@ var
   i: Integer;
   book: TWorkbook;
 begin
-  book := nil;
-  if (SheetDirectory is TWorkbook) and (TWorkbook(SheetDirectory).IndexOf(sh) >= 0) then book := TWorkbook(SheetDirectory);
+  book := BookOf(sh);
   if book = nil then sh.Layout.ShiftChartData(sh.SheetId, isRow, at, lines, del)
   else
     for i := 0 to book.Count - 1 do book[i].Layout.ShiftChartData(sh.SheetId, isRow, at, lines, del);
@@ -839,6 +904,422 @@ begin
   AdjustTitles(sh, False, c1, -n);
   sh.Layout.DeleteLines(False, c1, c2);
   ShiftCharts(sh, False, c1, n, True);
+end;
+
+{ ---------------------------------------------------------------- blocks of cells }
+
+function TBlockMapper.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
+var
+  a, x: ^Integer;
+begin
+  Result := True;
+  if IsRow then begin a := @r; x := @c; end else begin a := @c; x := @r; end;
+  if (x^ < Lo) or (x^ > Hi) or (a^ < At) then exit;
+  if not Del then
+  begin
+    Inc(a^, Count);
+    Result := InBounds(r, c);
+  end
+  else if a^ < At + Count then
+    Result := False
+  else
+    Dec(a^, Count);
+end;
+
+{ a range follows only when all of it is within the band; one that sticks out sideways stays as it is }
+function TBlockMapper.MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean;
+var
+  a, b, x1, x2, limit, last: Integer;
+begin
+  Result := True;
+  if IsRow then begin a := r1; b := r2; x1 := c1; x2 := c2; limit := MaxRow; end
+  else begin a := c1; b := c2; x1 := r1; x2 := r2; limit := MaxCol; end;
+  if (x1 < Lo) or (x2 > Hi) or ((a = 1) and (b >= limit)) then exit;
+  if not Del then
+  begin
+    if a >= At then Inc(a, Count);
+    if b >= At then Inc(b, Count);
+    if a > limit then exit(False);
+    if b > limit then b := limit;
+  end
+  else
+  begin
+    last := At + Count - 1;
+    if (a >= At) and (b <= last) then exit(False);
+    if a > last then Dec(a, Count) else if a >= At then a := At;
+    if b > last then Dec(b, Count) else if b >= At then b := At - 1;
+    if a > b then exit(False);
+  end;
+  if IsRow then begin r1 := a; r2 := b; end else begin c1 := a; c2 := b; end;
+end;
+
+function Meets(const a, b: TRange): Boolean;
+begin
+  Result := (a.R1 <= b.R2) and (a.R2 >= b.R1) and (a.C1 <= b.C2) and (a.C2 >= b.C1);
+end;
+
+{ the parts of a outside b; inside: what they have in common (False: nothing) }
+function Split(const a, b: TRange; out rest: array of TRange; out n: Integer; out inside: TRange): Boolean;
+
+  procedure Add(r1, c1, r2, c2: Integer);
+  begin
+    if (r1 > r2) or (c1 > c2) then exit;
+    rest[n] := NormRange(r1, c1, r2, c2);
+    Inc(n);
+  end;
+
+begin
+  n := 0;
+  inside := a;
+  Result := Meets(a, b);
+  if not Result then
+  begin
+    Add(a.R1, a.C1, a.R2, a.C2);
+    exit;
+  end;
+  inside := NormRange(Max(a.R1, b.R1), Max(a.C1, b.C1), Min(a.R2, b.R2), Min(a.C2, b.C2));
+  Add(a.R1, a.C1, b.R1 - 1, a.C2);
+  Add(b.R2 + 1, a.C1, a.R2, a.C2);
+  Add(inside.R1, a.C1, inside.R2, b.C1 - 1);
+  Add(inside.R1, b.C2 + 1, inside.R2, a.C2);
+end;
+
+{ conditional formats and validations: the parts in the cells that move go with them }
+procedure BlockRules(sh: TSheet; const zone: TRange; m: TBlockMapper);
+var
+  conds: array of TCondRule;
+  vals: array of TValRule;
+  moved: array of Boolean;
+  q: TCondRule;
+  v: TValRule;
+  rest: array[0..3] of TRange;
+  inside: TRange;
+  i, k, n: Integer;
+  hit: Boolean;
+
+  function Shifted(const f: string; dr, dc: Integer): string;
+  begin
+    if Copy(f, 1, 1) = '=' then Result := OffsetFormula(f, dr, dc) else Result := f;
+  end;
+
+  procedure PutCond(const g: TRange; move: Boolean);
+  var
+    c: TCondRule;
+  begin
+    c := q;
+    if (q.Op = 13) and (q.V1 <> '') then
+    begin
+      if c.V1[1] <> '=' then c.V1 := '=' + c.V1;
+      c.V1 := Shifted(c.V1, g.R1 - q.R1, g.C1 - q.C1);
+    end;
+    c.R1 := g.R1; c.C1 := g.C1; c.R2 := g.R2; c.C2 := g.C2;
+    SetLength(conds, Length(conds) + 1);
+    SetLength(moved, Length(conds));
+    conds[High(conds)] := c;
+    moved[High(conds)] := move;
+  end;
+
+  procedure PutVal(g: TRange; move: Boolean);
+  var
+    c: TValRule;
+  begin
+    c := v;
+    c.V1 := MappedRaw(Shifted(c.V1, g.R1 - v.R1, g.C1 - v.C1), m);
+    c.V2 := MappedRaw(Shifted(c.V2, g.R1 - v.R1, g.C1 - v.C1), m);
+    if move and not m.MapRange(g.R1, g.C1, g.R2, g.C2, False, False, False, False) then exit;
+    c.R1 := g.R1; c.C1 := g.C1; c.R2 := g.R2; c.C2 := g.C2;
+    SetLength(vals, Length(vals) + 1);
+    vals[High(vals)] := c;
+  end;
+
+var
+  g: TRange;
+begin
+  conds := nil;
+  moved := nil;
+  vals := nil;
+  for i := 0 to sh.Layout.CondCount - 1 do
+  begin
+    q := sh.Layout.Cond(i);
+    hit := Split(NormRange(q.R1, q.C1, q.R2, q.C2), zone, rest, n, inside);
+    for k := 0 to n - 1 do PutCond(rest[k], False);
+    if hit then PutCond(inside, True);
+  end;
+  sh.Layout.ClearConds;
+  for i := 0 to High(conds) do sh.Layout.AddCond(conds[i]);
+  { the formulas follow their cells, then the rules themselves }
+  ShiftOwnConds(sh, m);
+  n := 0;
+  for i := 0 to High(conds) do
+  begin
+    q := sh.Layout.Cond(n);
+    g := NormRange(q.R1, q.C1, q.R2, q.C2);
+    if moved[i] then
+    begin
+      if not m.MapRange(g.R1, g.C1, g.R2, g.C2, False, False, False, False) then
+      begin
+        sh.Layout.DeleteCond(n);
+        continue;
+      end;
+      q.R1 := g.R1; q.C1 := g.C1; q.R2 := g.R2; q.C2 := g.C2;
+      sh.Layout.SetCond(n, q);
+    end;
+    Inc(n);
+  end;
+  for i := 0 to sh.Layout.ValCount - 1 do
+  begin
+    v := sh.Layout.Val(i);
+    hit := Split(NormRange(v.R1, v.C1, v.R2, v.C2), zone, rest, n, inside);
+    for k := 0 to n - 1 do PutVal(rest[k], False);
+    if hit then PutVal(inside, True);
+  end;
+  while sh.Layout.ValCount > 0 do sh.Layout.DeleteVal(sh.Layout.ValCount - 1);
+  for i := 0 to High(vals) do sh.Layout.AddVal(vals[i]);
+end;
+
+type
+  TBandCtx = record
+    G: TRange;
+    Items: TShiftList;
+    N, LastR, LastC: Integer;
+  end;
+  PBandCtx = ^TBandCtx;
+
+procedure CollectInBand(cell: TCell; data: Pointer);
+var
+  ctx: PBandCtx;
+begin
+  ctx := PBandCtx(data);
+  if (cell.Row < ctx^.G.R1) or (cell.Row > ctx^.G.R2) or (cell.Col < ctx^.G.C1) or (cell.Col > ctx^.G.C2) then exit;
+  if cell.Row > ctx^.LastR then ctx^.LastR := cell.Row;
+  if cell.Col > ctx^.LastC then ctx^.LastC := cell.Col;
+  if ctx^.N >= Length(ctx^.Items) then SetLength(ctx^.Items, ctx^.N * 2 + 16);
+  with ctx^.Items[ctx^.N] do
+  begin
+    R := cell.Row;
+    C := cell.Col;
+    Snap.Exists := True;
+    Snap.Raw := cell.Raw;
+    Snap.Fmt := cell.Fmt;
+    Snap.Formula := nil;
+  end;
+  Inc(ctx^.N);
+end;
+
+function ShiftCells(sh: TSheet; const g: TRange; isRow, del: Boolean): string;
+const
+  MaxStyled = 2000000;
+var
+  zone, part: TRange;
+  ctx: TBandCtx;
+  m: TBlockMapper;
+  lay: TSheetLayout;
+  merges: array of TMerge;
+  notes: array of TNote;
+  mg: TMerge;
+  nt: TNote;
+  keys: TInt64Array;
+  sty: array of Word;
+  i, r, c, count, limit, h, w, sr, sc: Integer;
+
+  { does the thing at a block stand in the way: it is in the cells that move, or in those taken out }
+  function Stands(r1, c1, rows, cols: Integer): Boolean;
+  begin
+    Result := (rows > 0) and (cols > 0) and Meets(NormRange(r1, c1, r1 + rows - 1, c1 + cols - 1), zone);
+  end;
+
+begin
+  Result := '';
+  lay := sh.Layout;
+  zone := g;
+  if isRow then
+  begin
+    zone.R2 := MaxRow;
+    count := g.R2 - g.R1 + 1;
+    limit := MaxRow;
+  end
+  else
+  begin
+    zone.C2 := MaxCol;
+    count := g.C2 - g.C1 + 1;
+    limit := MaxCol;
+  end;
+  { what may not be torn apart }
+  for i := 0 to lay.MergeCount - 1 do
+  begin
+    mg := lay.Merge(i);
+    part := NormRange(mg.R1, mg.C1, mg.R2, mg.C2);
+    if not Meets(part, zone) then continue;
+    if isRow then
+    begin
+      if (part.C1 < g.C1) or (part.C2 > g.C2) or (part.R1 < g.R1) then exit('That would split a merged cell');
+      if del and (part.R1 <= g.R2) and (part.R2 > g.R2) then exit('That would split a merged cell');
+    end
+    else
+    begin
+      if (part.R1 < g.R1) or (part.R2 > g.R2) or (part.C1 < g.C1) then exit('That would split a merged cell');
+      if del and (part.C1 <= g.C2) and (part.C2 > g.C2) then exit('That would split a merged cell');
+    end;
+  end;
+  if lay.AutoOn and Stands(lay.AutoR1, lay.AutoC1, lay.AutoR2 - lay.AutoR1 + 1, lay.AutoC2 - lay.AutoC1 + 1) then
+    exit('That would move part of a filtered list: take the AutoFilter off first');
+  for i := 0 to High(lay.Pivots) do
+    if Stands(lay.Pivots[i].R, lay.Pivots[i].C, lay.Pivots[i].Rows, lay.Pivots[i].Cols) then exit('That would move part of a pivot table');
+  for i := 0 to lay.QueryCount - 1 do
+    if Stands(lay.Query(i).R, lay.Query(i).C, Max(1, lay.Query(i).Rows), Max(1, lay.Query(i).Cols)) then
+      exit('That would move part of the result of a database query');
+  for i := 0 to lay.RunCount - 1 do
+    if Stands(lay.HelperRun(i).R, lay.HelperRun(i).C, lay.HelperRun(i).Rows, lay.HelperRun(i).Cols) then
+      exit('That would move part of what a helper filled');
+
+  ctx.G := zone;
+  ctx.Items := nil;
+  ctx.N := 0;
+  ctx.LastR := 0;
+  ctx.LastC := 0;
+  sh.EachCell(@CollectInBand, @ctx);
+  if isRow then h := ctx.LastR else h := ctx.LastC;
+  if not del and (h > 0) and (h + count > limit) then exit('Worksheet full: cells would be pushed off the sheet');
+  { how far the looks that move reach }
+  keys := lay.StyledKeys;
+  for i := 0 to High(keys) do
+  begin
+    r := Integer(keys[i] shr 16);
+    c := Integer(keys[i] and $FFFF);
+    if (r >= zone.R1) and (r <= zone.R2) and (c >= zone.C1) and (c <= zone.C2) then
+    begin
+      if r > ctx.LastR then ctx.LastR := r;
+      if c > ctx.LastC then ctx.LastC := c;
+    end;
+  end;
+  for i in lay.StyledLines(isRow) do
+    if isRow then begin if i > ctx.LastR then ctx.LastR := i; end
+    else if i > ctx.LastC then ctx.LastC := i;
+  { the block of cells whose looks move, as it is now }
+  if isRow then
+  begin
+    h := Min(limit, ctx.LastR) - g.R1 + 1;
+    w := g.C2 - g.C1 + 1;
+  end
+  else
+  begin
+    h := g.R2 - g.R1 + 1;
+    w := Min(limit, ctx.LastC) - g.C1 + 1;
+  end;
+  h := Max(h, 0);
+  w := Max(w, 0);
+  if Int64(h) * w > MaxStyled then exit('Range too large for this version');
+  SetLength(sty, h * w);
+  for r := 0 to h - 1 do
+    for c := 0 to w - 1 do sty[r * w + c] := lay.StyleIndex(g.R1 + r, g.C1 + c);
+
+  { the cells }
+  for i := 0 to ctx.N - 1 do sh.Remove(ctx.Items[i].R, ctx.Items[i].C);
+  for i := 0 to ctx.N - 1 do
+  begin
+    r := ctx.Items[i].R;
+    c := ctx.Items[i].C;
+    if del then
+    begin
+      if isRow then begin if r <= g.R2 then continue; Dec(r, count); end
+      else begin if c <= g.C2 then continue; Dec(c, count); end;
+    end
+    else if isRow then Inc(r, count)
+    else Inc(c, count);
+    Store(sh, r, c, ctx.Items[i].Snap, ctx.Items[i].Snap.Raw);
+  end;
+
+  m := TBlockMapper.Create;
+  try
+    m.IsRow := isRow;
+    m.Del := del;
+    m.At := IfThen(isRow, g.R1, g.C1);
+    m.Lo := IfThen(isRow, g.C1, g.R1);
+    m.Hi := IfThen(isRow, g.C2, g.R2);
+    m.Count := count;
+    if isRow then m.Along := 1 else m.Along := 2;
+    RewriteAll(sh, m);
+    { conditional formats: those of other sheets have only their formulas to follow }
+    if BookOf(sh) <> nil then
+      for i := 0 to BookOf(sh).Count - 1 do
+        if BookOf(sh)[i] <> sh then
+        begin
+          m.Home := BookOf(sh)[i].SheetId;
+          ShiftOwnConds(BookOf(sh)[i], m);
+        end;
+    if BookOf(sh) <> nil then m.Home := sh.SheetId;
+    BlockRules(sh, zone, m);
+  finally
+    m.Free;
+  end;
+
+  { the looks: what moves, and nothing of its own where cells came in or were left behind }
+  if del then
+  begin
+    for r := 0 to h - 1 do
+      for c := 0 to w - 1 do
+      begin
+        if isRow then begin sr := r + count; sc := c; end else begin sr := r; sc := c + count; end;
+        if (sr < h) and (sc < w) then lay.SetStyleIndex(g.R1 + r, g.C1 + c, sty[sr * w + sc])
+        else lay.ResetStyle(g.R1 + r, g.C1 + c);
+      end;
+  end
+  else
+    for r := 0 to h - 1 + IfThen(isRow, count, 0) do
+      for c := 0 to w - 1 + IfThen(isRow, 0, count) do
+      begin
+        if (g.R1 + r > MaxRow) or (g.C1 + c > MaxCol) then continue;
+        if isRow then begin sr := r - count; sc := c; end else begin sr := r; sc := c - count; end;
+        if (sr >= 0) and (sc >= 0) then lay.SetStyleIndex(g.R1 + r, g.C1 + c, sty[sr * w + sc])
+        else lay.ResetStyle(g.R1 + r, g.C1 + c);
+      end;
+
+  { merged cells and comments }
+  merges := nil;
+  for i := lay.MergeCount - 1 downto 0 do
+  begin
+    mg := lay.Merge(i);
+    if not Meets(NormRange(mg.R1, mg.C1, mg.R2, mg.C2), zone) then continue;
+    SetLength(merges, Length(merges) + 1);
+    merges[High(merges)] := mg;
+    lay.RemoveMergeAt(mg.R1, mg.C1);
+  end;
+  for i := 0 to High(merges) do
+  begin
+    mg := merges[i];
+    if del and Meets(NormRange(mg.R1, mg.C1, mg.R2, mg.C2), g) then continue;
+    r := IfThen(del, -count, count);
+    if isRow then lay.AddMerge(mg.R1 + r, mg.C1, mg.R2 + r, mg.C2)
+    else lay.AddMerge(mg.R1, mg.C1 + r, mg.R2, mg.C2 + r);
+  end;
+  notes := nil;
+  for i := lay.NoteCount - 1 downto 0 do
+  begin
+    nt := lay.NoteItem(i);
+    if not Meets(NormRange(nt.R, nt.C, nt.R, nt.C), zone) then continue;
+    SetLength(notes, Length(notes) + 1);
+    notes[High(notes)] := nt;
+    lay.SetNote(nt.R, nt.C, '');
+  end;
+  for i := 0 to High(notes) do
+  begin
+    nt := notes[i];
+    if del and Meets(NormRange(nt.R, nt.C, nt.R, nt.C), g) then continue;
+    r := IfThen(del, -count, count);
+    if isRow then Inc(nt.R, r) else Inc(nt.C, r);
+    lay.SetNote(nt.R, nt.C, nt.Text);
+  end;
+  sh.MarkChanged;
+end;
+
+function InsertCells(sh: TSheet; const g: TRange; down: Boolean): string;
+begin
+  Result := ShiftCells(sh, g, down, False);
+end;
+
+function DeleteCells(sh: TSheet; const g: TRange; up: Boolean): string;
+begin
+  Result := ShiftCells(sh, g, up, True);
 end;
 
 end.

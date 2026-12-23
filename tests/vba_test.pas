@@ -233,7 +233,6 @@ begin
     'Selection.Insert Shift:=xlDown, CopyOrigin:=xlFormatFromLeftOrAbove' + #10 + 'Range("A5").EntireRow.Delete' + #10 +
     'Columns("A:A").Insert' + #10 + 'Range("A1").EntireColumn.Delete Shift:=xlToLeft', 'inserting and deleting rows and columns');
   Same(Raw(2, 1) + '|' + Raw(3, 1) + '|' + Raw(5, 1), '|2|5', 'the rows moved');
-  Check(Pos('whole rows or columns', Go('Range("A1:A3").Delete Shift:=xlUp')) > 0, 'a block is not deleted yet');
 
   Ok('With Range("A1:B2")' + #10 + '.Value = 1234.5' + #10 + '.NumberFormat = "#,##0.00"' + #10 + '.Font.Bold = True' + #10 +
     '.Font.Color = RGB(255, 0, 0)' + #10 + '.Interior.Color = vbYellow' + #10 + '.HorizontalAlignment = xlCenter' + #10 +
@@ -368,6 +367,14 @@ begin
   Ok('Application.Goto Range("C3")' + #10 + 'Range("M1") = ActiveCell.Address' + #10 + 'Application.Wait Now + TimeValue("0:00:01")' + #10 +
     'Range("M2") = Len(Application.UserName) > 0', 'Goto, Wait and UserName');
   Same(Raw(1, 13), '''$C$3', 'gone there');
+
+  { a block of cells goes in and out }
+  Ok('For i = 1 To 4: Cells(i, 1) = i: Cells(i, 2) = i * 10: Next' + #10 + 'Range("A2").Insert Shift:=xlDown' + #10 +
+    'Range("A1").Delete Shift:=xlToLeft' + #10 + 'Range("B3:B4").Delete Shift:=xlUp', 'cells in and out');
+  Same(Raw(1, 1) + ' ' + Raw(2, 1) + ' ' + Raw(3, 1) + ' ' + Raw(4, 1) + ' ' + Raw(5, 1), '10  2 3 4', 'the first column');
+  Same(Raw(2, 2) + ' ' + Raw(3, 2) + ' ' + Raw(4, 2), '20  ', 'the second');
+  Ok('For i = 1 To 3: Cells(i, 1) = i: Next' + #10 + 'Range("A1:A3").Insert' + #10 + 'Range("D1:E1") = 7: Range("D1:E1").Insert', 'without Shift');
+  Same(Raw(1, 2) + ' ' + Raw(2, 2) + ' ' + Raw(2, 4) + Raw(2, 5), '1 2 77', 'tall goes sideways, wide goes down');
 
   { the sort as Excel's recorder writes it }
   Ok('Range("A1") = "n": Range("B1") = "q": For i = 2 To 6: Cells(i, 1) = Mid("babab", i - 1, 1): Cells(i, 2) = i: Next' + #10 +

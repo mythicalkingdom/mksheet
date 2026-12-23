@@ -969,6 +969,7 @@ end;
 function TUndoStack.Swap(from, to_: TList; out sh: TSheet): Boolean;
 var
   n, k, i: Integer;
+  main: TSheet;
 begin
   Result := False;
   sh := nil;
@@ -977,13 +978,17 @@ begin
   n := 1;
   k := from.Count - 1;
   while (k > 0) and TUndoEntry(from[k]).More do begin Dec(k); Inc(n); end;
+  main := nil;
   for i := 1 to n do
   begin
     if not SwapOne(from, to_, sh) then Exit;
     Result := True;
     { in the other list the oldest of the group has no More, the others have it }
     TUndoEntry(to_[to_.Count - 1]).More := i > 1;
+    { the program shows the sheet of the step that was kept first: the last to be undone, the first to be redone }
+    if (from = FUndo) or (main = nil) then main := sh;
   end;
+  sh := main;
 end;
 
 function TUndoStack.Undo(out sh: TSheet): Boolean;

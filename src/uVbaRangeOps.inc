@@ -118,7 +118,8 @@ procedure TRangeObj.InsertOrDelete(insert_: Boolean; const args: TVbaArgs);
 var
   k, i, j, lastR, lastC: Integer;
   a, t: TRange;
-  rows, cols: Boolean;
+  rows, cols, down: Boolean;
+  shift: Integer;
   msg: string;
   order: TAreas;
 begin
@@ -176,7 +177,15 @@ begin
       end;
     end
     else
-      VbaFail(1004, 'Only whole rows or columns can be inserted or deleted so far (use EntireRow or EntireColumn)');
+    begin
+      { Shift:= says which way; without it a block taller than wide moves cells sideways }
+      shift := 0;
+      if Has(args, 0, 'shift') then shift := ToLong(Arg(args, 0, 'shift'));
+      if (shift = -4121) or (shift = -4162) then down := True            { xlShiftDown, xlShiftUp }
+      else if (shift = -4161) or (shift = -4159) then down := False      { xlShiftToRight, xlShiftToLeft }
+      else down := a.R2 - a.R1 <= a.C2 - a.C1;
+      if insert_ then msg := InsertCells(Sheet, a, down) else msg := DeleteCells(Sheet, a, down);
+    end;
     if msg <> '' then VbaFail(1004, msg);
   end;
   Host.Wrote;
