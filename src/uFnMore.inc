@@ -374,6 +374,7 @@ var
 begin
   if not ArgNumber(a[0], s, x, bad) then exit(bad);
   if not Opt(a, 1, s, 1, step, bad) then exit(bad);
+  if (step = 0) and (x <> 0) and not up and (FormulaDialect = fdOpen) then exit(ErrValueOf(ecDiv0));
   if (x = 0) or (step = 0) then exit(NumValue(0));
   if (x > 0) and (step < 0) then exit(ErrValueOf(ecNum));
   Result := NumValue(Multiple(x, step, up));
@@ -1142,7 +1143,7 @@ begin
   begin
     if not ArgString(a[4], s, sheet, bad) then exit(bad);
     if (Pos(' ', sheet) > 0) or (Pos('''', sheet) > 0) then sheet := '''' + StringReplace(sheet, '''', '''''', [rfReplaceAll]) + '''';
-    r := sheet + '.' + r;
+    if FormulaDialect = fdOpen then r := sheet + '!' + r else r := sheet + '.' + r;
   end;
   Result := StrValue(r);
 end;

@@ -104,7 +104,7 @@ const
     ('=VLOOKUP("fig",OFFSET(C1,0,0,5,2),2,FALSE)', '500'),
     ('=ADDRESS(3,2)', '$B$3'),
     ('=ADDRESS(3,28,4)', 'AB3'),
-    ('=ADDRESS(1,1,2,TRUE,"My sheet")', '''My sheet''.A$1'),
+    ('=ADDRESS(1,1,2,TRUE,"My sheet")', '''My sheet''!A$1'),
     ('=SUM(A1:A5,OFFSET(A1,0,0))', '30'),
     ('=MAX(OFFSET(A1,0,0,COUNT(A1:A5),1))', '9'));
   Data: array[0..4, 0..3] of string = (

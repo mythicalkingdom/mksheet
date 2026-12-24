@@ -35,6 +35,7 @@ type
     Bad: Boolean;
     InRange: Boolean;         { the values come from cells or an array }
     TruthCounts: Boolean;     { AND, OR, XOR: truth values in cells count }
+    CountsErrors: Boolean;    { COUNTA: an error is a thing to count like any other }
     procedure Add(const v: TValue); override;
     procedure Push(d: Double);
   end;
@@ -50,7 +51,7 @@ begin
   Inc(Count);
   case v.Kind of
     vkNum: if not (InRange and v.IsBool and not TruthCounts) then Push(v.Num);
-    vkErr, vkNA: Bad := True;
+    vkErr, vkNA: Bad := not CountsErrors;
   end;
 end;
 
@@ -74,7 +75,14 @@ begin
     begin
       v := a[i].Eval(s);
       { written into the formula itself, "3" is a number }
-      if (v.Kind = vkStr) and IsNumberLiteral(Trim(v.Str), d) then v := NumValue(d);
+      if acc.TruthCounts and (FormulaDialect = fdOpen) and (v.Kind = vkStr) then
+      begin
+        { AND, OR: the words TRUE and FALSE; other text is passed over }
+        if SameText(v.Str, 'TRUE') then v := NumValue(1)
+        else if SameText(v.Str, 'FALSE') then v := NumValue(0)
+        else continue;
+      end
+      else if (v.Kind = vkStr) and IsNumberLiteral(Trim(v.Str), d) then v := NumValue(d);
       acc.Add(v);
     end;
     if acc.Bad then exit(False);
@@ -90,9 +98,11 @@ end;
 function FnIfO(const a: TNodeArray; s: TCellSource): TValue;
 var
   c: Double;
-  bad: TValue;
+  bad, v: TValue;
 begin
-  if not ArgNumber(a[0], s, c, bad) then exit(bad);
+  v := a[0].Eval(s);
+  if (v.Kind = vkStr) and (SameText(v.Str, 'TRUE') or SameText(v.Str, 'FALSE')) then c := Ord(SameText(v.Str, 'TRUE'))
+  else if not ArgNumber(a[0], s, c, bad) then exit(bad);
   if c <> 0 then exit(a[1].Eval(s));
   if Length(a) > 2 then Result := a[2].Eval(s) else Result := Bool(False);
 end;
@@ -214,6 +224,7 @@ var
   acc: TCollectAcc;
 begin
   acc := TCollectAcc.Create;
+  acc.CountsErrors := FormulaDialect = fdOpen;
   try
     Gather(a, s, acc);
     Result := NumValue(acc.Count);
@@ -479,8 +490,14 @@ var
 begin
   if not ReadTable(a[0], s, t) then exit(ErrValue);
   crit := a[1].Eval(s);
-  if crit.Kind = vkErr then exit(crit);
   n := 0;
+  if crit.Kind in [vkErr, vkNA] then
+  begin
+    { an error asked for counts the cells with that error }
+    for i := 0 to High(t.V) do
+      if (t.V[i].Kind = crit.Kind) and ((crit.Kind = vkNA) or (t.V[i].ErrCode = crit.ErrCode)) then Inc(n);
+    exit(NumValue(n));
+  end;
   for i := 0 to High(t.V) do if Matches(t.V[i], crit) then Inc(n);
   if Matches(EmptyValue, crit) then
     Result := NumValue(n + Int64(t.FullRows) * t.FullCols - Length(t.V))
@@ -1228,7 +1245,11 @@ begin
   if not ArgString(a[1], s, f, bad) then exit(bad);
   if not ArgString(a[2], s, r, bad) then exit(bad);
   nth := 0;
-  if Length(a) > 3 then if not ArgNumber(a[3], s, nth, bad) then exit(bad);
+  if Length(a) > 3 then
+  begin
+    if not ArgNumber(a[3], s, nth, bad) then exit(bad);
+    if (nth < 1) and (FormulaDialect = fdOpen) then exit(ErrValue);
+  end;
   if f = '' then exit(StrValue(t));
   if nth = 0 then exit(StrValue(StringReplace(t, f, r, [rfReplaceAll])));
   cnt := 0;
@@ -1538,7 +1559,8 @@ begin
   begin
     if t.V[i].Kind in [vkErr, vkNA] then begin bad := t.V[i]; exit; end;
     if u.V[i].Kind in [vkErr, vkNA] then begin bad := u.V[i]; exit; end;
-    if (t.V[i].Kind = vkNum) and (u.V[i].Kind = vkNum) and not t.V[i].IsEmpty and not u.V[i].IsEmpty then
+    if (t.V[i].Kind = vkNum) and (u.V[i].Kind = vkNum) and not t.V[i].IsEmpty and not u.V[i].IsEmpty and
+      not t.V[i].IsBool and not u.V[i].IsBool then
     begin
       x[n] := t.V[i].Num;
       y[n] := u.V[i].Num;
@@ -1747,10 +1769,23 @@ function SumOfPairs(const a: TNodeArray; s: TCellSource; what: Integer): TValue;
 var
   x, y: TDoubles;
   bad: TValue;
+  t: TTable;
   i: Integer;
   sum: Double;
 begin
-  if not Pairs(a[0], a[1], s, x, y, bad) then exit(bad);
+  if not ReadTable(a[0], s, t) and not ReadTable(a[1], s, t) then
+  begin
+    { two plain numbers are a pair of one }
+    SetLength(x, 1);
+    SetLength(y, 1);
+    if not ArgNumber(a[0], s, x[0], bad) then exit(bad);
+    if not ArgNumber(a[1], s, y[0], bad) then exit(bad);
+  end
+  else
+  begin
+    if not Pairs(a[0], a[1], s, x, y, bad) then exit(bad);
+    if (Length(x) = 0) and (FormulaDialect = fdOpen) then exit(ErrValueOf(ecDiv0));
+  end;
   sum := 0;
   for i := 0 to High(x) do
     case what of

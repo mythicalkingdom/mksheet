@@ -232,6 +232,7 @@ const
   ecSpill = 7;
   ecName = 3;         { #NAME? }
   ecNum = 4;          { #NUM! }
+  ecNull = 6;         { #NULL! }
 function NAValue: TValue;
 function EmptyValue: TValue;
 
@@ -536,6 +537,7 @@ begin
     ecName: Result := '#NAME?';
     ecNum: Result := '#NUM!';
     ecSpill: Result := '#SPILL!';
+    ecNull: Result := '#NULL!';
   else
     Result := '#VALUE!';
   end;
@@ -663,6 +665,7 @@ begin
   else if Name = '#NAME?' then Result := ErrValueOf(ecName)
   else if Name = '#NUM!' then Result := ErrValueOf(ecNum)
   else if Name = '#SPILL!' then Result := ErrValueOf(ecSpill)
+  else if Name = '#NULL!' then Result := ErrValueOf(ecNull)
   else Result := ErrValue;
 end;
 
@@ -972,6 +975,12 @@ begin
   end
   else
   begin
+    { a truth value is never equal to a number: it comes after them all }
+    if (FormulaDialect = fdOpen) and (a.IsBool <> b.IsBool) and not a.IsEmpty and not b.IsEmpty then
+    begin
+      if a.IsBool then cmp := 1 else cmp := -1;
+      exit;
+    end;
     x := a.Num;
     y := b.Num;
     if x < y then cmp := -1 else if x > y then cmp := 1 else cmp := 0;

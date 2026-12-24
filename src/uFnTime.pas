@@ -186,7 +186,9 @@ var
   y, m, d: Integer;
 begin
   if not ArgNumber(a[0], s, x, bad) then exit(bad);
-  if not SerialToDate(Trunc(x), y, m, d) then exit(ErrValue);
+  { day 0 is Excel's "0 January 1900" }
+  if (Trunc(x) = 0) and (x >= 0) and (FormulaDialect = fdOpen) then begin y := 1900; m := 1; d := 0; end
+  else if not SerialToDate(Trunc(x), y, m, d) then exit(ErrValue);
   case which of
     1: Result := NumValue(d);
     2: Result := NumValue(m);
@@ -214,6 +216,14 @@ begin
   if not ArgNumber(a[1], s, m, bad) then exit(bad);
   if not ArgNumber(a[2], s, sec, bad) then exit(bad);
   h := Trunc(h); m := Trunc(m); sec := Trunc(sec);
+  if FormulaDialect = fdOpen then
+  begin
+    { Excel carries what is over into the next part, and drops whole days }
+    if (Abs(h) > 32767) or (Abs(m) > 32767) or (Abs(sec) > 32767) then exit(ErrValueOf(ecNum));
+    sec := h * 3600 + m * 60 + sec;
+    if sec < 0 then exit(ErrValueOf(ecNum));
+    exit(NumValue(Frac(sec / 86400)));
+  end;
   if (h < 0) or (h > 23) or (m < 0) or (m > 59) or (sec < 0) or (sec > 59) then exit(ErrValue);
   Result := NumValue((h * 3600 + m * 60 + sec) / 86400);
 end;

@@ -360,14 +360,58 @@ begin
   if Pos('LET(', UpperCase(f)) > 0 then Result := MarkLetNames(Result);
 end;
 
+function IsErrorName(const s: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to High(ErrorNames) do if s = ErrorNames[i] then exit(True);
+end;
+
 { ---- other workbooks: an Excel formula names them by number, [1]Sheet1!A1 }
 
 var
   LinkFiles: array of string;      { the files of the links of the workbook being read, [1] first }
+  LinkRanges: TStringList;         { "2!name" (lower case) = the cells that name stands for in the second link's file }
   LinkMarks: array of record Named, Numbered: string; end;     { while one is written }
 
+{ the parts of a name's cells that have no $ count from the cell that uses the name, as if it were written in A1 }
+function MoveRelative(const ref: string; down, along: Integer): string;
+var
+  i, j, k, col, row: Integer;
+  fixedCol, fixedRow: Boolean;
+begin
+  k := Length(ref);
+  while (k > 0) and (ref[k] <> '!') do Dec(k);
+  Result := Copy(ref, 1, k);
+  i := k + 1;
+  while i <= Length(ref) do
+  begin
+    j := i;
+    fixedCol := ref[j] = '$';
+    if fixedCol then Inc(j);
+    col := 0;
+    while (j <= Length(ref)) and (ref[j] in ['A'..'Z']) do begin col := col * 26 + Ord(ref[j]) - 64; Inc(j); end;
+    fixedRow := (j <= Length(ref)) and (ref[j] = '$');
+    if fixedRow then Inc(j);
+    row := 0;
+    while (j <= Length(ref)) and (ref[j] in ['0'..'9']) do begin row := row * 10 + Ord(ref[j]) - 48; Inc(j); end;
+    if (col = 0) or (row = 0) then
+    begin
+      Result := Result + ref[i];
+      Inc(i);
+      continue;
+    end;
+    if fixedCol then Result := Result + '$' else Inc(col, along);
+    Result := Result + ColName(col);
+    if fixedRow then Result := Result + '$' else Inc(row, down);
+    Result := Result + IntToStr(row);
+    i := j;
+  end;
+end;
+
 { [1]Sheet!A1 and '[1]A sheet'!A1 with the file's name for its number }
-function NameLinks(const f: string): string;
+function NameLinks(const f: string; row, col: Integer): string;
 var
   i, j, k, n, num: Integer;
   quoted: Boolean;
@@ -400,7 +444,20 @@ begin
         while (k <= n) and (f[k] <> '!') do Inc(k);
         sheet := Copy(f, j + 1, k - j - 1);
         if quoted and (sheet <> '') and (sheet[Length(sheet)] = '''') then SetLength(sheet, Length(sheet) - 1);
-        if (k <= n) and (sheet <> '') then
+        { [2]!Name: a name of the other workbook, which stands for cells there }
+        if (k <= n) and (sheet = '') and not quoted and (LinkRanges <> nil) then
+        begin
+          j := k + 1;
+          while (j <= n) and ((f[j] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', '\']) or (f[j] >= #128)) do Inc(j);
+          sheet := LinkRanges.Values[IntToStr(num) + '!' + LowerCase(Copy(f, k + 1, j - k - 1))];
+          if sheet <> '' then
+          begin
+            Result := Result + MoveRelative(sheet, row - 1, col - 1);
+            i := j;
+            continue;
+          end;
+        end
+        else if (k <= n) and (sheet <> '') then
         begin
           if not quoted then sheet := StringReplace(sheet, '''', '''''', [rfReplaceAll]);
           Result := Result + '''[' + StringReplace(LinkFiles[num - 1], '''', '''''', [rfReplaceAll]) + ']' + sheet + '''!';
@@ -873,6 +930,9 @@ var
         if (v <> '') and (v[1] in LabelPrefixes) then Delete(v, 1, 1);
         exit('<c r="' + ref + '"' + sattr + ' t="str">' + f + '<v>' + XmlEsc(v) + '</v></c>');
       end;
+    { (and is written back as it was) }
+    if (cl.Formula <> nil) and (Copy(cl.Raw, 1, 1) = '=') and IsErrorName(Copy(cl.Raw, 2, MaxInt)) then
+      exit('<c r="' + ref + '"' + sattr + ' t="e"><v>' + Copy(cl.Raw, 2, MaxInt) + '</v></c>');
     if cl.Formula <> nil then
     begin
       f := NumberLinks(OpenToExcelFormula(Copy(book.TableFormula(sh, cl, False), 2, MaxInt)));
@@ -2372,7 +2432,7 @@ begin
               else if vtext <> '' then cached := vtext;
               if f <> nil then
               begin
-                ftext := NameLinks(AllText(f));
+                ftext := NameLinks(AllText(f), rr, cc);
                 fType := Attr(f, 't');
                 si := Attr(f, 'si');
                 if fType = 'dataTable' then
@@ -2464,6 +2524,9 @@ begin
                     end;
                 end;
               end
+              { an error typed into a cell is that error, not the word }
+              else if (Attr(cell, 't') = 'e') and IsErrorName(vtext) then
+                sh.Put(rr, cc, '=' + vtext)
               else if cached <> '' then
                 sh.Put(rr, cc, cached);
               st := StrToIntDef(Attr(cell, 's'), 0);
@@ -2578,10 +2641,12 @@ var
   target, part, path, name, base, t, v, ref: string;
   sheets: TStringList;
   e: TExternalSheet;
-  idx, r, c: Integer;
+  idx, r, c, k: Integer;
   made: TCell;
 begin
   LinkFiles := nil;
+  FreeAndNil(LinkRanges);
+  LinkRanges := TStringList.Create;
   refs := Child(wdoc.DocumentElement, 'externalReferences');
   if refs = nil then exit;
   sheets := TStringList.Create;
@@ -2629,6 +2694,30 @@ begin
           while x <> nil do
           begin
             if x.NodeType = ELEMENT_NODE then sheets.Add(Attr(x, 'val'));
+            x := x.NextSibling;
+          end;
+        end;
+        if (eb <> nil) and (Child(eb, 'definedNames') <> nil) then
+        begin
+          x := Child(eb, 'definedNames').FirstChild;
+          while x <> nil do
+          begin
+            { only names that are plainly cells of one of its sheets }
+            if (x.NodeType = ELEMENT_NODE) and (Attr(x, 'sheetId') = '') then
+            begin
+              ref := Attr(x, 'refersTo');
+              if Copy(ref, 1, 1) = '=' then Delete(ref, 1, 1);
+              k := Length(ref);
+              while (k > 0) and (ref[k] <> '!') do Dec(k);
+              if (k > 1) and (Pos('#', ref) = 0) and (Pos('(', Copy(ref, k, MaxInt)) = 0) and (Pos(',', Copy(ref, k, MaxInt)) = 0) then
+              begin
+                v := Copy(ref, 1, k - 1);
+                if (Length(v) >= 2) and (v[1] = '''') and (v[Length(v)] = '''') then v := Copy(v, 2, Length(v) - 2)
+                else v := StringReplace(v, '''', '''''', [rfReplaceAll]);
+                LinkRanges.Add(IntToStr(Length(LinkFiles)) + '!' + LowerCase(Attr(x, 'name')) + '=''[' +
+                  StringReplace(name, '''', '''''', [rfReplaceAll]) + ']' + v + '''!' + Copy(ref, k + 1, MaxInt));
+              end;
+            end;
             x := x.NextSibling;
           end;
         end;
@@ -2990,6 +3079,7 @@ begin
     sink.Free;
   end;
   LinkFiles := nil;
+  FreeAndNil(LinkRanges);
 end;
 
 initialization

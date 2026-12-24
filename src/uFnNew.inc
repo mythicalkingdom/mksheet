@@ -885,6 +885,7 @@ begin
   if v.Kind = vkNA then exit(NumValue(7));
   if v.Kind <> vkErr then exit(NAValue);
   case v.ErrCode of
+    ecNull: Result := NumValue(1);
     ecDiv0: Result := NumValue(2);
     ecRef: Result := NumValue(4);
     ecName: Result := NumValue(5);

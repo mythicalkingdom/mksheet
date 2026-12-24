@@ -4,7 +4,7 @@ program excelways_test;
 {$mode objfpc}{$H+}
 uses {$ifdef unix}cwstring,{$endif} SysUtils, Classes, uSheet, uWorkbook, uCalc, uXlsx, uFormula;
 var
-  book, back: TWorkbook;
+  book, back, b2: TWorkbook;
   calc: TCalc;
   sh: TSheet;
   left: TStringList;
@@ -23,6 +23,12 @@ begin
 end;
 
 const
+  sums: array[0..17, 0..1] of string = (
+    ('=AVERAGE(A1:A4)', '3'), ('=MIN(A1:A4)', '1'), ('=ARRAYFORMULA(MIN(IF(A1:A3="word";9;A1:A3)))', '1'), ('=SUM(INDEX(A1:B3;0;1))', '6'),
+    ('=COUNTIF(B1;1)', '1'), ('=ISNUMBER(H1)+ISNUMBER(TRUE())', '0'), ('=("3"+1)', '4'), ('=--(TRUE()=1)', '0'),
+    ('=ERROR.TYPE(A7)', '1'), ('=ERROR.TYPE(A6)', '6'), ('=COUNTA(A1;A6;A7)', '3'), ('=COUNTIF(A5:A7;1/0)', '0'),
+    ('=HOUR(TIME(27;0;0))', '3'), ('=YEAR(0)', '1900'), ('=IF("tRue";2;3)', '2'), ('=--AND("1";1)', '1'),
+    ('=SUMXMY2(2;4)', '4'), ('=LEN(TEXT(1234567.891;"# ??/??"))', '13'));
   names: array[0..6] of string = ('US Average', 'AKGD', 'AKMS', 'AZNM', 'CAMX', 'ERCT', 'FRCC');
 begin
   FormulaDialect := fdOpen;
@@ -78,6 +84,25 @@ begin
   back.Free;
   left.Free;
   book.Free;
+  { one formula, what Excel makes of it }
+  b2 := TWorkbook.Create;
+  b2.Add('S');
+  b2[0].Put(1, 1, '1'); b2[0].Put(2, 1, '''word'); b2[0].Put(3, 1, '5'); b2[0].Put(4, 1, '=1=1');
+  b2[0].Put(1, 2, '''1'); b2[0].Put(6, 1, '=#NUM!'); b2[0].Put(7, 1, '=#NULL!');
+  for i := 0 to High(sums) do b2[0].Put(1 + i, 4, sums[i, 0]);
+  calc := TCalc.CreateBook(b2);
+  calc.Recalc;
+  for i := 0 to High(sums) do
+    Check(Abs(Num(b2[0], 1 + i, 4) - StrToFloat(sums[i, 1])) < 1e-9, sums[i, 0] + ' is ' + sums[i, 1] + ', not ' +
+      FloatToStr(Num(b2[0], 1 + i, 4)));
+  { an error typed into a cell is written and read as that error }
+  SaveXlsx(b2, 'excelways_err.xlsx');
+  back := TWorkbook.Create;
+  back.Add('x');
+  LoadXlsx(back, 'excelways_err.xlsx', nil);
+  Check((back[0].Find(6, 1).Raw = '=#NUM!') and (back[0].Find(7, 1).Raw = '=#NULL!'), 'error constants go round');
+  DeleteFile('excelways_err.xlsx');
+  calc.Free;
   WriteLn(total - fails, '/', total, ' checks passed');
   if fails > 0 then Halt(1);
 end.
