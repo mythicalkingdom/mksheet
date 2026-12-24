@@ -197,6 +197,7 @@ end;
 
 procedure ShiftOwnConds(sh: TSheet; m: TRefMapper); forward;
 procedure ShiftOwnVals(sh: TSheet; m: TRefMapper); forward;
+procedure ShiftOwnControls(sh: TSheet; m: TRefMapper); forward;
 function RuleText(const v: string; m: TRefMapper): string; forward;
 function BookOf(sh: TSheet): TWorkbook; forward;
 
@@ -216,10 +217,12 @@ begin
         m.Home := book[i].SheetId;
         ShiftOwnConds(book[i], m);
         ShiftOwnVals(book[i], m);
+        ShiftOwnControls(book[i], m);
       end;
   m.Home := home;
   ShiftOwnConds(sh, m);
   ShiftOwnVals(sh, m);
+  ShiftOwnControls(sh, m);
 end;
 
 { is a rule's text, written without =, a cell or a block, perhaps of another sheet: D5, $D$5:$D$9, Lists.A1:A4, A:A }
@@ -274,6 +277,27 @@ begin
   if not RefLike(v) then exit;
   Result := MappedRaw('=' + v, m);
   if Copy(Result, 1, 1) = '=' then Delete(Result, 1, 1);
+end;
+
+{ the linked cells and list cells of form controls follow too }
+procedure ShiftOwnControls(sh: TSheet; m: TRefMapper);
+var
+  list: TFormButtonArray;
+  i: Integer;
+  a, b: string;
+  changed: Boolean;
+begin
+  list := sh.Layout.ButtonList;
+  changed := False;
+  for i := 0 to High(list) do
+  begin
+    a := RuleText(list[i].Link, m);
+    b := RuleText(list[i].Source, m);
+    changed := changed or (a <> list[i].Link) or (b <> list[i].Source);
+    list[i].Link := a;
+    list[i].Source := b;
+  end;
+  if changed then sh.Layout.SetButtonList(list);
 end;
 
 procedure ShiftOwnVals(sh: TSheet; m: TRefMapper);

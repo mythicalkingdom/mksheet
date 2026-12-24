@@ -322,13 +322,34 @@ type
   end;
   TRichPartArray = array of TRichPart;
 
-  { a button of an Excel file that runs a macro when clicked: from (R1, C1) to (R2, C2), the offsets in pixels into
-    those cells }
+  { a form control: a button, check box, option button, list ... from (R1, C1) to (R2, C2), the offsets in pixels into
+    those cells.  Kind is one of ct...; Macro runs when it is used }
   TFormButton = record
     R1, C1, DY1, DX1, R2, C2, DY2, DX2: Integer;
     Caption, Macro: string;
+    Kind: Integer;
+    Link: string;                 { the cell it writes, as Sheet.$A$1 or $A$1; '' none }
+    Source: string;               { the cells a list takes its entries from }
+    Value: Integer;               { what it shows when there is no linked cell }
+    Min, Max, Step, Page: Integer;
+    Lines: Integer;               { the entries a drop-down shows at once }
   end;
   TFormButtonArray = array of TFormButton;
+
+const
+  ctButton = 0;
+  ctCheck = 1;
+  ctOption = 2;
+  ctDrop = 3;
+  ctList = 4;
+  ctSpin = 5;
+  ctScroll = 6;
+  ctGroup = 7;
+  ctLabel = 8;
+  { the names the file gives them }
+  ControlNames: array[ctButton..ctLabel] of string = ('Button', 'Checkbox', 'Radio', 'Drop', 'List', 'Spin', 'Scroll', 'GBox', 'Label');
+
+type
 
   TInt64Array = array of Int64;
   TIntArray = array of Integer;

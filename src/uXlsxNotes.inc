@@ -15,6 +15,73 @@ begin
   Result := Result + '</commentList></comments>'#10;
 end;
 
+{ a control other than a button as Excel's older drawing has it, which current Excel reads }
+function ControlVml(sh: TSheet; const list: TFormButtonArray; i, id, z: Integer): string;
+var
+  b: TFormButton;
+  k: Integer;
+  data, box: string;
+  first: Boolean;
+
+  procedure Tag(const name, value: string);
+  begin
+    data := data + '<x:' + name + '>' + XmlEsc(value) + '</x:' + name + '>';
+  end;
+
+begin
+  b := list[i];
+  data := '<x:Anchor>' + Format('%d, %d, %d, %d, %d, %d, %d, %d', [b.C1 - 1, b.DX1, b.R1 - 1, b.DY1, b.C2 - 1, b.DX2, b.R2 - 1, b.DY2]) +
+    '</x:Anchor><x:AutoFill>False</x:AutoFill>';
+  if b.Macro <> '' then Tag('FmlaMacro', b.Macro);
+  case b.Kind of
+    ctCheck, ctOption:
+      begin
+        data := data + '<x:TextVAlign>Center</x:TextVAlign>';
+        if b.Value <> 0 then Tag('Checked', IntToStr(b.Value));
+      end;
+    ctDrop, ctList:
+      begin
+        Tag('Val', '0'); Tag('Min', '0'); Tag('Max', '0'); Tag('Inc', '1'); Tag('Page', '8'); Tag('Dx', '22');
+        if b.Source <> '' then Tag('FmlaRange', OpenToExcelFormula(b.Source));
+        Tag('Sel', IntToStr(b.Value));
+        Tag('SelType', 'Single'); Tag('LCT', 'Normal');
+        if b.Kind = ctDrop then
+        begin
+          Tag('DropStyle', 'Combo');
+          if b.Lines > 0 then Tag('DropLines', IntToStr(b.Lines)) else Tag('DropLines', '8');
+        end;
+      end;
+    ctSpin, ctScroll:
+      begin
+        Tag('Val', IntToStr(b.Value)); Tag('Min', IntToStr(b.Min)); Tag('Max', IntToStr(b.Max));
+        Tag('Inc', IntToStr(b.Step)); Tag('Page', IntToStr(b.Page)); Tag('Dx', '22');
+        if (b.Kind = ctScroll) and (b.C2 - b.C1 > b.R2 - b.R1) then data := data + '<x:Horiz/>';
+      end;
+  end;
+  { the cell of a group of option buttons is said by its first one }
+  if b.Kind = ctOption then
+  begin
+    first := True;
+    for k := 0 to i - 1 do
+      if (list[k].Kind = ctOption) and (ControlGroup(list, k) = ControlGroup(list, i)) then first := False;
+    if first then
+    begin
+      if ControlLink(list, i) <> '' then Tag('FmlaLink', OpenToExcelFormula(ControlLink(list, i)));
+      data := data + '<x:FirstButton/>';
+    end;
+  end
+  else if b.Link <> '' then Tag('FmlaLink', OpenToExcelFormula(b.Link));
+  box := '';
+  if b.Kind in [ctCheck, ctOption, ctGroup, ctLabel] then
+    box := '<v:textbox style="mso-direction-alt:auto" o:singleclick="f"><div style="text-align:left"><font face="Calibri" size="200" color="auto">' +
+      XmlEsc(b.Caption) + '</font></div></v:textbox>';
+  Result := '<v:shape id="_x0000_s' + IntToStr(id) + '" type="#_x0000_t201" style="position:absolute;width:96pt;height:18pt;z-index:' +
+    IntToStr(z) + '"';
+  if b.Kind in [ctCheck, ctOption, ctLabel, ctGroup] then Result := Result + ' filled="f" stroked="f"';
+  Result := Result + ' o:insetmode="auto"><o:lock v:ext="edit" rotation="t" text="t"/>' + box +
+    '<x:ClientData ObjectType="' + ControlNames[b.Kind] + '">' + data + '</x:ClientData></v:shape>';
+end;
+
 { the boxes of the comments, hidden until the mouse is over the cell; drawing is the number of the part, for the shape ids }
 function NotesVml(sh: TSheet; drawing: Integer): string;
 var
@@ -46,6 +113,11 @@ begin
   for i := 0 to High(buttons) do
   begin
     b := buttons[i];
+    if b.Kind <> ctButton then
+    begin
+      Result := Result + ControlVml(sh, buttons, i, drawing * 1024 + sh.Layout.NoteCount + i + 1, sh.Layout.NoteCount + i + 1);
+      continue;
+    end;
     id := drawing * 1024 + sh.Layout.NoteCount + i + 1;
     macro := b.Macro;
     Result := Result + '<v:shape id="_x0000_s' + IntToStr(id) + '" type="#_x0000_t201" style="position:absolute;width:96pt;height:30pt;z-index:' +
@@ -143,7 +215,7 @@ var
   rels: TXMLDocument;
   list: TList;
   target: string;
-  p, q, i: Integer;
+  p, q, i, kind: Integer;
   b: TFormButton;
   nums: TStringArray;
   v: array[0..7] of Integer;
@@ -158,6 +230,18 @@ var
     a := PosEx('>', s, a) + 1;
     e := PosEx(close_, s, a);
     if (a > 1) and (e > a) then Result := Copy(s, a, e - a);
+  end;
+
+  function Number(const tag: string; otherwise_: Integer): Integer;
+  begin
+    Result := StrToIntDef(Trim(VmlWords(Between(shape, '<x:' + tag, '</x:' + tag + '>'))), otherwise_);
+  end;
+
+  { a cell or block as the program writes it }
+  function Refs(const tag: string): string;
+  begin
+    Result := Trim(VmlWords(Between(shape, '<x:' + tag, '</x:' + tag + '>')));
+    if Result <> '' then Result := ExcelToOpenFormula(Result);
   end;
 
 begin
@@ -193,7 +277,10 @@ begin
     if q = 0 then break;
     shape := Copy(text, p, q - p);
     p := PosEx('<v:shape ', text, q);
-    if Pos('ObjectType="Button"', shape) = 0 then continue;
+    kind := -1;
+    for i := ctButton to ctLabel do
+      if Pos('ObjectType="' + ControlNames[i] + '"', shape) > 0 then kind := i;
+    if kind < 0 then continue;
     anchor := Between(shape, '<x:Anchor', '</x:Anchor>');
     nums := anchor.Split([',']);
     if Length(nums) <> 8 then continue;
@@ -204,6 +291,20 @@ begin
     if (b.R1 < 1) or (b.C1 < 1) or (b.R2 > MaxRow) or (b.C2 > MaxCol) then continue;
     b.Macro := VmlWords(Between(shape, '<x:FmlaMacro', '</x:FmlaMacro>'));
     b.Caption := VmlWords(Between(shape, '<v:textbox', '</v:textbox>'));
+    b.Kind := kind;
+    if kind <> ctButton then
+    begin
+      b.Link := Refs('FmlaLink');
+      b.Source := Refs('FmlaRange');
+      if kind in [ctCheck, ctOption] then b.Value := Number('Checked', 0)
+      else if kind in [ctDrop, ctList] then b.Value := Number('Sel', 0)
+      else if kind in [ctSpin, ctScroll] then b.Value := Number('Val', 0);
+      b.Min := Number('Min', 0);
+      b.Max := Number('Max', 100);
+      b.Step := Number('Inc', 1);
+      b.Page := Number('Page', 10);
+      b.Lines := Number('DropLines', 0);
+    end;
     sh.Layout.AddButton(b);
   end;
     end;

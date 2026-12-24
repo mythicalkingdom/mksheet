@@ -40,7 +40,7 @@ function NumbersToSheets(book: TWorkbook; const s: string): string;
 
 implementation
 
-uses uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal, uOfficeCrypt;
+uses uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal, uOfficeCrypt, uControls;
 
 type
   TRelList = array of TKeptRel;
@@ -2469,8 +2469,10 @@ const
     (Part: 'xl/chartsheets/'; What: 'sheets that are a chart'), (Part: 'xl/dialogsheets/'; What: 'dialog sheets'));
 
 function IsButtonProp(stream: TStream): Boolean;
+const
+  Kinds: array[0..8] of string = ('Button', 'CheckBox', 'Radio', 'Drop', 'List', 'Spin', 'Scroll', 'GBox', 'Label');
 var
-  text: string;
+  text, kind: string;
 begin
   Result := False;
   if (stream = nil) or (stream.Size = 0) or (stream.Size > 100000) then exit;
@@ -2478,7 +2480,10 @@ begin
   stream.Position := 0;
   stream.ReadBuffer(text[1], Length(text));
   stream.Position := 0;
-  Result := Pos('objectType="Button"', text) > 0;
+  Result := False;
+  { (not an inline list: the compiler would cut every name to the length of the first) }
+  for kind in Kinds do
+    if Pos('objectType="' + kind + '"', text) > 0 then Result := True;
 end;
 
 procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil);
@@ -2499,7 +2504,7 @@ begin
     if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros (run one with Helpers, Run Macro; they are kept when saved as .xlsm)');
     { buttons are read and kept; other controls are not }
     if (Pos('xl/ctrlProps/', sink.Names[k]) = 1) and not IsButtonProp(sink.Get(sink.Names[k])) then
-      LeftOut(left, 'check boxes, lists and other controls');
+      LeftOut(left, 'ActiveX and other controls');
     { kinds of things that are not read and not written again: better said than lost without a word }
     for j := 0 to High(Unkept) do
       if (Pos(Unkept[j].Part, sink.Names[k]) = 1) and (Pos('_rels/', sink.Names[k]) = 0) then LeftOut(left, Unkept[j].What);

@@ -227,12 +227,14 @@ end;
 
 { without attributes that point at the styles of the file they came from, which are not the ones written here }
 function WithoutFormats(const xml: string): string;
+const
+  Attrs: array[0..2] of string = ('dxfId', 'numFmtId', 'dataDxfId');
 var
   p, q: Integer;
   name: string;
 begin
   Result := WithoutElements(WithoutElements(WithoutElements(xml, 'formats'), 'conditionalFormats'), 'chartFormats');
-  for name in ['dxfId', 'numFmtId', 'dataDxfId'] do
+  for name in Attrs do
   begin
     p := Pos(' ' + name + '="', Result);
     while p > 0 do
