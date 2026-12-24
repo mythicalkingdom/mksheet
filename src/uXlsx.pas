@@ -710,6 +710,26 @@ function PivotWritable(book: TWorkbook; const def: TPivotDef): Boolean; forward;
 procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string); forward;
 function NotesVml(sh: TSheet; drawing: Integer): string; forward;
 
+function ScenariosXml(lay: TSheetLayout): string;
+var
+  s: TScenario;
+  c: TScenarioCell;
+  cells: string;
+begin
+  Result := '';
+  for s in lay.ScenarioList do
+  begin
+    cells := '';
+    for c in s.Cells do
+      cells := cells + '<inputCells r="' + ColLetters(c.C) + IntToStr(c.R) + '" val="' + XmlEsc(c.Value) + '"/>';
+    if cells = '' then continue;                { one whose cells were all deleted }
+    Result := Result + '<scenario name="' + XmlEsc(s.Name) + '" count="' + IntToStr(Length(s.Cells)) + '"';
+    if s.Comment <> '' then Result := Result + ' comment="' + XmlEsc(s.Comment) + '"';
+    Result := Result + '>' + cells + '</scenario>';
+  end;
+  if Result <> '' then Result := '<scenarios current="0" show="0">' + Result + '</scenarios>';
+end;
+
 { a break is written as the last line of the page before it }
 function BreaksXml(const tag: string; const list: TIntArray; far: Integer): string;
 var
@@ -988,7 +1008,7 @@ begin
     if colsX <> '' then Result := Result + '<cols>' + colsX + '</cols>';
     Result := Result + '<sheetData>' + body + '</sheetData>';
     if lay.Protection <> '' then Result := Result + '<sheetProtection' + lay.Protection + '/>';
-    Result := Result + AutoFilterXml(sh);
+    Result := Result + lay.RangesXml + ScenariosXml(lay) + AutoFilterXml(sh);
     if lay.MergeCount > 0 then
     begin
       Result := Result + '<mergeCells count="' + IntToStr(lay.MergeCount) + '">';
@@ -1001,7 +1021,7 @@ begin
     end;
     linkRels := '';
     Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page) +
-      BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575);
+      BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575) + lay.IgnoredXml;
     if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
     if (lay.NoteCount > 0) or (lay.ButtonList <> nil) then Result := Result + '<legacyDrawing r:id="rId3"/>';
     Result := Result + TablePartsXml(lay) + SparkXml(book, sh) + '</worksheet>'#10;
@@ -1922,6 +1942,54 @@ begin
   lay.Page := p;
 end;
 
+function ElementXml(n: TDOMNode): string;
+var
+  o: TStringStream;
+begin
+  o := TStringStream.Create('');
+  try
+    WriteXML(n, o);
+    Result := o.DataString;
+  finally
+    o.Free;
+  end;
+end;
+
+procedure ReadScenarios(sh: TSheet; root: TDOMNode);
+var
+  n, one, cell: TDOMNode;
+  list: TScenarioArray;
+  s: TScenario;
+  at: TScenarioCell;
+begin
+  n := Child(root, 'scenarios');
+  if n = nil then exit;
+  list := nil;
+  one := n.FirstChild;
+  while one <> nil do
+  begin
+    if (one.NodeType = ELEMENT_NODE) and (UTF8Encode(one.NodeName) = 'scenario') then
+    begin
+      s := Default(TScenario);
+      s.Name := Attr(one, 'name');
+      s.Comment := Attr(one, 'comment');
+      cell := one.FirstChild;
+      while cell <> nil do
+      begin
+        if (cell.NodeType = ELEMENT_NODE) and ParseRef(Attr(cell, 'r'), at.R, at.C) then
+        begin
+          at.Value := Attr(cell, 'val');
+          Insert(at, s.Cells, Length(s.Cells));
+        end;
+        cell := cell.NextSibling;
+      end;
+      if s.Cells <> nil then Insert(s, list, Length(list));
+    end;
+    one := one.NextSibling;
+  end;
+  sh.Layout.SetScenarioList(list);
+end;
+
 procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray; var unread: Integer);
 var
   dt: TDataTable;
@@ -1983,6 +2051,11 @@ begin
       cell := cell.NextSibling;
     end;
   end;
+  ReadScenarios(sh, root);
+  n := Child(root, 'protectedRanges');
+  if n <> nil then sh.Layout.RangesXml := ElementXml(n);
+  n := Child(root, 'ignoredErrors');
+  if n <> nil then sh.Layout.IgnoredXml := ElementXml(n);
   n := Child(root, 'sheetProtection');
   if (n <> nil) and ((Attr(n, 'sheet') = '1') or (Attr(n, 'sheet') = 'true')) then sh.Layout.Protection := OtherAttrs(n, ' ');
   n := Child(root, 'cols');

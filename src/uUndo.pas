@@ -67,6 +67,8 @@ type
     FKept: TKeptItems;
     FSparks: TSparklineArray;
     FData: TDataTableArray;
+    FScenarios: TScenarioArray;
+    FRangesXml, FIgnoredXml: string;
     FRich: TRichTextArray;
     FButtons: TFormButtonArray;
     FCharts: TChartDefArray;
@@ -349,6 +351,9 @@ begin
   FKept := Copy(lay.Kept);
   FSparks := lay.SparkList;
   FData := lay.DataList;
+  FScenarios := lay.ScenarioList;
+  FRangesXml := lay.RangesXml;
+  FIgnoredXml := lay.IgnoredXml;
   FRich := lay.RichList;
   FButtons := lay.ButtonList;
   names := TStringList.Create;
@@ -420,6 +425,9 @@ begin
   lay.Kept := Copy(FKept);
   lay.SetSparkList(FSparks);
   lay.SetDataList(FData);
+  lay.SetScenarioList(FScenarios);
+  lay.RangesXml := FRangesXml;
+  lay.IgnoredXml := FIgnoredXml;
   lay.SetRichList(FRich);
   lay.SetButtonList(FButtons);
   sh.ClearNames;

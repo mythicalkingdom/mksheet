@@ -288,6 +288,17 @@ type
   end;
   TDataTableArray = array of TDataTable;
 
+  { a "scenario" of Excel: a named set of values for some cells, put into them when it is shown }
+  TScenarioCell = record
+    R, C: Integer;
+    Value: string;               { as a file says it: a number with a point, or words }
+  end;
+  TScenario = record
+    Name, Comment: string;
+    Cells: array of TScenarioCell;
+  end;
+  TScenarioArray = array of TScenario;
+
   { one part of such a text, for showing.  Own: the part says how it looks (else it looks as the cell does);
     Color $RRGGBB, -1 the cell's (also for a colour of the theme) }
   TRichPart = record
@@ -328,11 +339,14 @@ type
     FCharts: array of TChartDef;
     FSparks: TSparklineArray;
     FData: TDataTableArray;
+    FScenarios: TScenarioArray;
+    FRangesXml, FIgnoredXml: string;
     FRich: TRichTextArray;
     FButtons: TFormButtonArray;
     FOwnTable: Boolean;
     procedure RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapData(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapScenarios(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapSparks(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapRich(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapButtons(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -483,6 +497,12 @@ type
     procedure SetDataList(const list: TDataTableArray);
     { takes the place of any table whose answers it overlaps }
     procedure AddData(const d: TDataTable);
+    function ScenarioList: TScenarioArray;
+    procedure SetScenarioList(const list: TScenarioArray);
+    { <protectedRanges> and <ignoredErrors> of an Excel file, as they came: they are only carried.  Inserting or
+      deleting rows or columns drops them, their cells no longer being known. }
+    property RangesXml: string read FRangesXml write FRangesXml;
+    property IgnoredXml: string read FIgnoredXml write FIgnoredXml;
     function ChartCount: Integer;
     function Chart(i: Integer): TChartDef;
     function ChartList: TChartDefArray;
@@ -713,6 +733,9 @@ begin
   for i := 0 to High(FCharts) do FCharts[i] := CopyChart(src.FCharts[i]);
   FSparks := Copy(src.FSparks);
   FData := Copy(src.FData);
+  FScenarios := Copy(src.FScenarios);
+  FRangesXml := src.FRangesXml;
+  FIgnoredXml := src.FIgnoredXml;
   FRich := Copy(src.FRich);
   FButtons := Copy(src.FButtons);
   Kept := Copy(src.Kept);
@@ -767,6 +790,9 @@ begin
   SetLength(FCharts, 0);
   FSparks := nil;
   FData := nil;
+  FScenarios := nil;
+  FRangesXml := '';
+  FIgnoredXml := '';
   FRich := nil;
   FButtons := nil;
   Kept := nil;
@@ -1690,6 +1716,49 @@ begin
   FData := moved;
 end;
 
+function TSheetLayout.ScenarioList: TScenarioArray;
+begin
+  Result := Copy(FScenarios);
+end;
+
+procedure TSheetLayout.SetScenarioList(const list: TScenarioArray);
+begin
+  FScenarios := Copy(list);
+end;
+
+procedure TSheetLayout.RemapScenarios(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, j, n, v: Integer;
+  moved: TScenarioArray;
+begin
+  FRangesXml := '';
+  FIgnoredXml := '';
+  moved := Copy(FScenarios);
+  for i := 0 to High(moved) do
+  begin
+    moved[i].Cells := Copy(moved[i].Cells);
+    n := 0;
+    for j := 0 to High(moved[i].Cells) do
+    begin
+      if isRow then v := moved[i].Cells[j].R else v := moved[i].Cells[j].C;
+      if not del then
+      begin
+        if v >= at then Inc(v, count);
+      end
+      else
+      begin
+        if (v >= at) and (v <= last) then continue;
+        if v > last then Dec(v, count);
+      end;
+      moved[i].Cells[n] := moved[i].Cells[j];
+      if isRow then moved[i].Cells[n].R := v else moved[i].Cells[n].C := v;
+      Inc(n);
+    end;
+    SetLength(moved[i].Cells, n);
+  end;
+  FScenarios := moved;
+end;
+
 function TSheetLayout.ChartCount: Integer;
 begin
   Result := Length(FCharts);
@@ -2412,6 +2481,7 @@ begin
   RemapRuns(isRow, at, count, False, 0);
   RemapSparks(isRow, at, count, False, 0);
   RemapData(isRow, at, count, False, 0);
+  RemapScenarios(isRow, at, count, False, 0);
   RemapRich(isRow, at, count, False, 0);
   RemapButtons(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
@@ -2460,6 +2530,7 @@ begin
   RemapRuns(isRow, first, n, True, last);
   RemapSparks(isRow, first, n, True, last);
   RemapData(isRow, first, n, True, last);
+  RemapScenarios(isRow, first, n, True, last);
   RemapRich(isRow, first, n, True, last);
   RemapButtons(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);
