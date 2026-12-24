@@ -197,7 +197,10 @@ begin
       end;
       Style('chT' + IntToStr(i), 'chart:regression-type="' + curve + '"' ,
         'draw:stroke="dash" svg:stroke-color="' + color + '" svg:stroke-width="0.04cm"');
-      curve := '<chart:regression-curve chart:style-name="chT' + IntToStr(i) + '"/>';
+      if d.Series[i].Equation and (d.Series[i].Trend <> trAverage) then
+        curve := '<chart:regression-curve chart:style-name="chT' + IntToStr(i) +
+          '"><chart:equation chart:display-equation="true" chart:display-r-square="false"/></chart:regression-curve>'
+      else curve := '<chart:regression-curve chart:style-name="chT' + IntToStr(i) + '"/>';
     end;
     s := '<chart:series chart:style-name="chS' + IntToStr(i) + '" chart:class="' + cls + '"' + attach;
     { the values of a bubble series are its sizes; y and x are its domains }
@@ -248,7 +251,8 @@ begin
   if d.Categories.R1 > 0 then Result := Result + '<chart:categories' + RangeAttr('table:cell-range-address', d.Categories) + '/>';
   Result := Result + '</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y" chart:style-name="chAxis">' +
     Title('chart:title', 'chText', d.YTitle) + '<chart:grid chart:style-name="chGrid" chart:class="major"/></chart:axis>';
-  if volume or right then Result := Result + '<chart:axis chart:dimension="y" chart:name="secondary-y" chart:style-name="chAxis"/>';
+  if volume or right then Result := Result + '<chart:axis chart:dimension="y" chart:name="secondary-y" chart:style-name="chAxis">' +
+    Title('chart:title', 'chText', d.Y2Title) + '</chart:axis>';
   Result := Result +
     series + markers + '<chart:wall chart:style-name="chWall"/></chart:plot-area>' + LocalTable + '</chart:chart></office:chart></office:body></office:document-content>'#10;
 end;

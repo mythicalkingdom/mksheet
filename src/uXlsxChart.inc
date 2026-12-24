@@ -168,7 +168,7 @@ var
         trAverage: Result := Result + Val1('trendlineType', 'movingAvg') + Val1('period', '3');
       else Result := Result + Val1('trendlineType', 'linear');
       end;
-      Result := Result + Val1('dispRSqr', '0') + Val1('dispEq', '0') + '</c:trendline>';
+      Result := Result + Val1('dispRSqr', '0') + Val1('dispEq', IntToStr(Ord(s.Equation and (s.Trend <> trAverage)))) + '</c:trendline>';
     end;
     if as_ in [ckScatter, ckBubble] then
     begin
@@ -347,7 +347,7 @@ begin
     else axes := axes + Axis('catAx', '3', '4', 'b', '', '', False, 'autoZero');
     gone := '0';
     grid := '';
-    axes := axes + Axis('valAx', '4', '3', 'r', '', '', False, 'max');
+    axes := axes + Axis('valAx', '4', '3', 'r', d.Y2Title, '', False, 'max');
   end;
   if deep and (kind = ckLine) then
     axes := axes + '<c:serAx>' + Val1('axId', '3') + '<c:scaling>' + Val1('orientation', 'minMax') + '</c:scaling>' +

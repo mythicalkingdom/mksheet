@@ -45,6 +45,7 @@ type
       Color: Integer;
       Secondary: Boolean;
       Trend: TChartTrend;
+      Equation: Boolean;
     end;
     ValueFormat, XFormat: string;  { number format codes of the first values ('' General) }
     Points: Integer;               { the longest series }
@@ -97,6 +98,8 @@ function ChartHasDepth(kind: TChartKind): Boolean;
 function ChartHasSecondary(const d: TChartDef): Boolean;
 function ChartHasTrend(const d: TChartDef): Boolean;
 function LayoutChart(const data: TChartData; const d: TChartDef; w, h: Double; measure: TChartMeasure): TDrawList;
+{ the fitted line in words; a and b are of the straight line through the values (or their logarithms) }
+function TrendEquation(t: TChartTrend; a, b: Double): string;
 
 implementation
 
@@ -104,6 +107,29 @@ uses uFormula, uCsv, uNumFmt;
 
 const
   Palette: array[0..9] of Integer = ($3B6FB6, $E0702C, $5A9E46, $C4433F, $8462A8, $D6A21E, $2E9DA6, $B8568E, $7F7F7F, $8C6D46);
+
+function TrendEquation(t: TChartTrend; a, b: Double): string;
+
+  function N(v: Double): string;
+  begin
+    Result := FloatToStrF(v, ffGeneral, 5, 0);
+  end;
+
+  function Plus(v: Double): string;
+  begin
+    if Abs(v) < 1e-9 then Result := ''
+    else if v < 0 then Result := ' - ' + N(-v) else Result := ' + ' + N(v);
+  end;
+
+begin
+  case t of
+    trExponential: Result := 'y = ' + N(Exp(a)) + ' e^' + N(b) + 'x';
+    trLogarithmic: Result := 'y = ' + N(b) + ' ln(x)' + Plus(a);
+    trPower: Result := 'y = ' + N(Exp(a)) + ' x^' + N(b);
+    trLinear: Result := 'y = ' + N(b) + 'x' + Plus(a);
+  else Result := '';
+  end;
+end;
 
 function ChartColor(i: Integer): Integer;
 begin
@@ -367,6 +393,7 @@ begin
       Color := d.Series[s].Color;
       Secondary := d.Series[s].Secondary;
       Trend := d.Series[s].Trend;
+      Equation := d.Series[s].Equation;
       if Color < 0 then Color := ChartColor(s);
       Name := '';
       if nsh <> nil then Name := uCsv.CellText(nsh, d.Series[s].NameRef.R1, d.Series[s].NameRef.C1, True);
@@ -1042,6 +1069,13 @@ var
         if have then Dashes(ax, ay, qx, qy);
         have := True; ax := qx; ay := qy;
       end;
+      if data.Series[s].Equation and have then
+      begin
+        i := lay.Add(dkText, ax, Max(ay - LabelSize, LabelSize), 0, 0, colour);
+        lay.L[i].Text := TrendEquation(t, a, b);
+        lay.L[i].Size := LabelSize;
+        lay.L[i].HAlign := 1;
+      end;
     end;
 
   begin
@@ -1219,6 +1253,14 @@ var
       end;
       if right then
       begin
+        if d.Y2Title <> '' then
+        begin
+          k := lay.Add(dkText, x1 - AxisTitleSize / 2, (y0 + y1) / 2, 0, 0, ccText);
+          lay.L[k].Text := lay.Fit(d.Y2Title, AxisTitleSize, y1 - y0);
+          lay.L[k].Size := AxisTitleSize;
+          lay.L[k].Upright := True;
+          x1 := x1 - AxisTitleSize - 6;
+        end;
         if not scatter then begin lo2 := Min(lo2, 0); hi2 := Max(hi2, 0); end;
         ps := NiceScale(lo2, hi2, Min(8, Trunc((y1 - y0) / 28)));
         rx := 0;

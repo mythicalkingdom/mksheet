@@ -232,6 +232,7 @@ type
     Color: Integer;              { $RRGGBB, -1: the next of the palette }
     Secondary: Boolean;          { measured on an axis of its own, at the right }
     Trend: TChartTrend;          { a line fitted through the values }
+    Equation: Boolean;           { ... with its equation written by it }
   end;
   TChartSeriesArray = array of TChartSeries;
 
@@ -246,6 +247,7 @@ type
     Categories: TChartRef;
     Series: TChartSeriesArray;
     Title, XTitle, YTitle: string;
+    Y2Title: string;             { of the axis at the right, when a series has one }
     Legend: TChartLegend;
     Labels: Boolean;             { each value written by its mark }
     Row, Col: Integer;

@@ -163,6 +163,7 @@ var
           else if v = 'power' then s.Trend := trPower
           else if v = 'movingAvg' then s.Trend := trAverage
           else s.Trend := trLinear;
+        s.Equation := (s.Trend <> trNone) and (Kid(n, 'trendline/dispEq') <> nil) and (KidVal(n, 'trendline/dispEq') <> '0');
         t := Kid(n, 'tx');
         if t <> nil then
           if Kid(t, 'strRef/f') <> nil then s.NameRef := RefOf(t)
@@ -310,7 +311,12 @@ begin
         continue;
       end;
       pos := KidVal(n, 'axPos');
-      if (Local(n) <> 'valAx') or ((d.Kind in [ckScatter, ckBubble]) and ((pos = 'b') or (pos = 't'))) then d.XTitle := v
+      if (Local(n) <> 'valAx') or ((d.Kind in [ckScatter, ckBubble]) and ((pos = 'b') or (pos = 't'))) then
+      begin
+        { a second axis of categories is only there to carry the second values }
+        if (v <> '') or (d.XTitle = '') then d.XTitle := v;
+      end
+      else if (pos = 'r') and (d.Kind <> ckBar) then d.Y2Title := v
       else d.YTitle := v;
     end;
     n := n.NextSibling;

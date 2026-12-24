@@ -113,6 +113,8 @@ begin
   n := plot.FirstChild;
   while n <> nil do
   begin
+    if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'chart:axis') and (Attr(n, 'chart:name') = 'secondary-y') then
+      d.Y2Title := TitleOf(n);
     if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'chart:axis') and
       (Copy(Attr(n, 'chart:name'), 1, 9) <> 'secondary') then
     begin
@@ -153,6 +155,7 @@ begin
       else s.XValues := NoChartRef;
       s.Secondary := ChartHasSecondary(d) and (Copy(Attr(n, 'chart:attached-axis'), 1, 9) = 'secondary');
       s.Trend := trNone;
+      s.Equation := False;
       k := ChildElement(n, 'chart:regression-curve');
       if k <> nil then
       begin
@@ -162,6 +165,8 @@ begin
         else if v = 'logarithmic' then s.Trend := trLogarithmic
         else if v = 'power' then s.Trend := trPower
         else if v = 'moving-average' then s.Trend := trAverage;
+        k := ChildElement(k, 'chart:equation');
+        s.Equation := (s.Trend <> trNone) and (k <> nil) and (Attr(k, 'chart:display-equation') = 'true');
       end;
       styleName := Attr(n, 'chart:style-name');
       if (d.Kind in [ckLine, ckScatter, ckRadar]) or asLine then v := Prop(styleName, 'svg:stroke-color') else v := Prop(styleName, 'draw:fill-color');
