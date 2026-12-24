@@ -23,7 +23,7 @@ function ExcelConstant(const name: string; out v: TVal): Boolean;
 type
   TC = record N: string; V: Integer; end;
 const
-  Names: array[0..181] of TC = (
+  Names: array[0..184] of TC = (
     (N: 'xlcolumnclustered'; V: 51), (N: 'xlcolumnstacked'; V: 52), (N: 'xlcolumnstacked100'; V: 53), (N: 'xlbarclustered'; V: 57), (N: 'xlbarstacked'; V: 58), 
     (N: 'xlbarstacked100'; V: 59), (N: 'xlline'; V: 4), (N: 'xllinemarkers'; V: 65), (N: 'xllinestacked'; V: 63), (N: 'xllinemarkersstacked'; V: 66), 
     (N: 'xlpie'; V: 5), (N: 'xlpieexploded'; V: 69), (N: 'xlarea'; V: 1), (N: 'xlareastacked'; V: 76), (N: 'xlareastacked100'; V: 77), 
@@ -48,7 +48,7 @@ const
     (N: 'xlformatfromleftorabove'; V: 0), (N: 'xlformatfromrightorbelow'; V: 1), (N: 'xland'; V: 1), (N: 'xlor'; V: 2),
     (N: 'xlfiltervalues'; V: 7), (N: 'xlwhole'; V: 1), (N: 'xlpart'; V: 2), (N: 'xlvalues'; V: -4163),
     (N: 'xlformulas'; V: -4123), (N: 'xlbyrows'; V: 1), (N: 'xlbycolumns'; V: 2), (N: 'xlnext'; V: 1),
-    (N: 'xlprevious'; V: 2), (N: 'xlpasteall'; V: -4104), (N: 'xlpastevalues'; V: -4163), (N: 'xlpasteformats'; V: -4122),
+    (N: 'xlprevious'; V: 2), (N: 'xlpasteall'; V: -4104), (N: 'xlpastevalues'; V: -4163), (N: 'xlpasteformats'; V: -4122), (N: 'xlpastecolumnwidths'; V: 8), (N: 'xlpasteformulasandnumberformats'; V: 11), (N: 'xlpastevaluesandnumberformats'; V: 12),
     (N: 'xlpasteformulas'; V: -4123), (N: 'xlascending'; V: 1), (N: 'xldescending'; V: 2), (N: 'xlyes'; V: 1),
     (N: 'xlno'; V: 2), (N: 'xlguess'; V: 0), (N: 'xlcontinuous'; V: 1), (N: 'xlthin'; V: 2), (N: 'xlmedium'; V: -4138),
     (N: 'xlthick'; V: 4), (N: 'xlhairline'; V: 1), (N: 'xlsolid'; V: 1), (N: 'xlcalculationautomatic'; V: -4105),
