@@ -34,6 +34,7 @@ type
     FileName: string;               { of the workbook; '' when it has not been saved }
     ActiveChartSheet: TSheet;       { the chart a macro selected, for ActiveChart }
     ActiveChartName: string;
+    LastFind: TVbaArgs;             { what FindNext goes on looking for }
     constructor Create(book_: TWorkbook; calc_: TCalc; active_: TSheet);
     destructor Destroy; override;
     { the cells a macro changed are worked out again before the next read }
@@ -42,6 +43,8 @@ type
     function Selection(sh: TSheet): TVbaSelection;
     procedure SetSelection(sh: TSheet; const s: TVbaSelection);
     procedure Note(const what: string);
+    { what Evaluate and [ ] give: the cells an address or name means, else the value of the formula }
+    function Evaluated(sh: TSheet; const text: string): TVal;
     function RangeFromText(sh: TSheet; const s: string): TVbaObject;
     function SheetByName(const v: TVal): TSheet;
     function SortOf(sh: TSheet; auto_: Boolean): TVbaObject;
@@ -340,6 +343,43 @@ begin
   end;
 end;
 
+function TExcelHost.Evaluated(sh: TSheet; const text: string): TVal;
+var
+  f: TFormula;
+  r: uFormula.TValue;
+  errPos: Integer;
+  s: string;
+begin
+  try
+    exit(VObj(RangeFromText(sh, text)));
+  except
+    on EVbaError do ;
+  end;
+  s := Trim(text);
+  if (s <> '') and (s[1] = '=') then Delete(s, 1, 1);
+  if (Length(s) > 8000) or not CompileFormula('=' + ExcelToOpenFormula(s), f, errPos) then
+  begin
+    Result := VNum(2029);
+    Result.K := vtErr;
+    exit;
+  end;
+  try
+    Fresh;
+    r := Calc.EvalFormulaOn(sh, f);
+  finally
+    f.Free;
+  end;
+  case r.Kind of
+    uFormula.vkStr: Result := VStr(r.Str);
+    uFormula.vkNum: if r.IsBool then Result := VBool(r.Num <> 0) else Result := VNum(r.Num);
+  else
+    begin
+      Result := VNum(2015);
+      Result.K := vtErr;
+    end;
+  end;
+end;
+
 function TExcelHost.SheetByName(const v: TVal): TSheet;
 var
   p: TVal;
@@ -388,8 +428,7 @@ begin
       v := VObj(TRangeObj.CreateAreas(Self, Active, Selection(Active).Areas, rsCells));
     'union', 'intersect': v := Combine(Self, name = 'union', args);
     'activechart': Result := BookMore(Self, name, args, v);
-    'evaluate':
-      v := VObj(RangeFromText(Active, ToStr(Arg(args, 0))));
+    'evaluate': v := Evaluated(Active, ToStr(Arg(args, 0)));
   else
     begin
       { a sheet called by the name macros know it by: Sheet1.Range("A1") }

@@ -952,6 +952,7 @@ var
   after, n, total, i, r, c, w: Integer;
   a: TVal;
 begin
+  Host.LastFind := Copy(args);
   what := ToStr(Plain(Arg(args, 0, 'what')));
   formulas := Has(args, 2, 'lookin') and (ToLong(Arg(args, 2, 'lookin')) = -4123);
   whole := Has(args, 3, 'lookat') and (ToLong(Arg(args, 3, 'lookat')) = 1);
@@ -1149,6 +1150,7 @@ end;
 
 function TRangeObj.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
 var
+  more: TVbaArgs;
   a: TRange;
   r, c, i: Integer;
   o, q: TRangeObj;
@@ -1400,6 +1402,40 @@ begin
     'autofilter': AutoFilter_(args);
     'sort': Sort_(args);
     'find': v := Find_(args);
+    'findnext':
+      begin
+        if Host.LastFind = nil then VbaFail(1004, 'FindNext: there was no Find before it');
+        more := nil;
+        for i := 0 to High(Host.LastFind) do
+          if Host.LastFind[i].Name <> 'after' then
+          begin
+            SetLength(more, Length(more) + 1);
+            more[High(more)] := Host.LastFind[i];
+          end;
+        if Has(args, 0, 'after') then
+        begin
+          if (Length(more) >= 2) and (more[1].Name = '') then more[1].V := Arg(args, 0, 'after')
+          else
+          begin
+            SetLength(more, Length(more) + 1);
+            more[High(more)].Name := 'after';
+            more[High(more)].V := Arg(args, 0, 'after');
+          end;
+        end;
+        v := Find_(more);
+      end;
+    'borderaround':
+      begin
+        { the style, the weight and a colour, round the outside only }
+        for i := 7 to 10 do
+        begin
+          if Has(args, 0, 'linestyle') then Restyle('bordersline:' + IntToStr(i), Arg(args, 0, 'linestyle'))
+          else Restyle('bordersline:' + IntToStr(i), VNum(1));
+          if Has(args, 1, 'weight') then Restyle('bordersweight:' + IntToStr(i), Arg(args, 1, 'weight'));
+          if Has(args, 3, 'color') then Restyle('borderscolor:' + IntToStr(i), Arg(args, 3, 'color'));
+        end;
+        v := VBool(True);
+      end;
     'replace':
       begin
         Replace_(args);
@@ -1428,7 +1464,7 @@ begin
         if Length(args) > 0 then i := ToLong(args[0].V);
         v := VObj(TLookObj.CreateLook(Self, 'borders', i));
       end;
-    'numberformat', 'horizontalalignment', 'verticalalignment', 'wraptext', 'indentlevel': v := Look(name);
+    'numberformat', 'horizontalalignment', 'verticalalignment', 'wraptext', 'indentlevel', 'locked', 'formulahidden': v := Look(name);
     'mergecells': v := VBool(Sheet.Layout.MergeAt(a.R1, a.C1, MergeOut));
     'mergearea':
       if Sheet.Layout.MergeAt(a.R1, a.C1, MergeOut) then
@@ -1494,7 +1530,8 @@ begin
     '', 'value', 'value2', 'formula', 'formulalocal', 'formula2': SetValues(v, True, False);
     'formulaarray': ArrayFormula_(ToStr(v));
     'formular1c1': SetValues(v, True, True);
-    'numberformat', 'horizontalalignment', 'verticalalignment', 'wraptext', 'indentlevel': Restyle(name, v);
+    'numberformat', 'horizontalalignment', 'verticalalignment', 'wraptext', 'indentlevel', 'locked', 'formulahidden':
+      Restyle(name, v);
     'style':
       case LowerCase(ToStr(v)) of
         'currency': Restyle('numberformat', VStr('"$"#,##0.00'));

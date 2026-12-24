@@ -114,7 +114,7 @@ type
 
 implementation
 
-uses Math, StrUtils, DateUtils, uVbaLib;
+uses uVbaRegExp, Math, StrUtils, DateUtils, uVbaLib;
 
 {$I uVbaBuiltins.inc}
 
@@ -1062,6 +1062,7 @@ begin
         if s.IsSet then x.V := Stored
         else if (x.V.K = vtObj) and (x.TypeName <> '') and (x.TypeName <> 'variant') and not (x.V.O is TRecObj) then
           PutValue(x.V.O, '', nil)
+        else if Stored.K = vtArray then x.V := Stored
         else x.V := Coerce(Stored, x.TypeName);
       end;
     ekMember:

@@ -175,6 +175,8 @@ end;
 
 function TCollectionObject.Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
 var
+  at: Integer;
+  held: TVal;
   i: Integer;
   a: TVbaArray;
   key: string;
@@ -221,8 +223,17 @@ begin
         key := '';
         if Has(args, 1, 'key') then key := ToStr(Arg(args, 1, 'key'));
         if (key <> '') and (KeyAt(key) >= 0) then VbaFail(457, 'The collection already has the key ' + key);
-        if Has(args, 2, 'before') or Has(args, 3, 'after') then VbaFail(445, 'Collection.Add with Before or After is not supported');
+        at := -1;
+        if Has(args, 2, 'before') then at := Position(Arg(args, 2, 'before'))
+        else if Has(args, 3, 'after') then at := Position(Arg(args, 3, 'after')) + 1;
         Append(Arg(args, 0, 'item'), key);
+        if at >= 0 then
+        begin
+          held := FItems[FCount - 1];
+          for i := FCount - 1 downto at + 1 do FItems[i] := FItems[i - 1];
+          FItems[at] := held;
+          FKeys.Move(FCount - 1, at);
+        end;
       end;
     'remove': Delete(Position(Arg(args, 0)));
     'exists':

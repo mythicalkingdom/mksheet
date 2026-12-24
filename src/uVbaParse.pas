@@ -652,7 +652,7 @@ begin
         Inc(P);
         Result := NewExpr(ekCall);
         e := NewExpr(ekName);
-        e.Name := 'range';
+        e.Name := 'evaluate';
         Result.Obj := e;
         SetLength(Result.Args, 1);
         SetLength(Result.Names, 1);

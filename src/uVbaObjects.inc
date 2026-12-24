@@ -622,6 +622,7 @@ end;
 
 function TTableObj.Put(const name_: string; const args: TVbaArgs; const v: TVal): Boolean;
 var
+  msg: string;
   k: Integer;
   why: string;
 begin
@@ -638,6 +639,12 @@ begin
       begin
         Sheet.Layout.Tables[k].Style := ToStr(v);
         Inc(Sheet.Layout.TablesVersion);
+      end;
+    'showtotals':
+      begin
+        msg := SetTableTotals(Sheet, k, ToBool(v));
+        if msg <> '' then VbaFail(1004, msg);
+        Sheet.MarkChanged;
       end;
     'showtablestylerowstripes': Sheet.Layout.Tables[k].RowStripes := ToBool(v);
     'showtablestylecolumnstripes': Sheet.Layout.Tables[k].ColumnStripes := ToBool(v);

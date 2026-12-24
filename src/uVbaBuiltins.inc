@@ -1,15 +1,20 @@
 { VBA's own constants and functions (included by uVbaRun) }
 
+const
+  MonthWords: array[1..12] of string = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
+    'October', 'November', 'December');
+  DayWords: array[1..7] of string = ('Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday');
+
 function Constant(const name: string; out v: TVal): Boolean;
 type
   TC = record N: string; V: Integer; end;
 const
-  Nums: array[0..24] of TC = (
+  Nums: array[0..27] of TC = (
     (N: 'vbokonly'; V: 0), (N: 'vbokcancel'; V: 1), (N: 'vbabortretryignore'; V: 2), (N: 'vbyesnocancel'; V: 3),
     (N: 'vbyesno'; V: 4), (N: 'vbretrycancel'; V: 5), (N: 'vbcritical'; V: 16), (N: 'vbquestion'; V: 32),
     (N: 'vbexclamation'; V: 48), (N: 'vbinformation'; V: 64), (N: 'vbdefaultbutton1'; V: 0), (N: 'vbdefaultbutton2'; V: 256),
     (N: 'vbok'; V: 1), (N: 'vbcancel'; V: 2), (N: 'vbyes'; V: 6), (N: 'vbno'; V: 7), (N: 'vbbinarycompare'; V: 0),
-    (N: 'vbtextcompare'; V: 1), (N: 'vbsunday'; V: 1), (N: 'vbmonday'; V: 2), (N: 'vbred'; V: 255),
+    (N: 'vbtextcompare'; V: 1), (N: 'vbuppercase'; V: 1), (N: 'vblowercase'; V: 2), (N: 'vbpropercase'; V: 3), (N: 'vbsunday'; V: 1), (N: 'vbmonday'; V: 2), (N: 'vbred'; V: 255),
     (N: 'vbgreen'; V: 65280), (N: 'vbblue'; V: 16711680), (N: 'vbwhite'; V: 16777215), (N: 'vbblack'; V: 0));
 var
   i: Integer;
@@ -46,6 +51,8 @@ end;
 
 function TVbaRunner.Builtin(const name: string; const a: TVbaArgs; out v: TVal): Boolean;
 var
+  p: TVal;
+  wide: Int64;
   s, t, sep, title: string;
   w: UnicodeString;
   n, i, k, start, count: Integer;
@@ -209,6 +216,48 @@ begin
         end;
         arr.Len[0] := Length(arr.Data);
         v := VArr(arr);
+      end;
+    'filter':
+      begin
+        p := Plain(X(0));
+        if p.K <> vtArray then VbaFail(13, 'Filter needs an array');
+        s := ToStr(X(1));
+        arr := TVbaArray.Create(Pool);
+        SetLength(arr.Lo, 1);
+        SetLength(arr.Len, 1);
+        for i := 0 to High(p.A.Data) do
+        begin
+          t := ToStr(p.A.Data[i]);
+          if ToLong(Opt(3, 'compare', VNum(0))) = 1 then k := Pos(UTF8Encode(UnicodeLowerCase(UTF8Decode(s))), UTF8Encode(UnicodeLowerCase(UTF8Decode(t))))
+          else k := Pos(s, t);
+          if (k > 0) = ToBool(Opt(2, 'include', VBool(True))) then
+          begin
+            SetLength(arr.Data, Length(arr.Data) + 1);
+            arr.Data[High(arr.Data)] := VStr(t);
+          end;
+        end;
+        arr.Len[0] := Length(arr.Data);
+        v := VArr(arr);
+      end;
+    'datepart':
+      begin
+        s := LowerCase(S0(0));
+        d := DateOf(1);
+        DecodeDate(d, y, mo, day);
+        case s of
+          'yyyy': v := VNum(y);
+          'q': v := VNum((mo - 1) div 3 + 1);
+          'm': v := VNum(mo);
+          'y': v := VNum(Floor(d) - Floor(EncodeDate(y, 1, 1)) + 1);
+          'd': v := VNum(day);
+          'w': v := VNum(DayOfWeek(d));
+          'ww': v := VNum((Floor(d) - Floor(EncodeDate(y, 1, 1)) + DayOfWeek(EncodeDate(y, 1, 1)) - 1) div 7 + 1);
+          'h': v := VNum(HourOf(d));
+          'n': v := VNum(MinuteOf(d));
+          's': v := VNum(SecondOf(d));
+        else
+          VbaFail(5, 'Invalid procedure call or argument');
+        end;
       end;
     'join':
       begin
@@ -425,6 +474,55 @@ begin
       end;
     'weekday':
       v := VNum((DayOfWeek(DateOf(0)) - ToLong(Opt(1, 'firstdayofweek', VNum(1))) + 7) mod 7 + 1);
+    'monthname', 'weekdayname':
+      begin
+        n := ToLong(X(0));
+        if name = 'monthname' then
+        begin
+          if (n < 1) or (n > 12) then VbaFail(5, 'Invalid procedure call or argument');
+          s := MonthWords[n];
+        end
+        else
+        begin
+          k := ToLong(Opt(2, 'firstdayofweek', VNum(1)));
+          if (n < 1) or (n > 7) or (k < 1) or (k > 7) then VbaFail(5, 'Invalid procedure call or argument');
+          s := DayWords[(n + k - 2) mod 7 + 1];
+        end;
+        if ToBool(Opt(1, 'abbreviate', VBool(False))) then s := Copy(s, 1, 3);
+        v := VStr(s);
+      end;
+    'hex', 'oct':
+      begin
+        n := ToLong(X(0));
+        if name = 'hex' then v := VStr(IntToHex(Int64(n) and $FFFFFFFF, 1))
+        else
+        begin
+          s := '';
+          wide := Int64(n) and $FFFFFFFF;
+          repeat
+            s := Chr(Ord('0') + wide and 7) + s;
+            wide := wide shr 3;
+          until wide = 0;
+          v := VStr(s);
+        end;
+      end;
+    'strconv':
+      begin
+        w := W0(0);
+        case ToLong(X(1)) of
+          1: v := VStr(UTF8Encode(UnicodeUpperCase(w)));
+          2: v := VStr(UTF8Encode(UnicodeLowerCase(w)));
+          3:
+            begin
+              w := UnicodeLowerCase(w);
+              for i := 1 to Length(w) do
+                if (i = 1) or (w[i - 1] = ' ') or (w[i - 1] = #9) or (w[i - 1] = #10) then w[i] := UnicodeUpperCase(Copy(w, i, 1))[1];
+              v := VStr(UTF8Encode(w));
+            end;
+        else
+          VbaFail(5, 'This StrConv conversion is not supported');
+        end;
+      end;
     'dateserial':
       begin
         { months and days past the end run on into the next }
@@ -501,6 +599,7 @@ begin
       begin
         s := LowerCase(S0(0));
         if s = 'scripting.dictionary' then v := NewObject(Pool, 'dictionary')
+        else if s = 'vbscript.regexp' then v := NewRegExp(Pool)
         else VbaFail(429, 'Macros here cannot start other programs or objects (' + S0(0) + ')');
       end;
     'shell', 'environ', 'dir', 'getobject', 'filelen', 'filedatetime', 'curdir', 'getsetting', 'savesetting', 'deletesetting', 'freefile':

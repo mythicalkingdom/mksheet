@@ -357,7 +357,7 @@ begin
         ShowAllRows(Sheet, NormRange(Sheet.Layout.AutoR1, Sheet.Layout.AutoC1, Sheet.Layout.AutoR2, Sheet.Layout.AutoC2));
         Sheet.MarkChanged;
       end;
-    'evaluate': v := VObj(Host.RangeFromText(Sheet, ToStr(Arg(args, 0))));
+    'evaluate': v := Host.Evaluated(Sheet, ToStr(Arg(args, 0)));
     'parent': v := VObj(TBookObj.CreateBook_(Host));
   else
     Result := SheetMore(Host, Sheet, name, args, v);
@@ -530,6 +530,11 @@ begin
     'decimalseparator': v := VStr('.');
     'pathseparator': v := VStr('/');
     'username': v := VStr(GetEnvironmentVariable('USER'));
+    'version': v := VStr('16.0');
+    'name': v := VStr('Microsoft Excel');
+    'operatingsystem': v := VStr({$ifdef windows}'Windows'{$else}'Linux'{$endif});
+    'inchestopoints': v := VNum(ToNum(Arg(args, 0)) * 72);
+    'centimeterstopoints': v := VNum(ToNum(Arg(args, 0)) * 72 / 2.54);
     'goto':
       begin
         a := Arg(args, 0, 'reference');

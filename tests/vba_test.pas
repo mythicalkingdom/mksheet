@@ -555,6 +555,26 @@ begin
     'Range("A1:A3").Copy'#10 +
     'Range("C3").PasteSpecial Paste:=xlPasteValues, Transpose:=True'#10 +
     'Debug.Print Range("E1").Value & ";" & Range("E3").Value', '6;3', 'array formula and transposed paste');
+  Says('Dim a() As String'#10'a = Split("a,b,c", ",")'#10'ReDim Preserve a(3)'#10'Debug.Print Join(a, "|") & ";" & Join(Filter(Array("ab", "cd", "da"), "a"), "+")',
+    'a|b|c|;ab+da', 'a typed array from Split, and Filter');
+  Says('Debug.Print MonthName(3) & " " & MonthName(12, True) & " " & WeekdayName(1) & " " & Hex(255) & " " & Oct(8) & " " & StrConv("jOHN smith", vbProperCase)',
+    '"March Dec Sunday FF 10 John Smith"', 'names of months and days, Hex, Oct, StrConv');
+  Says('Debug.Print DatePart("q", DateSerial(2026, 8, 1)) & DatePart("y", DateSerial(2026, 2, 1))', '332', 'DatePart');
+  Says('Set c = New Collection'#10'c.Add "a"'#10'c.Add "b", Before:=1'#10'c.Add "c", After:=1'#10'For Each x In c'#10's = s & x'#10'Next'#10'Debug.Print s',
+    'bca', 'Collection.Add before and after');
+  Says(Data + 'Debug.Print [SUM(C2:C4)] & ";" & Evaluate("=C2*2") & ";" & [A2].Value & ";" & Worksheets("Data").Evaluate("SUM(C:C)")',
+    '23;10;East;23', 'Evaluate and the brackets');
+  Says(Data + 'Set r = Range("A1:C4").Find("East")'#10'first = r.Address'#10'Do'#10's = s & r.Address(False, False)'#10'Set r = Range("A1:C4").FindNext(r)'#10'Loop While r.Address <> first'#10'Debug.Print s',
+    'A2A4', 'Find and FindNext round a block');
+  Says(Data + 'Range("A1:C4").BorderAround xlContinuous'#10'Range("B2").Locked = False'#10'Debug.Print Range("B2").Locked & ";" & Range("B3").Locked'#10 +
+    'Range("C2:C4").FormatConditions.AddDatabar'#10'Range("C2:C4").FormatConditions.AddColorScale ColorScaleType:=3'#10'Debug.Print Range("C2:C4").FormatConditions.Count',
+    'False;True,2', 'border round, locked, data bar and colour scale');
+  Says(Data + 'Set t = ActiveSheet.ListObjects.Add(xlSrcRange, Range("A1:C4"), , xlYes)'#10't.ShowTotals = True'#10'Debug.Print Range("C5").Value & ";" & Application.InchesToPoints(1) & ";" & Application.Version',
+    '23;72;16.0', 'table totals and Application settings');
+  Says('Set re = CreateObject("VBScript.RegExp")'#10're.Pattern = "(\d+)-(\d+)"'#10're.Global = True'#10 +
+    'Set m = re.Execute("10-20 and 30-40")'#10'Debug.Print re.Test("x 1-2") & ";" & m.Count & ";" & m(1).SubMatches(0) & ";" & m(0).FirstIndex'#10 +
+    'For Each one In m'#10's = s & one.Value & "|"'#10'Next'#10'Debug.Print s & ";" & re.Replace("1-2, 3-4", "$2:$1")'#10're.Global = False'#10'Debug.Print re.Replace("a 1-2 3-4", "x")',
+    'True;2;30;0,"10-20|30-40|;2:1, 4:3","a x 3-4"', 'regular expressions');
   Says('Application.Run "Main2", 5'#10'Debug.Print Application.Run("Twice", 4)', '5,8', 'Application.Run',
     'Sub Main2(x)'#10'Debug.Print x'#10'End Sub'#10'Function Twice(x)'#10'Twice = x * 2'#10'End Function');
 end;

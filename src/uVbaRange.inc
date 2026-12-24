@@ -773,6 +773,8 @@ begin
             else if n = xlCenter then s.VAlign := vaMiddle
             else s.VAlign := vaBottom;
           'wraptext': s.Wrap := ToBool(p);
+          'locked': s.Unlocked := not ToBool(p);
+          'formulahidden': s.HideFormula := ToBool(p);
           'indentlevel': s.Indent := Max(0, Min(15, n));
           'numberformat':
             if SameText(ToStr(p), 'General') then s.NumFmt := '' else s.NumFmt := ToStr(p);
@@ -828,6 +830,8 @@ begin
     'backcolor': if s.BackColor < 0 then Result := VNum(16777215) else Result := VNum(SwapColor(s.BackColor));
     'backcolorindex': if s.BackColor < 0 then Result := VNum(xlNone) else Result := VNum(0);
     'wraptext': Result := VBool(s.Wrap);
+    'locked': Result := VBool(not s.Unlocked);
+    'formulahidden': Result := VBool(s.HideFormula);
     'indentlevel': Result := VNum(s.Indent);
     'numberformat': if s.NumFmt = '' then Result := VStr('General') else Result := VStr(s.NumFmt);
     'horizontalalignment':

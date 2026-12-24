@@ -774,6 +774,30 @@ begin
         sh.MarkChanged;
         v := VObj(TCondObj.CreateCond(Range.Host, sh, sh.Layout.CondCount - 1));
       end;
+    'adddatabar', 'addcolorscale', 'addiconsetcondition':
+      begin
+        q := Default(TCondRule);
+        q.FontColor := -1;
+        q.BackColor := -1;
+        q.Mid := -1;
+        q.R1 := a.R1; q.C1 := a.C1; q.R2 := a.R2; q.C2 := a.C2;
+        if name = 'adddatabar' then
+        begin
+          q.Op := coBar;
+          q.Low := $638EC6;
+        end
+        else if name = 'addcolorscale' then
+        begin
+          q.Op := coScale;
+          q.Low := $F8696B;
+          q.High := $63BE7B;
+          if ToLong(Arg(args, 0, 'colorscaletype')) = 3 then q.Mid := $FFEB84;
+        end
+        else q.Op := coIcons;
+        sh.Layout.AddCond(q);
+        sh.MarkChanged;
+        v := VObj(TCondObj.CreateCond(Range.Host, sh, sh.Layout.CondCount - 1));
+      end;
   else
     Result := False;
   end;
