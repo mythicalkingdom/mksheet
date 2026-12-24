@@ -403,6 +403,17 @@ type
     procedure Emit(w: TRpnWriter); override;
   end;
 
+  { an array written in a formula: {1,2;3,4}, columns apart by commas and rows by semicolons }
+  TArrayNode = class(TNode)
+  public
+    Rows, Cols: Integer;
+    V: array of TValue;        { row by row }
+    function Eval(src: TCellSource): TValue; override;
+    function ToText: string; override;
+    function Mapped(m: TRefMapper): string; override;
+    procedure Emit(w: TRpnWriter); override;
+  end;
+
   TFuncDef = record
     Name: string;
     MinArgs, MaxArgs: Integer;
@@ -696,6 +707,123 @@ begin
   if FormulaDialect = fdOpen then Result := A.ToText + ':' + s else Result := A.ToText + '..' + s;
 end;
 
+function TArrayNode.Eval(src: TCellSource): TValue;
+var
+  r, c: Integer;
+begin
+  if not src.ArrayMode then exit(V[0]);
+  if src.ArrRows <= 1 then src.ArrRows := Max(src.ArrRows, Rows)
+  else if (Rows <> 1) and (Rows <> src.ArrRows) then begin src.ArrBad := True; exit(ErrValue); end;
+  if src.ArrCols <= 1 then src.ArrCols := Max(src.ArrCols, Cols)
+  else if (Cols <> 1) and (Cols <> src.ArrCols) then begin src.ArrBad := True; exit(ErrValue); end;
+  r := src.ArrRow; if Rows = 1 then r := 0;
+  c := src.ArrCol; if Cols = 1 then c := 0;
+  if (r >= Rows) or (c >= Cols) then exit(NAValue);
+  Result := V[r * Cols + c];
+end;
+
+{ a file of OpenDocument's writes {1;2|3;4} }
+function TArrayNode.ToText: string;
+var
+  r, c: Integer;
+  x: TValue;
+  s: string;
+begin
+  Result := '{';
+  for r := 0 to Rows - 1 do
+  begin
+    if r > 0 then
+      if FileForm then Result := Result + '|' else Result := Result + ';';
+    for c := 0 to Cols - 1 do
+    begin
+      if c > 0 then
+        if FileForm then Result := Result + ';' else Result := Result + ',';
+      x := V[r * Cols + c];
+      if x.Kind = vkStr then s := '"' + StringReplace(x.Str, '"', '""', [rfReplaceAll]) + '"'
+      else if (x.Kind = vkNum) and x.IsBool then
+      begin
+        if x.Num <> 0 then s := 'TRUE' else s := 'FALSE';
+      end
+      else if x.Kind = vkNum then s := NumToRaw(x.Num)
+      else s := ErrText(x);
+      Result := Result + s;
+    end;
+  end;
+  Result := Result + '}';
+end;
+
+function TArrayNode.Mapped(m: TRefMapper): string;
+begin
+  Result := ToText;
+end;
+
+{ the old worksheet format has no such thing: it gets the first element }
+procedure TArrayNode.Emit(w: TRpnWriter);
+var
+  n: TNumNode;
+  t: TStrNode;
+begin
+  if V[0].Kind = vkStr then
+  begin
+    t := TStrNode.Create;
+    t.Value := V[0].Str;
+    t.Emit(w);
+    t.Free;
+  end
+  else
+  begin
+    n := TNumNode.Create;
+    n.Value := V[0].Num;
+    n.Emit(w);
+    n.Free;
+  end;
+end;
+
+{ does an array written out take part in the expression }
+function HasArray(node: TNode): Boolean;
+var
+  i: Integer;
+begin
+  if node is TArrayNode then exit(True);
+  if node is TParenNode then exit(HasArray(TParenNode(node).Inner));
+  if node is TUnaryNode then exit(HasArray(TUnaryNode(node).Operand));
+  if node is TBinaryNode then exit(HasArray(TBinaryNode(node).Left) or HasArray(TBinaryNode(node).Right));
+  Result := False;
+  if node is TFuncNode then
+    for i := 0 to High(TFuncNode(node).Args) do
+      if HasArray(TFuncNode(node).Args[i]) then exit(True);
+end;
+
+{ whether argument i of a function that takes arrays is one of them (the k of LARGE is not) }
+function WholeArg(const ofName: string; i: Integer): Boolean;
+begin
+  if Pos(' ' + ofName + ' ', ' LARGE SMALL PERCENTILE QUARTILE PERCENTILE.INC QUARTILE.INC PERCENTILE.EXC QUARTILE.EXC ' +
+    'TRIMMEAN INDEX PERCENTRANK PERCENTRANK.INC PERCENTRANK.EXC Z.TEST ZTEST ') > 0 then exit(i = 0);
+  if Pos(' ' + ofName + ' ', ' MATCH XMATCH VLOOKUP HLOOKUP RANK RANK.EQ RANK.AVG ') > 0 then exit(i = 1);
+  if ofName = 'XLOOKUP' then exit((i = 1) or (i = 2));
+  if ofName = 'LOOKUP' then exit(i >= 1);
+  Result := True;
+end;
+
+{ a range that stands for an array written out: its values are lent to the source (Spread's way) }
+function ArrayRange(a: TArrayNode; src: TCellSource): TRangeNode;
+var
+  k: Integer;
+begin
+  k := Length(src.Arrays);
+  SetLength(src.Arrays, k + 1);
+  src.Arrays[k].Rows := a.Rows;
+  src.Arrays[k].Cols := a.Cols;
+  src.Arrays[k].V := Copy(a.V);
+  Result := TRangeNode.Create;
+  Result.A := TRefNode.Create;
+  Result.B := TRefNode.Create;
+  Result.A.Sheet := -(k + 1);
+  Result.B.Sheet := -(k + 1);
+  Result.A.Row := 1; Result.A.Col := 1;
+  Result.B.Row := a.Rows; Result.B.Col := a.Cols;
+end;
+
 function TParenNode.Eval(src: TCellSource): TValue;
 begin
   Result := Inner.Eval(src);
@@ -973,17 +1101,33 @@ var
   old, i, held: Integer;
   given: TNodeArray;
   made: TRangeNode;
+  inArray, written: Boolean;
 begin
   old := src.Active;
   src.Active := 0;
-  if src.ArrayMode and TakesArrays(Funcs[Def].OFName) then
+  inArray := src.ArrayMode;
+  written := False;
+  { ROWS and COLUMNS take an array written out too }
+  if TakesArrays(Funcs[Def].OFName) or (Funcs[Def].OFName = 'ROWS') or (Funcs[Def].OFName = 'COLUMNS') then
+    for i := 0 to High(Args) do
+      if HasArray(Args[i]) then written := True;
+  if (inArray and TakesArrays(Funcs[Def].OFName)) or written then
   begin
     held := Length(src.Arrays);
     SetLength(given, Length(Args));
     for i := 0 to High(Args) do
     begin
-      made := Spread(Args[i], src);
-      if made <> nil then given[i] := made else given[i] := Args[i];
+      given[i] := Args[i];
+      if not WholeArg(Funcs[Def].OFName, i) then continue;
+      made := nil;
+      if Args[i] is TArrayNode then made := ArrayRange(TArrayNode(Args[i]), src)
+      else if inArray or HasArray(Args[i]) then
+      begin
+        src.ArrayMode := True;
+        made := Spread(Args[i], src);
+        src.ArrayMode := inArray;
+      end;
+      if made <> nil then given[i] := made;
     end;
     try
       Result := Funcs[Def].Proc(given, src);

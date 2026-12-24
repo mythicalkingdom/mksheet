@@ -205,6 +205,23 @@ begin
         continue;
       end;
     end;
+    { an array written out keeps its , and ; (they are the same in both) }
+    if c = '{' then
+    begin
+      j := i + 1;
+      while (j <= n) and (f[j] <> '}') do
+      begin
+        if f[j] = '"' then
+        begin
+          Inc(j);
+          while (j <= n) and (f[j] <> '"') do Inc(j);
+        end;
+        Inc(j);
+      end;
+      Result := Result + Copy(f, i, j - i + 1);
+      i := j + 1;
+      continue;
+    end;
     { an error written in a formula is left as it is: its ! names no sheet }
     if c = '#' then
     begin

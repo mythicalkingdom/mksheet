@@ -24,6 +24,7 @@ type
     function ParsePrimary: TNode;
     function LinesAt(out rg: TRangeNode; bracket: Boolean): Boolean;
     function ParseString: TNode;
+    function ParseArray: TNode;
     function ParseRefOrName: TNode;
     function ParseBracket: TNode;
     function TableName(start, bracket: Integer): TNode;
@@ -543,10 +544,101 @@ begin
         Result := paren;
       end;
     '[': Result := ParseBracket;
+    '{': Result := ParseArray;
     '$', 'A'..'Z', 'a'..'z', '_', '''', #128..#255: Result := ParseRefOrName;
   else
     Fail(P);
   end;
+end;
+
+{ an array written out: constants only, columns apart by ',' and rows by ';' or '|' (with '|' there, ';' parts the
+  columns, as OpenDocument files have it) }
+function TOParser.ParseArray: TNode;
+var
+  a: TArrayNode;
+  n, inRow, start, i: Integer;
+  x: TValue;
+  fileForm_: Boolean;
+  name: string;
+  minus, quoted: Boolean;
+begin
+  a := TArrayNode.Create;
+  New(a);
+  { which of the two ways of writing it this is }
+  fileForm_ := False;
+  quoted := False;
+  i := P + 1;
+  while (i <= Length(S)) and (quoted or (S[i] <> '}')) do
+  begin
+    if S[i] = '"' then quoted := not quoted
+    else if (S[i] = '|') and not quoted then fileForm_ := True;
+    Inc(i);
+  end;
+  Inc(P);
+  n := 0;
+  inRow := 0;
+  a.Rows := 0;
+  a.Cols := 0;
+  repeat
+    SkipWs;
+    start := P;
+    minus := False;
+    while (P <= Length(S)) and (S[P] in ['-', '+']) do
+    begin
+      if S[P] = '-' then minus := not minus;
+      Inc(P);
+      SkipWs;
+    end;
+    if P > Length(S) then Fail(P);
+    if S[P] in ['0'..'9', '.'] then
+    begin
+      H.P := P;
+      x := NumValue(TNumNode(H.ParseNumber).Value);
+      P := H.P;
+      if minus then x.Num := -x.Num;
+    end
+    else if P > start then Fail(P)
+    else if S[P] = '"' then x := StrValue(TStrNode(ParseString).Value)
+    else
+    begin
+      name := '';
+      while (P <= Length(S)) and (S[P] in ['A'..'Z', 'a'..'z', '#', '/', '0'..'9', '!', '?', '_']) do
+      begin
+        name := name + UpCase(S[P]);
+        Inc(P);
+      end;
+      if (name = 'TRUE') or (name = 'FALSE') then
+      begin
+        x := NumValue(Ord(name = 'TRUE'));
+        x.IsBool := True;
+        if Copy(S, P, 2) = '()' then Inc(P, 2);
+      end
+      else if name = '#N/A' then x := NAValue
+      else if name = '#DIV/0!' then x := ErrValueOf(ecDiv0)
+      else if name = '#VALUE!' then x := ErrValueOf(ecGeneric)
+      else if name = '#REF!' then x := ErrValueOf(ecRef)
+      else if name = '#NUM!' then x := ErrValueOf(ecNum)
+      else if name = '#NAME?' then x := ErrValueOf(ecName)
+      else Fail(start);
+    end;
+    if n >= 65536 then Fail(P);
+    SetLength(a.V, n + 1);
+    a.V[n] := x;
+    Inc(n);
+    Inc(inRow);
+    SkipWs;
+    if P > Length(S) then Fail(P);
+    if (S[P] = '|') or (S[P] = '}') or ((S[P] = ';') and not fileForm_) then
+    begin
+      { every row as long as the first }
+      if a.Rows = 0 then a.Cols := inRow else if inRow <> a.Cols then Fail(P);
+      Inc(a.Rows);
+      inRow := 0;
+    end
+    else if not ((S[P] = ',') or (S[P] = ';')) then Fail(P);
+    Inc(P);
+  until S[P - 1] = '}';
+  Result := a;
 end;
 
 function CompileOpen(const text: string; out f: TFormula; out errPos: Integer): Boolean;

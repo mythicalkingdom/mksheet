@@ -2682,6 +2682,27 @@ begin
   Ctx.Cache.AddObject(name, TObject(PtrInt(Result)));
 end;
 
+{ an array written out in a file, {1;2|3;4}, as we write it: {1,2;3,4} }
+function OurArrays(const f: string): string;
+var
+  i: Integer;
+  quoted, inside: Boolean;
+begin
+  Result := f;
+  if Pos('{', f) = 0 then exit;
+  quoted := False;
+  inside := False;
+  for i := 1 to Length(Result) do
+    if Result[i] = '"' then quoted := not quoted
+    else if not quoted then
+      case Result[i] of
+        '{': inside := True;
+        '}': inside := False;
+        ';': if inside then Result[i] := ',';
+        '|': if inside then Result[i] := ';';
+      end;
+end;
+
 { the raw text a cell is stored as ('' for an empty cell) }
 function CellRaw(cn: TDOMNode): string;
 var
@@ -2690,7 +2711,7 @@ begin
   Result := '';
   vt := Attr(cn, 'office:value-type');
   f := Attr(cn, 'table:formula');
-  if (Copy(f, 1, 4) = 'of:=') then exit(Copy(f, 4, MaxInt));
+  if (Copy(f, 1, 4) = 'of:=') then exit(OurArrays(Copy(f, 4, MaxInt)));
   if (vt = 'float') or (vt = 'percentage') or (vt = 'currency') then
   begin
     v := Attr(cn, 'office:value');
