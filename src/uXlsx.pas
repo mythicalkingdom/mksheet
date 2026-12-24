@@ -31,6 +31,10 @@ procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings = 
 { OpenFormula text (without the =) to Excel's: ; becomes , and Sheet.A1 becomes Sheet!A1 }
 function OpenToExcelFormula(const f: string): string;
 function ExcelToOpenFormula(const f: string): string;
+{ a place named with "Sheet!" in it, with the sheet as a number (which a rename does not upset), and back: '' when the
+  sheet is gone.  Links within the workbook are held this way }
+function SheetsToNumbers(book: TWorkbook; const s: string): string;
+function NumbersToSheets(book: TWorkbook; const s: string): string;
 
 implementation
 
