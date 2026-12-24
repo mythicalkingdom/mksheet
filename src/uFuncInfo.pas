@@ -49,7 +49,7 @@ const
   Cats: array[0..10] of string = ('Math', 'Trigonometry', 'Statistics', 'Logical', 'Text', 'Date and Time',
     'Lookup and Reference', 'Information', 'Financial', 'Database', 'Engineering');
 
-  Table: array[0..432] of string = (
+  Table: array[0..434] of string = (
     'LET|Logical|name1;value1;calculation|Gives names to values used in a calculation',
     'TEXTSPLIT|Text|text;column delimiter;row delimiter;ignore empty;match mode;pad|Splits text into cells',
     'EXPAND|Lookup and Reference|array;rows;columns;pad|Makes a block bigger',
@@ -209,6 +209,8 @@ const
     'FORMULATEXT|Information|cell|The formula in a cell, as text',
     'ISFORMULA|Information|cell|Whether a cell holds a formula',
     'ISREF|Information|value|Whether a value is a reference',
+    'GETPIVOTDATA|Lookup and Reference|data_field;pivot_cell;field;item|A total of a pivot table',
+    'CELL|Information|attribute;cell|The address, column, row, contents or type of a cell',
     'CONVERT|Engineering|number;from;to|A measurement in other units',
     'ABS|Math|number|The size of a number without its sign',
     'SQRT|Math|number|The square root of a number',

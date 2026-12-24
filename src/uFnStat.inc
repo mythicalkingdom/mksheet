@@ -1108,6 +1108,28 @@ begin
   Result := Bool(s.FormulaText(r1, c1) <> '');
 end;
 
+{ GETPIVOTDATA(data field; a cell of the pivot table; field; item; ...) }
+function FnGetPivotData(const a: TNodeArray; s: TCellSource): TValue;
+var
+  data: string;
+  bad: TValue;
+  r1, c1, r2, c2, i, n: Integer;
+  fields, items: array of string;
+begin
+  if Odd(Length(a)) then exit(ErrValueOf(ecRef));
+  if not ArgString(a[0], s, data, bad) then exit(bad);
+  n := (Length(a) - 2) div 2;
+  SetLength(fields, n);
+  SetLength(items, n);
+  for i := 0 to n - 1 do
+  begin
+    if not ArgString(a[2 + 2 * i], s, fields[i], bad) then exit(bad);
+    if not ArgString(a[3 + 2 * i], s, items[i], bad) then exit(bad);
+  end;
+  if not RectOf(a[1], s, r1, c1, r2, c2) then exit(ErrValueOf(ecRef));
+  Result := s.PivotData(r1, c1, data, fields, items);
+end;
+
 function FnIsRef(const a: TNodeArray; s: TCellSource): TValue;
 var r1, c1, r2, c2: Integer;
 begin
@@ -1363,5 +1385,6 @@ begin
   RegisterOFFunc('FORMULATEXT', 1, 1, @FnFormulaText);
   RegisterOFFunc('ISFORMULA', 1, 1, @FnIsFormula);
   RegisterOFFunc('ISREF', 1, 1, @FnIsRef);
+  RegisterOFFunc('GETPIVOTDATA', 2, 254, @FnGetPivotData);
   RegisterOFFunc('CONVERT', 3, 3, @FnConvert);
 end;

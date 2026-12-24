@@ -122,6 +122,8 @@ type
     function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; virtual;
     { the formula a cell holds, '' when it holds none }
     function FormulaText(r, c: Integer): string; virtual;
+    { GETPIVOTDATA: what the pivot table holding (r, c) totals for these items of its fields }
+    function PivotData(r, c: Integer; const dataField: string; const fields, items: array of string): TValue; virtual;
     { where the cell pointer is, for @CELLPOINTER }
     procedure PointerCell(out r, c: Integer); virtual; abstract;
     { calls acc.Add for every non-empty cell in the rectangle }
@@ -1341,6 +1343,11 @@ begin
   if name = '' then Result := 1 else Result := 0;
 end;
 
+function TCellSource.PivotData(r, c: Integer; const dataField: string; const fields, items: array of string): TValue;
+begin
+  Result := ErrValueOf(ecRef);
+end;
+
 function TCellSource.FormulaText(r, c: Integer): string;
 begin
   Result := '';
@@ -1681,7 +1688,7 @@ begin
   n := UpperCase(FuncName(Def));
   if Copy(n, 1, 3) = 'OF:' then Delete(n, 1, 3);
   if (n = 'NOW') or (n = 'TODAY') or (n = 'RAND') or (n = 'RANDBETWEEN') or (n = 'CELLPOINTER') or (n = 'CELL') or
-     (n = 'OFFSET') or (n = 'INDIRECT') or (n = 'SUBTOTAL') then c.AddVolatile;   { hiding rows changes a subtotal }
+     (n = 'OFFSET') or (n = 'INDIRECT') or (n = 'SUBTOTAL') or (n = 'GETPIVOTDATA') then c.AddVolatile;   { hiding rows changes a subtotal }
   { OFFSET counts from its reference without reading it: the cell may well be its own, or one that depends on it }
   i := 0;
   if (n = 'OFFSET') and (Length(Args) > 0) and ((Args[0] is TRefNode) or (Args[0] is TRangeNode)) then i := 1;

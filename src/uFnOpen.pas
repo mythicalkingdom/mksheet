@@ -1943,6 +1943,7 @@ end;
 
 initialization
   { the same in both languages }
+  SetOFName('CELL', 'CELL');
   SetOFName('ABS', 'ABS');
   SetOFName('SQRT', 'SQRT');
   SetOFName('LN', 'LN');

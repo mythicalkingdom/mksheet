@@ -78,7 +78,7 @@ type
 
 implementation
 
-uses SysUtils, Generics.Collections, uFuncLib, uCellFmt, uFilter, uTable, uStyles;
+uses SysUtils, Math, Generics.Collections, uFuncLib, uCellFmt, uFilter, uTable, uStyles, uPivot;
 
 type
   TCalcSource = class(TCellSource)
@@ -97,6 +97,7 @@ type
     function NamedFormula(const name: string): TFormula; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
     function FormulaText(r, c: Integer): string; override;
+    function PivotData(r, c: Integer; const dataField: string; const fields, items: array of string): TValue; override;
     function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; override;
     procedure PointerCell(out r, c: Integer); override;
     procedure Accumulate(r1, c1, r2, c2: Integer; acc: TAccumulator); override;
@@ -121,6 +122,114 @@ begin
 end;
 
 function ValueOfCell(sheet: TSheet; cell: TCell; calc: TCalc): TValue; forward;
+
+{ worked out from the data the table was made of, as it was arranged (its filters included) }
+function TCalcSource.PivotData(r, c: Integer; const dataField: string; const fields, items: array of string): TValue;
+var
+  sh, src: TSheet;
+  def: TPivotDef;
+  names: TStringArray;
+  i, k, v, row, count, at: Integer;
+  used: array of string;
+  cols: array of Integer;
+  hidden: TStringList;
+  item, shown: string;
+  sum, lo, hi, x, want: Double;
+  keep: Boolean;
+  cell: TCell;
+  val: TValue;
+
+  function ColumnOf(const field: string): Integer;
+  var
+    j: Integer;
+  begin
+    for j := 0 to High(names) do
+      if SameText(names[j], PivotBase(field)) then exit(def.SC1 + j);
+    Result := 0;
+  end;
+
+begin
+  Result := ErrValueOf(ecRef);
+  sh := Cur;
+  if sh = nil then exit;
+  at := sh.Layout.PivotAt(r, c);
+  if at < 0 then exit;
+  def := sh.Layout.Pivots[at];
+  src := FCalc.FBook.ById(def.SourceSheet);
+  if src = nil then exit;
+  names := PivotFieldNames(src, def.SR1, def.SC1, def.SR2, def.SC2);
+  v := -1;
+  for i := 0 to High(def.Values) do
+    if (v < 0) and (SameText(dataField, PivotValueTitle(def.Values[i])) or SameText(dataField, def.Values[i].Field)) then v := i;
+  if (v < 0) or (def.Values[v].Show <> shPlain) then exit;
+  { which field of the table each name means }
+  SetLength(used, Length(fields));
+  SetLength(cols, Length(fields));
+  for i := 0 to High(fields) do
+  begin
+    used[i] := '';
+    for k := 0 to High(def.RowFields) do
+      if SameText(fields[i], def.RowFields[k]) or SameText(fields[i], PivotCaption(def.RowFields[k])) or
+         SameText(fields[i], PivotBase(def.RowFields[k])) then used[i] := def.RowFields[k];
+    for k := 0 to High(def.ColFields) do
+      if SameText(fields[i], def.ColFields[k]) or SameText(fields[i], PivotCaption(def.ColFields[k])) or
+         SameText(fields[i], PivotBase(def.ColFields[k])) then used[i] := def.ColFields[k];
+    if used[i] = '' then exit;
+    cols[i] := ColumnOf(used[i]);
+    if cols[i] = 0 then exit;
+  end;
+  k := ColumnOf(def.Values[v].Field);
+  if k = 0 then exit;
+  count := 0; sum := 0; lo := 0; hi := 0;
+  keep := False;
+  hidden := TStringList.Create;
+  try
+    for row := def.SR1 + 1 to def.SR2 do
+    begin
+      keep := True;
+      for i := 0 to High(def.Filters) do
+        if keep and (ColumnOf(def.Filters[i].Field) > 0) and (def.Filters[i].Hidden <> PivotAllItems) then
+        begin
+          hidden.Text := def.Filters[i].Hidden + #10;
+          item := PivotItemText(src, row, ColumnOf(def.Filters[i].Field), def.Filters[i].Field);
+          for at := 0 to hidden.Count - 1 do
+            if SameText(hidden[at], item) then keep := False;
+        end;
+      for i := 0 to High(fields) do
+        if keep then
+        begin
+          item := PivotItemText(src, row, cols[i], used[i]);
+          shown := PivotItemLabel(used[i], item);
+          keep := SameText(shown, items[i]) or SameText(item, items[i]) or
+            (PivotNumber(item, x) and PivotNumber(items[i], want) and (Abs(x - want) < 1e-9));
+        end;
+      if not keep then continue;
+      cell := src.Find(row, k);
+      if (cell = nil) or ((cell.Formula = nil) and (cell.Raw = '')) then continue;
+      val := ValueOfCell(src, cell, FCalc);
+      if def.Values[v].Func = pfCount then
+        Inc(count)
+      else if (val.Kind = vkNum) and not val.IsBool then
+      begin
+        if count = 0 then begin lo := val.Num; hi := val.Num; end;
+        lo := Min(lo, val.Num); hi := Max(hi, val.Num);
+        sum := sum + val.Num;
+        Inc(count);
+      end;
+    end;
+  finally
+    hidden.Free;
+  end;
+  if count = 0 then exit;
+  case def.Values[v].Func of
+    pfSum: Result := NumValue(sum);
+    pfCount: Result := NumValue(count);
+    pfAverage: Result := NumValue(sum / count);
+    pfMin: Result := NumValue(lo);
+  else
+    Result := NumValue(hi);
+  end;
+end;
 
 function TCalcSource.FormulaText(r, c: Integer): string;
 var
