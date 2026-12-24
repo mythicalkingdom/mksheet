@@ -88,6 +88,9 @@ begin
   else
   begin
     parts := t.Split(['-']);
+    { 2026-03-01, as dates are written here }
+    if (Length(parts) = 3) and (Length(parts[0]) = 4) and Digits(parts[0], y) and Digits(parts[1], m) and Digits(parts[2], d) then
+    else
     if Length(parts) = 3 then
     begin
       if not (Digits(parts[0], d) and Digits(parts[2], y)) then exit;

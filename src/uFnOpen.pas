@@ -1150,6 +1150,740 @@ end;
 
 {$I uFnMore.inc}
 
+{ ------------------------------------------------------------------ more of Excel's functions }
+
+type
+  TValues = array of TValue;
+
+function FnAverageIf(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t, u: TTable;
+  crit: TValue;
+  i, n: Integer;
+  sum: Double;
+begin
+  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  crit := a[1].Eval(s);
+  if crit.Kind = vkErr then exit(crit);
+  u := t;
+  if Length(a) > 2 then
+    if not ReadTable(a[2], s, u) then exit(ErrValue);
+  sum := 0;
+  n := 0;
+  for i := 0 to High(t.V) do
+    if Matches(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) and not u.V[i].IsEmpty then
+    begin
+      sum := sum + u.V[i].Num;
+      Inc(n);
+    end;
+  if n = 0 then exit(ErrValueOf(ecDiv0));
+  Result := NumValue(sum / n);
+end;
+
+{ LOOKUP(value; vector; result) or LOOKUP(value; block): the last entry that is not greater, in values sorted upwards }
+function FnLookup(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t, u: TTable;
+  key: TValue;
+  p, n: Integer;
+  look, res: TValues;
+  i: Integer;
+begin
+  key := a[0].Eval(s);
+  if key.Kind in [vkErr, vkNA] then exit(key);
+  if not ReadTable(a[1], s, t) then exit(ErrValue);
+  if (Length(a) > 2) or (t.Rows = 1) or (t.Cols = 1) then
+  begin
+    look := t.V;
+    res := t.V;
+    if Length(a) > 2 then
+    begin
+      if not ReadTable(a[2], s, u) then exit(ErrValue);
+      res := u.V;
+    end;
+  end
+  else
+  begin
+    { a block: search the first row or column of the longer side, answer from the last }
+    if t.Cols > t.Rows then
+    begin
+      n := t.Cols;
+      SetLength(look, n); SetLength(res, n);
+      for i := 0 to n - 1 do begin look[i] := t.V[i]; res[i] := t.V[(t.Rows - 1) * t.Cols + i]; end;
+    end
+    else
+    begin
+      n := t.Rows;
+      SetLength(look, n); SetLength(res, n);
+      for i := 0 to n - 1 do begin look[i] := t.V[i * t.Cols]; res[i] := t.V[i * t.Cols + t.Cols - 1]; end;
+    end;
+  end;
+  p := FindIn(look, 0, 1, Length(look), key, True);
+  if (p < 0) or (p >= Length(res)) then exit(NAValue);
+  Result := res[p];
+end;
+
+{ XMATCH(value; array; match; search): match 0 exact, -1 or else the next smaller, 1 or else the next larger;
+  search -1 from the end }
+function FnXMatch(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: TTable;
+  key: TValue;
+  mode, dir: Double;
+  bad: TValue;
+  i, k, n, best: Integer;
+begin
+  key := a[0].Eval(s);
+  if key.Kind in [vkErr, vkNA] then exit(key);
+  if not ReadTable(a[1], s, t) then exit(ErrValue);
+  mode := 0; dir := 1;
+  if Length(a) > 2 then if not ArgNumber(a[2], s, mode, bad) then exit(bad);
+  if Length(a) > 3 then if not ArgNumber(a[3], s, dir, bad) then exit(bad);
+  n := Length(t.V);
+  best := -1;
+  for k := 0 to n - 1 do
+  begin
+    if dir < 0 then i := n - 1 - k else i := k;
+    if t.V[i].IsEmpty or (t.V[i].Kind <> key.Kind) then Continue;
+    if not Less(t.V[i], key) and not Less(key, t.V[i]) then exit(NumValue(i + 1));
+    if (mode < 0) and Less(t.V[i], key) and ((best < 0) or Less(t.V[best], t.V[i])) then best := i;
+    if (mode > 0) and Less(key, t.V[i]) and ((best < 0) or Less(t.V[i], t.V[best])) then best := i;
+  end;
+  if best < 0 then exit(NAValue);
+  Result := NumValue(best + 1);
+end;
+
+function FnN(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: TValue;
+begin
+  v := a[0].Eval(s);
+  if v.Kind in [vkErr, vkNA] then exit(v);
+  if (v.Kind = vkNum) and not v.IsEmpty then Result := NumValue(v.Num) else Result := NumValue(0);
+end;
+
+function FnNA(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  Result := NAValue;
+end;
+
+function FnType(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: TValue;
+begin
+  v := a[0].Eval(s);
+  if v.Kind in [vkErr, vkNA] then exit(NumValue(16));
+  if (v.Kind = vkStr) and not v.IsEmpty then exit(NumValue(2));
+  if v.IsBool then exit(NumValue(4));
+  Result := NumValue(1);
+end;
+
+function FnIsEven(const a: TNodeArray; s: TCellSource): TValue;
+var
+  d: Double;
+  bad: TValue;
+begin
+  if not ArgNumber(a[0], s, d, bad) then exit(bad);
+  Result := Bool(not Odd(Round(Int(Abs(d)))));
+end;
+
+function FnIsOdd(const a: TNodeArray; s: TCellSource): TValue;
+var
+  d: Double;
+  bad: TValue;
+begin
+  if not ArgNumber(a[0], s, d, bad) then exit(bad);
+  Result := Bool(Odd(Round(Int(Abs(d)))));
+end;
+
+function FnIsLogical(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: TValue;
+begin
+  v := a[0].Eval(s);
+  Result := Bool((v.Kind = vkNum) and v.IsBool);
+end;
+
+function FnIsNonText(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: TValue;
+begin
+  v := a[0].Eval(s);
+  Result := Bool((v.Kind <> vkStr) or v.IsEmpty);
+end;
+
+function GroupedText(d: Double; decimals: Integer; grouped: Boolean; const money: string): string;
+var
+  code, tag: string;
+begin
+  if decimals < 0 then
+  begin
+    d := SimpleRoundTo(d, -decimals);
+    decimals := 0;
+  end;
+  if decimals > 30 then decimals := 30;
+  if grouped then code := '#,##0' else code := '0';
+  if decimals > 0 then code := code + '.' + StringOfChar('0', decimals);
+  if money <> '' then code := money + code + ';(' + money + code + ')';
+  Result := FormatByCode(d, code, tag);
+end;
+
+function FnFixed(const a: TNodeArray; s: TCellSource): TValue;
+var
+  d, dec, plain: Double;
+  bad: TValue;
+begin
+  if not ArgNumber(a[0], s, d, bad) then exit(bad);
+  dec := 2; plain := 0;
+  if Length(a) > 1 then if not ArgNumber(a[1], s, dec, bad) then exit(bad);
+  if Length(a) > 2 then if not ArgNumber(a[2], s, plain, bad) then exit(bad);
+  Result := StrValue(GroupedText(d, Trunc(dec), plain = 0, ''));
+end;
+
+function FnDollar(const a: TNodeArray; s: TCellSource): TValue;
+var
+  d, dec: Double;
+  bad: TValue;
+begin
+  if not ArgNumber(a[0], s, d, bad) then exit(bad);
+  dec := 2;
+  if Length(a) > 1 then if not ArgNumber(a[1], s, dec, bad) then exit(bad);
+  Result := StrValue(GroupedText(d, Trunc(dec), True, '$'));
+end;
+
+function FnHyperlink(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  if Length(a) > 1 then Result := a[1].Eval(s) else Result := a[0].Eval(s);
+end;
+
+{ the pairs where both ranges hold a number }
+function Pairs(a, b: TNode; s: TCellSource; out x, y: TDoubles; out bad: TValue): Boolean;
+var
+  t, u: TTable;
+  i, n: Integer;
+begin
+  Result := False;
+  bad := ErrValue;
+  if not ReadTable(a, s, t) or not ReadTable(b, s, u) then exit;
+  if Length(t.V) <> Length(u.V) then begin bad := NAValue; exit; end;
+  SetLength(x, Length(t.V));
+  SetLength(y, Length(t.V));
+  n := 0;
+  for i := 0 to High(t.V) do
+  begin
+    if t.V[i].Kind in [vkErr, vkNA] then begin bad := t.V[i]; exit; end;
+    if u.V[i].Kind in [vkErr, vkNA] then begin bad := u.V[i]; exit; end;
+    if (t.V[i].Kind = vkNum) and (u.V[i].Kind = vkNum) and not t.V[i].IsEmpty and not u.V[i].IsEmpty then
+    begin
+      x[n] := t.V[i].Num;
+      y[n] := u.V[i].Num;
+      Inc(n);
+    end;
+  end;
+  SetLength(x, n);
+  SetLength(y, n);
+  Result := True;
+end;
+
+{ sums of squares and products about the means }
+procedure Moments(const x, y: TDoubles; out mx, my, sxx, syy, sxy: Double);
+var
+  i: Integer;
+begin
+  mx := 0; my := 0; sxx := 0; syy := 0; sxy := 0;
+  if Length(x) = 0 then exit;
+  for i := 0 to High(x) do begin mx := mx + x[i]; my := my + y[i]; end;
+  mx := mx / Length(x);
+  my := my / Length(y);
+  for i := 0 to High(x) do
+  begin
+    sxx := sxx + Sqr(x[i] - mx);
+    syy := syy + Sqr(y[i] - my);
+    sxy := sxy + (x[i] - mx) * (y[i] - my);
+  end;
+end;
+
+{ what: 0 slope, 1 intercept, 2 correlation, 3 its square, 4 standard error, 5 covariance of all, 6 of a sample;
+  the first range is y, the second x }
+function Regress(const a: TNodeArray; s: TCellSource; what: Integer): TValue;
+var
+  y, x: TDoubles;
+  bad: TValue;
+  mx, my, sxx, syy, sxy: Double;
+  n: Integer;
+begin
+  if not Pairs(a[0], a[1], s, y, x, bad) then exit(bad);
+  n := Length(x);
+  Moments(x, y, mx, my, sxx, syy, sxy);
+  if (n = 0) or ((what <> 5) and (n < 2)) or ((what in [0, 1, 4]) and (sxx = 0)) or ((what in [2, 3]) and ((sxx = 0) or (syy = 0)))
+     or ((what = 4) and (n < 3)) then exit(ErrValueOf(ecDiv0));
+  case what of
+    0: Result := NumValue(sxy / sxx);
+    1: Result := NumValue(my - sxy / sxx * mx);
+    2: Result := NumValue(sxy / Sqrt(sxx * syy));
+    3: Result := NumValue(Sqr(sxy) / (sxx * syy));
+    4: Result := NumValue(Sqrt(Max(0, syy - Sqr(sxy) / sxx) / (n - 2)));
+    5: Result := NumValue(sxy / n);
+  else
+    Result := NumValue(sxy / (n - 1));
+  end;
+end;
+
+function FnSlope(const a: TNodeArray; s: TCellSource): TValue; begin Result := Regress(a, s, 0); end;
+function FnIntercept(const a: TNodeArray; s: TCellSource): TValue; begin Result := Regress(a, s, 1); end;
+function FnCorrel(const a: TNodeArray; s: TCellSource): TValue; begin Result := Regress(a, s, 2); end;
+function FnRsq(const a: TNodeArray; s: TCellSource): TValue; begin Result := Regress(a, s, 3); end;
+function FnSteyx(const a: TNodeArray; s: TCellSource): TValue; begin Result := Regress(a, s, 4); end;
+function FnCovar(const a: TNodeArray; s: TCellSource): TValue; begin Result := Regress(a, s, 5); end;
+function FnCovarS(const a: TNodeArray; s: TCellSource): TValue; begin Result := Regress(a, s, 6); end;
+
+function FnForecast(const a: TNodeArray; s: TCellSource): TValue;
+var
+  y, x: TDoubles;
+  bad: TValue;
+  v, mx, my, sxx, syy, sxy: Double;
+begin
+  if not ArgNumber(a[0], s, v, bad) then exit(bad);
+  if not Pairs(a[1], a[2], s, y, x, bad) then exit(bad);
+  Moments(x, y, mx, my, sxx, syy, sxy);
+  if sxx = 0 then exit(ErrValueOf(ecDiv0));
+  Result := NumValue(my + sxy / sxx * (v - mx));
+end;
+
+function FnCombin(const a: TNodeArray; s: TCellSource): TValue;
+var
+  n, k, r: Double;
+  bad: TValue;
+  i: Integer;
+begin
+  if not ArgNumber(a[0], s, n, bad) then exit(bad);
+  if not ArgNumber(a[1], s, k, bad) then exit(bad);
+  n := Int(n); k := Int(k);
+  if (n < 0) or (k < 0) or (k > n) or (n > 100000) then exit(ErrValueOf(ecNum));
+  if k > n - k then k := n - k;
+  r := 1;
+  for i := 1 to Round(k) do
+  begin
+    r := r * (n - k + i) / i;
+    if r > 1e300 then exit(ErrValueOf(ecNum));
+  end;
+  if r < 1e15 then r := Int(r + 0.5);
+  Result := NumValue(r);
+end;
+
+function FnPermut(const a: TNodeArray; s: TCellSource): TValue;
+var
+  n, k, r: Double;
+  bad: TValue;
+  i: Integer;
+begin
+  if not ArgNumber(a[0], s, n, bad) then exit(bad);
+  if not ArgNumber(a[1], s, k, bad) then exit(bad);
+  n := Int(n); k := Int(k);
+  if (n < 0) or (k < 0) or (k > n) or (n > 100000) then exit(ErrValueOf(ecNum));
+  r := 1;
+  for i := 0 to Round(k) - 1 do
+  begin
+    r := r * (n - i);
+    if r > 1e300 then exit(ErrValueOf(ecNum));
+  end;
+  Result := NumValue(r);
+end;
+
+function AroundDelimiter(const a: TNodeArray; s: TCellSource; after: Boolean): TValue;
+var
+  t, d: string;
+  nth: Double;
+  bad: TValue;
+  p, k, i, n: Integer;
+  places: array of Integer;
+begin
+  if not ArgString(a[0], s, t, bad) then exit(bad);
+  if not ArgString(a[1], s, d, bad) then exit(bad);
+  nth := 1;
+  if Length(a) > 2 then if not ArgNumber(a[2], s, nth, bad) then exit(bad);
+  n := Trunc(nth);
+  if n = 0 then exit(ErrValue);
+  if d = '' then
+    if after then exit(StrValue(t)) else exit(StrValue(''));
+  places := nil;
+  k := 1;
+  repeat
+    p := Pos(d, t, k);
+    if p = 0 then Break;
+    SetLength(places, Length(places) + 1);
+    places[High(places)] := p;
+    k := p + Length(d);
+  until False;
+  if n > 0 then i := n - 1 else i := Length(places) + n;
+  if (i < 0) or (i > High(places)) then exit(NAValue);
+  if after then Result := StrValue(Copy(t, places[i] + Length(d), MaxInt))
+  else Result := StrValue(Copy(t, 1, places[i] - 1));
+end;
+
+function FnTextBefore(const a: TNodeArray; s: TCellSource): TValue; begin Result := AroundDelimiter(a, s, False); end;
+function FnTextAfter(const a: TNodeArray; s: TCellSource): TValue; begin Result := AroundDelimiter(a, s, True); end;
+
+function FnUnicode(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: string;
+  u: UnicodeString;
+  bad: TValue;
+  c: Cardinal;
+begin
+  if not ArgString(a[0], s, t, bad) then exit(bad);
+  u := UTF8Decode(t);
+  if u = '' then exit(ErrValue);
+  c := Ord(u[1]);
+  if (c >= $D800) and (c < $DC00) and (Length(u) > 1) then c := $10000 + (c - $D800) shl 10 + (Ord(u[2]) - $DC00);
+  Result := NumValue(c);
+end;
+
+function FnUnichar(const a: TNodeArray; s: TCellSource): TValue;
+var
+  d: Double;
+  bad: TValue;
+  c: Cardinal;
+  u: UnicodeString;
+begin
+  if not ArgNumber(a[0], s, d, bad) then exit(bad);
+  if (d < 1) or (d > $10FFFF) or ((d >= $D800) and (d < $E000)) then exit(ErrValue);
+  c := Trunc(d);
+  if c < $10000 then u := WideChar(c)
+  else u := WideChar($D800 + (c - $10000) shr 10) + WideChar($DC00 + (c - $10000) and $3FF);
+  Result := StrValue(UTF8Encode(u));
+end;
+
+function OneNumber(const a: TNodeArray; s: TCellSource; what: Integer): TValue;
+var
+  x: Double;
+  bad: TValue;
+begin
+  if not ArgNumber(a[0], s, x, bad) then exit(bad);
+  case what of
+    0: if Abs(x) > 700 then exit(ErrValueOf(ecNum)) else Result := NumValue(Sinh(x));
+    1: if Abs(x) > 700 then exit(ErrValueOf(ecNum)) else Result := NumValue(Cosh(x));
+    2: Result := NumValue(Tanh(x));
+    3: Result := NumValue(ArcSinh(x));
+    4: if x < 1 then exit(ErrValueOf(ecNum)) else Result := NumValue(ArcCosh(x));
+  else
+    if Abs(x) >= 1 then exit(ErrValueOf(ecNum)) else Result := NumValue(ArcTanh(x));
+  end;
+end;
+
+function FnSinh(const a: TNodeArray; s: TCellSource): TValue; begin Result := OneNumber(a, s, 0); end;
+function FnCosh(const a: TNodeArray; s: TCellSource): TValue; begin Result := OneNumber(a, s, 1); end;
+function FnTanh(const a: TNodeArray; s: TCellSource): TValue; begin Result := OneNumber(a, s, 2); end;
+function FnAsinh(const a: TNodeArray; s: TCellSource): TValue; begin Result := OneNumber(a, s, 3); end;
+function FnAcosh(const a: TNodeArray; s: TCellSource): TValue; begin Result := OneNumber(a, s, 4); end;
+function FnAtanh(const a: TNodeArray; s: TCellSource): TValue; begin Result := OneNumber(a, s, 5); end;
+
+function SumOfPairs(const a: TNodeArray; s: TCellSource; what: Integer): TValue;
+var
+  x, y: TDoubles;
+  bad: TValue;
+  i: Integer;
+  sum: Double;
+begin
+  if not Pairs(a[0], a[1], s, x, y, bad) then exit(bad);
+  sum := 0;
+  for i := 0 to High(x) do
+    case what of
+      0: sum := sum + Sqr(x[i]) - Sqr(y[i]);
+      1: sum := sum + Sqr(x[i]) + Sqr(y[i]);
+    else sum := sum + Sqr(x[i] - y[i]);
+    end;
+  Result := NumValue(sum);
+end;
+
+function FnSumX2MY2(const a: TNodeArray; s: TCellSource): TValue; begin Result := SumOfPairs(a, s, 0); end;
+function FnSumX2PY2(const a: TNodeArray; s: TCellSource): TValue; begin Result := SumOfPairs(a, s, 1); end;
+function FnSumXMY2(const a: TNodeArray; s: TCellSource): TValue; begin Result := SumOfPairs(a, s, 2); end;
+
+{ what: 0 geometric mean, 1 harmonic mean, 2 average distance from the mean, 3 sum of squared distances, 4 trimmed mean }
+function Spreadness(const a: TNodeArray; s: TCellSource; what: Integer): TValue;
+var
+  v: TDoubles;
+  i, n, cut: Integer;
+  m, sum, part: Double;
+  bad: TValue;
+begin
+  part := 0;
+  if what = 4 then
+  begin
+    if not ArgNumber(a[1], s, part, bad) then exit(bad);
+    if (part < 0) or (part >= 1) then exit(ErrValueOf(ecNum));
+    if not Sorted(a, s, v, 0, 0) then exit(ErrValue);
+  end
+  else if not Sorted(a, s, v, 0, High(a)) then exit(ErrValue);
+  n := Length(v);
+  if n = 0 then exit(ErrValueOf(ecNum));
+  sum := 0;
+  case what of
+    0, 1:
+      begin
+        for i := 0 to n - 1 do
+        begin
+          if v[i] <= 0 then exit(ErrValueOf(ecNum));
+          if what = 0 then sum := sum + Ln(v[i]) else sum := sum + 1 / v[i];
+        end;
+        if what = 0 then Result := NumValue(Exp(sum / n)) else Result := NumValue(n / sum);
+      end;
+    2, 3:
+      begin
+        m := 0;
+        for i := 0 to n - 1 do m := m + v[i];
+        m := m / n;
+        for i := 0 to n - 1 do
+          if what = 2 then sum := sum + Abs(v[i] - m) else sum := sum + Sqr(v[i] - m);
+        if what = 2 then sum := sum / n;
+        Result := NumValue(sum);
+      end;
+  else
+    begin
+      cut := Trunc(n * part) div 2;
+      for i := cut to n - 1 - cut do sum := sum + v[i];
+      Result := NumValue(sum / (n - 2 * cut));
+    end;
+  end;
+end;
+
+function FnGeoMean(const a: TNodeArray; s: TCellSource): TValue; begin Result := Spreadness(a, s, 0); end;
+function FnHarMean(const a: TNodeArray; s: TCellSource): TValue; begin Result := Spreadness(a, s, 1); end;
+function FnAveDev(const a: TNodeArray; s: TCellSource): TValue; begin Result := Spreadness(a, s, 2); end;
+function FnDevSq(const a: TNodeArray; s: TCellSource): TValue; begin Result := Spreadness(a, s, 3); end;
+function FnTrimMean(const a: TNodeArray; s: TCellSource): TValue; begin Result := Spreadness(a, s, 4); end;
+
+{ AVERAGEA, MAXA, MINA: text counts as 0 and TRUE as 1; empty cells are left out.  what: 0 average, 1 largest, 2 smallest }
+function OfAll(const a: TNodeArray; s: TCellSource; what: Integer): TValue;
+var
+  i, k, n: Integer;
+  t: TTable;
+  r1, c1, r2, c2: Integer;
+  x, acc: Double;
+  v, bad: TValue;
+
+  procedure Take(d: Double);
+  begin
+    if n = 0 then acc := d
+    else
+      case what of
+        0: acc := acc + d;
+        1: acc := Max(acc, d);
+      else acc := Min(acc, d);
+      end;
+    Inc(n);
+  end;
+
+begin
+  n := 0;
+  acc := 0;
+  for i := 0 to High(a) do
+    if RectOf(a[i], s, r1, c1, r2, c2) then
+    begin
+      if not ReadTable(a[i], s, t) then exit(ErrValue);
+      for k := 0 to High(t.V) do
+      begin
+        v := t.V[k];
+        if v.Kind in [vkErr, vkNA] then exit(v);
+        if v.IsEmpty then Continue;
+        if v.Kind = vkNum then Take(v.Num) else Take(0);
+      end;
+    end
+    else
+    begin
+      if not ArgNumber(a[i], s, x, bad) then exit(bad);
+      Take(x);
+    end;
+  if n = 0 then
+    if what = 0 then exit(ErrValueOf(ecDiv0)) else exit(NumValue(0));
+  if what = 0 then acc := acc / n;
+  Result := NumValue(acc);
+end;
+
+function FnAverageA(const a: TNodeArray; s: TCellSource): TValue; begin Result := OfAll(a, s, 0); end;
+function FnMaxA(const a: TNodeArray; s: TCellSource): TValue; begin Result := OfAll(a, s, 1); end;
+function FnMinA(const a: TNodeArray; s: TCellSource): TValue; begin Result := OfAll(a, s, 2); end;
+
+function Numbers(const a: TNodeArray; s: TCellSource; count: Integer; var v: array of Double; out bad: TValue): Boolean;
+var
+  i: Integer;
+begin
+  Result := True;
+  for i := 0 to count - 1 do
+    if i < Length(a) then
+      if not ArgNumber(a[i], s, v[i], bad) then exit(False);
+end;
+
+function FnEffect(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: array[0..1] of Double;
+  bad: TValue;
+begin
+  if not Numbers(a, s, 2, v, bad) then exit(bad);
+  v[1] := Int(v[1]);
+  if (v[0] <= 0) or (v[1] < 1) then exit(ErrValueOf(ecNum));
+  Result := NumValue(Power(1 + v[0] / v[1], v[1]) - 1);
+end;
+
+function FnNominal(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: array[0..1] of Double;
+  bad: TValue;
+begin
+  if not Numbers(a, s, 2, v, bad) then exit(bad);
+  v[1] := Int(v[1]);
+  if (v[0] <= 0) or (v[1] < 1) then exit(ErrValueOf(ecNum));
+  Result := NumValue((Power(v[0] + 1, 1 / v[1]) - 1) * v[1]);
+end;
+
+{ CUMIPMT and CUMPRINC(rate; periods; present value; first; last; type) }
+function Cumulated(const a: TNodeArray; s: TCellSource; interest: Boolean): TValue;
+var
+  v: array[0..5] of Double;
+  bad: TValue;
+  rate, pay, balance, sum, part: Double;
+  i, n, first, last: Integer;
+  due: Boolean;
+begin
+  if not Numbers(a, s, 6, v, bad) then exit(bad);
+  rate := v[0];
+  n := Trunc(v[1]);
+  first := Trunc(v[3]);
+  last := Trunc(v[4]);
+  due := v[5] <> 0;
+  if (rate <= 0) or (n < 1) or (n > 100000) or (v[2] <= 0) or (first < 1) or (last < first) or (last > n) then exit(ErrValueOf(ecNum));
+  pay := v[2] * rate / (1 - Power(1 + rate, -n));
+  if due then pay := pay / (1 + rate);
+  balance := v[2];
+  sum := 0;
+  for i := 1 to last do
+  begin
+    if due and (i = 1) then part := 0 else part := balance * rate;
+    if i >= first then
+      if interest then sum := sum + part else sum := sum + pay - part;
+    balance := balance - (pay - part);
+  end;
+  Result := NumValue(-sum);
+end;
+
+function FnCumIpmt(const a: TNodeArray; s: TCellSource): TValue; begin Result := Cumulated(a, s, True); end;
+function FnCumPrinc(const a: TNodeArray; s: TCellSource): TValue; begin Result := Cumulated(a, s, False); end;
+
+function FnSyd(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: array[0..3] of Double;
+  bad: TValue;
+begin
+  if not Numbers(a, s, 4, v, bad) then exit(bad);
+  if (v[2] <= 0) or (v[3] <= 0) or (v[3] > v[2]) then exit(ErrValueOf(ecNum));
+  Result := NumValue((v[0] - v[1]) * (v[2] - v[3] + 1) * 2 / (v[2] * (v[2] + 1)));
+end;
+
+function FnDdb(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: array[0..4] of Double;
+  bad: TValue;
+  book, dep: Double;
+  i: Integer;
+begin
+  v[4] := 2;
+  if not Numbers(a, s, 5, v, bad) then exit(bad);
+  if (v[0] < 0) or (v[1] < 0) or (v[2] <= 0) or (v[2] > 10000) or (v[3] < 1) or (v[3] > v[2]) or (v[4] <= 0) then exit(ErrValueOf(ecNum));
+  book := v[0];
+  dep := 0;
+  for i := 1 to Trunc(v[3]) do
+  begin
+    dep := Max(0, Min(book * v[4] / v[2], book - v[1]));
+    book := book - dep;
+  end;
+  Result := NumValue(dep);
+end;
+
+{ MIRR(values; rate paid on what is borrowed; rate earned on what comes back) }
+function FnMirr(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: TTable;
+  i, n: Integer;
+  fin, again, out_, back: Double;
+  bad: TValue;
+begin
+  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  if not ArgNumber(a[1], s, fin, bad) then exit(bad);
+  if not ArgNumber(a[2], s, again, bad) then exit(bad);
+  n := 0; out_ := 0; back := 0;
+  for i := 0 to High(t.V) do
+    if (t.V[i].Kind = vkNum) and not t.V[i].IsEmpty then
+    begin
+      if t.V[i].Num < 0 then out_ := out_ + t.V[i].Num / Power(1 + fin, n)
+      else back := back * (1 + again) + t.V[i].Num;
+      if (t.V[i].Num < 0) then back := back * (1 + again);
+      Inc(n);
+    end;
+  if (n < 2) or (out_ = 0) or (back = 0) then exit(ErrValueOf(ecDiv0));
+  Result := NumValue(Power(back / -out_, 1 / (n - 1)) - 1);
+end;
+
+procedure RegisterExtras;
+begin
+  RegisterOFFunc('AVERAGEIF', 2, 3, @FnAverageIf);
+  RegisterOFFunc('LOOKUP', 2, 3, @FnLookup);
+  RegisterOFFunc('XMATCH', 2, 4, @FnXMatch);
+  RegisterOFFunc('N', 1, 1, @FnN);
+  RegisterOFFunc('NA', 0, 0, @FnNA);
+  RegisterOFFunc('TYPE', 1, 1, @FnType);
+  RegisterOFFunc('ISEVEN', 1, 1, @FnIsEven, True);
+  RegisterOFFunc('ISODD', 1, 1, @FnIsOdd, True);
+  RegisterOFFunc('ISLOGICAL', 1, 1, @FnIsLogical, True);
+  RegisterOFFunc('ISNONTEXT', 1, 1, @FnIsNonText, True);
+  RegisterOFFunc('FIXED', 1, 3, @FnFixed);
+  RegisterOFFunc('DOLLAR', 1, 2, @FnDollar);
+  RegisterOFFunc('HYPERLINK', 1, 2, @FnHyperlink);
+  RegisterOFFunc('SLOPE', 2, 2, @FnSlope);
+  RegisterOFFunc('INTERCEPT', 2, 2, @FnIntercept);
+  RegisterOFFunc('CORREL', 2, 2, @FnCorrel);
+  RegisterOFFunc('PEARSON', 2, 2, @FnCorrel);
+  RegisterOFFunc('RSQ', 2, 2, @FnRsq);
+  RegisterOFFunc('STEYX', 2, 2, @FnSteyx);
+  RegisterOFFunc('COVAR', 2, 2, @FnCovar);
+  RegisterOFFunc('COVARIANCE.P', 2, 2, @FnCovar);
+  RegisterOFFunc('COVARIANCE.S', 2, 2, @FnCovarS);
+  RegisterOFFunc('FORECAST', 3, 3, @FnForecast);
+  RegisterOFFunc('FORECAST.LINEAR', 3, 3, @FnForecast);
+  RegisterOFFunc('COMBIN', 2, 2, @FnCombin);
+  RegisterOFFunc('PERMUT', 2, 2, @FnPermut);
+  RegisterOFFunc('TEXTBEFORE', 2, 3, @FnTextBefore);
+  RegisterOFFunc('TEXTAFTER', 2, 3, @FnTextAfter);
+  RegisterOFFunc('UNICODE', 1, 1, @FnUnicode);
+  RegisterOFFunc('UNICHAR', 1, 1, @FnUnichar);
+  RegisterOFFunc('SINH', 1, 1, @FnSinh);
+  RegisterOFFunc('COSH', 1, 1, @FnCosh);
+  RegisterOFFunc('TANH', 1, 1, @FnTanh);
+  RegisterOFFunc('ASINH', 1, 1, @FnAsinh);
+  RegisterOFFunc('ACOSH', 1, 1, @FnAcosh);
+  RegisterOFFunc('ATANH', 1, 1, @FnAtanh);
+  RegisterOFFunc('SUMX2MY2', 2, 2, @FnSumX2MY2);
+  RegisterOFFunc('SUMX2PY2', 2, 2, @FnSumX2PY2);
+  RegisterOFFunc('SUMXMY2', 2, 2, @FnSumXMY2);
+  RegisterOFFunc('GEOMEAN', 1, 255, @FnGeoMean);
+  RegisterOFFunc('HARMEAN', 1, 255, @FnHarMean);
+  RegisterOFFunc('AVEDEV', 1, 255, @FnAveDev);
+  RegisterOFFunc('DEVSQ', 1, 255, @FnDevSq);
+  RegisterOFFunc('TRIMMEAN', 2, 2, @FnTrimMean);
+  RegisterOFFunc('AVERAGEA', 1, 255, @FnAverageA);
+  RegisterOFFunc('MAXA', 1, 255, @FnMaxA);
+  RegisterOFFunc('MINA', 1, 255, @FnMinA);
+  RegisterOFFunc('EFFECT', 2, 2, @FnEffect);
+  RegisterOFFunc('NOMINAL', 2, 2, @FnNominal);
+  RegisterOFFunc('CUMIPMT', 6, 6, @FnCumIpmt);
+  RegisterOFFunc('CUMPRINC', 6, 6, @FnCumPrinc);
+  RegisterOFFunc('SYD', 4, 4, @FnSyd);
+  RegisterOFFunc('DDB', 4, 5, @FnDdb);
+  RegisterOFFunc('MIRR', 3, 3, @FnMirr);
+  SetOFName('DATEVALUE', 'DATEVALUE');
+  SetOFName('TIMEVALUE', 'TIMEVALUE');
+end;
+
 initialization
   { the same in both languages }
   SetOFName('ABS', 'ABS');
@@ -1255,4 +1989,5 @@ initialization
   RegisterOFFunc('TODAY', 0, 0, @FnToday);
   RegisterOFFunc('WEEKDAY', 1, 2, @FnWeekday);
   RegisterOFFunc('T', 1, 1, @FnTextO);
+  RegisterExtras;
 end.
