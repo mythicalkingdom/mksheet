@@ -18,9 +18,12 @@
   what a change affects.  A formula is registered with the cells and ranges it refers
   to; the question asked is the other way round: "which formulas use cell (r, c)?".
 
-  A single cell reference is kept under the key of the cell.  A range is kept in
-  blocks of 128 rows (a range that is taller than that spans several blocks; a very
-  tall one is in a list of its own), so asking about a cell looks at one block.
+  A single cell reference is kept under the key of the cell.  Each different range is
+  kept once, with the list of the formulas that use it: thousands of formulas that
+  look through the same columns are one entry, to be searched and to be calculated
+  after.  The ranges are found by blocks of 128 rows (a range that is taller than
+  that is in several blocks; a very tall one is in a list of its own), so asking
+  about a cell looks at one block.
   A formula that is registered again, or removed, does not take its old entries away:
   they carry the number of the registration and are ignored (and thrown away on a
   rebuild) once the formula has another. }
@@ -40,8 +43,6 @@ type
   TDepEntry = record
     Formula: Int64;
     Ver: Integer;
-    Sheet: Integer;
-    R1, C1, R2, C2: Integer;      { a range entry; for a point entry unused }
   end;
 
   TDepVec = class
@@ -50,6 +51,18 @@ type
     Count: Integer;
     procedure Add(const e: TDepEntry);
   end;
+
+  TRangeRef = record
+    Sheet, R1, C1, R2, C2: Integer;
+  end;
+
+  { one range and the formulas that use it }
+  TRangeUse = record
+    Area: TRangeRef;
+    Users: TDepVec;
+  end;
+
+  TRangeList = specialize TList<Integer>;       { places in the graph's ranges }
 
   TFormulaReg = record
     Ver: Integer;
@@ -60,14 +73,18 @@ type
   TKeyList = specialize TList<Int64>;
   TRegMap = specialize TDictionary<Int64, TFormulaReg>;
   TVecMap = specialize TDictionary<Int64, TDepVec>;
-  TBlockMap = specialize TDictionary<Int64, TDepVec>;
+  TBlockMap = specialize TDictionary<Int64, TRangeList>;
+  TRangeMap = specialize TDictionary<TRangeRef, Integer>;
 
   TDepGraph = class
   private
     FReg: TRegMap;
     FPoint: TVecMap;
-    FBlocks: TBlockMap;
-    FBig: TDepVec;
+    FRanges: array of TRangeUse;
+    FRangeCount: Integer;
+    FRangeIds: TRangeMap;
+    FBlocks: TBlockMap;           { which ranges reach into a block of rows }
+    FBig: TRangeList;             { the very tall ones }
     FResolve: TNameResolver;
     FNamed: TNamedOf;
     FStale: Integer;
@@ -82,8 +99,11 @@ type
     procedure Add(key: Int64; f: TFormula);
     procedure Remove(key: Int64);
     function IsRegistered(key: Int64): Boolean;
-    { the keys of the formulas that use cell (r, c) of a sheet, each once per reference }
-    procedure Dependents(sheet, r, c: Integer; d: TKeyList);
+    { who uses cell (r, c) of a sheet: in d the keys of the formulas that name it by itself, in ranges the ranges that
+      hold it (RangeUsers gives the formulas of one) }
+    procedure Dependents(sheet, r, c: Integer; d: TKeyList; ranges: TRangeList);
+    procedure RangeUsers(range: Integer; d: TKeyList);
+    property RangeCount: Integer read FRangeCount;
     function VolatileKeys: TInt64Array;
     property Stale: Integer read FStale;
     function Live: Integer;
@@ -178,8 +198,9 @@ begin
   FResolve := resolve;
   FReg := TRegMap.Create;
   FPoint := TVecMap.Create;
+  FRangeIds := TRangeMap.Create;
   FBlocks := TBlockMap.Create;
-  FBig := TDepVec.Create;
+  FBig := TRangeList.Create;
 end;
 
 destructor TDepGraph.Destroy;
@@ -189,19 +210,25 @@ begin
   FPoint.Free;
   FBlocks.Free;
   FBig.Free;
+  FRangeIds.Free;
   inherited Destroy;
 end;
 
 procedure TDepGraph.Clear;
 var
   v: TDepVec;
+  l: TRangeList;
+  i: Integer;
 begin
   for v in FPoint.Values do v.Free;
   FPoint.Clear;
-  for v in FBlocks.Values do v.Free;
+  for l in FBlocks.Values do l.Free;
   FBlocks.Clear;
-  FBig.Count := 0;
-  SetLength(FBig.Items, 0);
+  FBig.Clear;
+  for i := 0 to FRangeCount - 1 do FRanges[i].Users.Free;
+  SetLength(FRanges, 0);
+  FRangeCount := 0;
+  FRangeIds.Clear;
   FReg.Clear;
   FStale := 0;
 end;
@@ -210,12 +237,12 @@ procedure TDepGraph.AddRange(f: Int64; ver, sheet, r1, c1, r2, c2: Integer);
 var
   e: TDepEntry;
   v: TDepVec;
-  b, b1, b2: Integer;
+  l: TRangeList;
+  a: TRangeRef;
+  id, b, b1, b2: Integer;
 begin
   e.Formula := f;
   e.Ver := ver;
-  e.Sheet := sheet;
-  e.R1 := r1; e.C1 := c1; e.R2 := r2; e.C2 := c2;
   if (r1 = r2) and (c1 = c2) then
   begin
     if not FPoint.TryGetValue(CellKey(sheet, r1, c1), v) then
@@ -226,22 +253,31 @@ begin
     v.Add(e);
     exit;
   end;
-  b1 := (r1 - 1) div BlockRows;
-  b2 := (r2 - 1) div BlockRows;
-  if b2 - b1 >= MaxBlocksPerRange then
+  a.Sheet := sheet;
+  a.R1 := r1; a.C1 := c1; a.R2 := r2; a.C2 := c2;
+  if not FRangeIds.TryGetValue(a, id) then
   begin
-    FBig.Add(e);
-    exit;
+    id := FRangeCount;
+    if id = Length(FRanges) then SetLength(FRanges, id * 2 + 16);
+    FRanges[id].Area := a;
+    FRanges[id].Users := TDepVec.Create;
+    Inc(FRangeCount);
+    FRangeIds.Add(a, id);
+    b1 := (r1 - 1) div BlockRows;
+    b2 := (r2 - 1) div BlockRows;
+    if b2 - b1 >= MaxBlocksPerRange then FBig.Add(id)
+    else
+      for b := b1 to b2 do
+      begin
+        if not FBlocks.TryGetValue((Int64(sheet) shl 24) or b, l) then
+        begin
+          l := TRangeList.Create;
+          FBlocks.Add((Int64(sheet) shl 24) or b, l);
+        end;
+        l.Add(id);
+      end;
   end;
-  for b := b1 to b2 do
-  begin
-    if not FBlocks.TryGetValue((Int64(sheet) shl 24) or b, v) then
-    begin
-      v := TDepVec.Create;
-      FBlocks.Add((Int64(sheet) shl 24) or b, v);
-    end;
-    v.Add(e);
-  end;
+  FRanges[id].Users.Add(e);
 end;
 
 procedure TDepGraph.Add(key: Int64; f: TFormula);
@@ -286,28 +322,42 @@ begin
   Result := FReg.Count;
 end;
 
-procedure TDepGraph.Dependents(sheet, r, c: Integer; d: TKeyList);
+procedure TDepGraph.RangeUsers(range: Integer; d: TKeyList);
 var
   v: TDepVec;
-  e: TDepEntry;
   reg: TFormulaReg;
+  j: Integer;
+begin
+  v := FRanges[range].Users;
+  for j := 0 to v.Count - 1 do
+    if FReg.TryGetValue(v.Items[j].Formula, reg) and (reg.Ver = v.Items[j].Ver) then d.Add(v.Items[j].Formula);
+end;
 
-  procedure Scan(vec: TDepVec; ranges: Boolean);
+procedure TDepGraph.Dependents(sheet, r, c: Integer; d: TKeyList; ranges: TRangeList);
+var
+  v: TDepVec;
+  l: TRangeList;
+  reg: TFormulaReg;
+  j: Integer;
+
+  procedure Look(list: TRangeList);
   var
-    j: Integer;
+    i, id: Integer;
   begin
-    for j := 0 to vec.Count - 1 do
+    for i := 0 to list.Count - 1 do
     begin
-      e := vec.Items[j];
-      if ranges and ((e.Sheet <> sheet) or (r < e.R1) or (r > e.R2) or (c < e.C1) or (c > e.C2)) then continue;
-      if FReg.TryGetValue(e.Formula, reg) and (reg.Ver = e.Ver) then d.Add(e.Formula);
+      id := list[i];
+      if (FRanges[id].Area.Sheet = sheet) and (r >= FRanges[id].Area.R1) and (r <= FRanges[id].Area.R2) and
+        (c >= FRanges[id].Area.C1) and (c <= FRanges[id].Area.C2) then ranges.Add(id);
     end;
   end;
 
 begin
-  if FPoint.TryGetValue(CellKey(sheet, r, c), v) then Scan(v, False);
-  if FBlocks.TryGetValue((Int64(sheet) shl 24) or ((r - 1) div BlockRows), v) then Scan(v, True);
-  if FBig.Count > 0 then Scan(FBig, True);
+  if FPoint.TryGetValue(CellKey(sheet, r, c), v) then
+    for j := 0 to v.Count - 1 do
+      if FReg.TryGetValue(v.Items[j].Formula, reg) and (reg.Ver = v.Items[j].Ver) then d.Add(v.Items[j].Formula);
+  if FBlocks.TryGetValue((Int64(sheet) shl 24) or ((r - 1) div BlockRows), l) then Look(l);
+  Look(FBig);
 end;
 
 function TDepGraph.VolatileKeys: TInt64Array;

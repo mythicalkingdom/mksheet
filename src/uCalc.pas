@@ -91,6 +91,12 @@ type
     FHome: TSheet;
   public
     Spilled: TSpillCache;
+    Ranges: TStringList;          { what functions keep of ranges they have read, while Steady }
+    KeptCells: Int64;
+    function Remembered(const key: string): TObject; override;
+    function Remember(const key: string; what: TObject): Boolean; override;
+    function SheetKey: Integer; override;
+    procedure DropRanges;
     destructor Destroy; override;
     function SpillGet(const key: string; out block: TArrayValues): Boolean; override;
     procedure SpillPut(const key: string; const block: TArrayValues); override;
@@ -125,8 +131,44 @@ begin
   Spilled := TSpillCache.Create;
 end;
 
+function TCalcSource.Remembered(const key: string): TObject;
+var
+  i: Integer;
+begin
+  if (Ranges <> nil) and Ranges.Find(key, i) then Result := Ranges.Objects[i] else Result := nil;
+end;
+
+function TCalcSource.Remember(const key: string; what: TObject): Boolean;
+begin
+  if Ranges = nil then
+  begin
+    Ranges := TStringList.Create;
+    Ranges.CaseSensitive := True;
+    Ranges.Sorted := True;
+    Ranges.OwnsObjects := True;
+  end;
+  { (formulas that each look at a range of their own would fill the memory to no use) }
+  Result := Ranges.Count < 512;
+  if Result then Ranges.AddObject(key, what);
+end;
+
+function TCalcSource.SheetKey: Integer;
+var
+  sh: TSheet;
+begin
+  sh := Cur;
+  if sh = nil then Result := -1 else Result := sh.SheetId;
+end;
+
+procedure TCalcSource.DropRanges;
+begin
+  Steady := False;
+  FreeAndNil(Ranges);
+end;
+
 destructor TCalcSource.Destroy;
 begin
+  Ranges.Free;
   Spilled.Free;
   inherited Destroy;
 end;
@@ -769,6 +811,8 @@ var
   idx, seen: TKeyMap;
   eFrom, eTo: array of Integer;
   eCount: Integer;
+  through: TRangeList;
+  rangeNode: array of Integer;        { a range's place among the cells to work through; -1: not met yet }
   indeg, start, adj, queue, pos: array of Integer;
   done: array of Boolean;
   i, j, k, m, head, tail, srcIdx, dst, it: Integer;
@@ -813,6 +857,35 @@ var
     Inc(eCount);
   end;
 
+  { A range that holds cells to calculate stands between them and the formulas that use it: each cell points at it and
+    it points at each formula, so the links grow with cells plus formulas and not with one times the other.  It is met
+    once, and its formulas are taken up then. }
+  function RangeAt(range: Integer): Integer;
+  var
+    users: TKeyList;
+    n, at: Integer;
+    c: TCell;
+  begin
+    Result := rangeNode[range];
+    if Result >= 0 then exit;
+    Result := keys.Count;
+    rangeNode[range] := Result;
+    keys.Add(0);
+    cellList.Add(nil);
+    sheetList.Add(nil);
+    users := TKeyList.Create;
+    try
+      FGraph.RangeUsers(range, users);
+      for n := 0 to users.Count - 1 do
+      begin
+        at := Place(users[n], c);
+        if at >= 0 then AddEdge(Result, at);
+      end;
+    finally
+      users.Free;
+    end;
+  end;
+
 begin
   FCircular := False;
   NeedsCalc := False;
@@ -826,6 +899,7 @@ begin
   keys := TKeyList.Create;
   work := TKeyList.Create;
   deps := TKeyList.Create;
+  through := TRangeList.Create;
   changed := TKeyList.Create;
   idx := TKeyMap.Create;
   seen := TKeyMap.Create;
@@ -905,13 +979,21 @@ begin
     { 3. what depends on what among them: work is a queue that grows while it is read }
     eCount := 0;
     head := 0;
+    SetLength(rangeNode, FGraph.RangeCount);
+    for i := 0 to High(rangeNode) do rangeNode[i] := -1;
     while head < work.Count do
     begin
       key := work[head];
       Inc(head);
       if not idx.TryGetValue(key, srcIdx) then srcIdx := -1;
       deps.Clear;
-      FGraph.Dependents(Integer(key shr 40), Integer((key shr 16) and $FFFFFF), Integer(key and $FFFF), deps);
+      through.Clear;
+      FGraph.Dependents(Integer(key shr 40), Integer((key shr 16) and $FFFFFF), Integer(key and $FFFF), deps, through);
+      for j := 0 to through.Count - 1 do
+      begin
+        dst := RangeAt(through[j]);
+        if srcIdx >= 0 then AddEdge(srcIdx, dst);
+      end;
       for j := 0 to deps.Count - 1 do
       begin
         dkey := deps[j];
@@ -942,6 +1024,10 @@ begin
     end;
     head := 0;
     tail := 0;
+    { from here each cell is worked out after those it names, so what is read of a range a formula names stays true
+      for the rest of the pass (spilled results are written into their cells after it) }
+    src.DropRanges;
+    src.Steady := True;
     for i := 0 to m - 1 do
       if indeg[i] = 0 then
       begin
@@ -952,8 +1038,8 @@ begin
     begin
       i := queue[head];
       Inc(head);
-      cell := TCell(cellList[i]);
-      if cell.Dirty then
+      cell := TCell(cellList[i]);                 { nil: a range on the way, nothing to work out }
+      if (cell <> nil) and cell.Dirty then
       begin
         src.Home := TSheet(sheetList[i]);
         src.Active := 0;
@@ -975,10 +1061,11 @@ begin
     end;
     src.Home := FSheet;
     src.Active := 0;
+    src.DropRanges;
 
     { 5. what is left is in a circle or depends on one: on demand, with the iterations }
     for i := 0 to m - 1 do
-      if not done[i] then rest.Add(Pointer(PtrInt(i)));
+      if not done[i] and (cellList[i] <> nil) then rest.Add(Pointer(PtrInt(i)));
     if rest.Count > 0 then
     begin
       turns := FSheet.Iterations;
@@ -1044,11 +1131,14 @@ begin
       src.Home := FSheet;
       src.Active := 0;
     end;
-    for i := 0 to m - 1 do TCell(cellList[i]).Dirty := False;
+    for i := 0 to m - 1 do
+      if cellList[i] <> nil then TCell(cellList[i]).Dirty := False;
   finally
+    src.DropRanges;
     seen.Free;
     idx.Free;
     changed.Free;
+    through.Free;
     deps.Free;
     work.Free;
     keys.Free;

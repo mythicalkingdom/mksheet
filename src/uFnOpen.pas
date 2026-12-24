@@ -24,7 +24,7 @@ interface
 
 implementation
 
-uses SysUtils, Math, Classes, uFormula, uFnTime, uLimits, uNumFmt, uDates;
+uses SysUtils, Math, Classes, Generics.Collections, uFormula, uFnTime, uLimits, uNumFmt, uDates;
 
 type
   TDoubles = array of Double;
@@ -420,61 +420,231 @@ begin
   Result := ExcelWild(UTF8Decode(AnsiLowerCase(pattern)), UTF8Decode(AnsiLowerCase(text)));
 end;
 
-{ criteria for SUMIF and COUNTIF: 5, ">5", "<>x", "=abc", "ab*" }
-function Matches(const v: TValue; const crit: TValue): Boolean;
+{ criteria for SUMIF and COUNTIF: 5, ">5", "<>x", "=abc", "ab*".  What a criterion asks is read once (ReadCriterion) and
+  then asked of each cell (Fits): a condition is put to whole columns, and reading "Y" as a possible number, date or time
+  for every cell took longer than all the rest }
+type
+  TCriterion = record
+    Kind: (ckNumber, ckNever, ckNothing, ckEmpty, ckTruth, ckValue, ckText);
+    Op, Rest: string;
+    X: Double;
+    Wild: Boolean;
+    Pattern: UnicodeString;       { the pattern of wildcards, in small letters }
+  end;
+
+procedure ReadCriterion(const crit: TValue; out q: TCriterion);
 var
-  op, rest: string;
-  x, y: Double;
-  cmp: Integer;
-  cv: TValue;
+  rest, op: string;
 begin
+  q.X := 0;
+  q.Wild := False;
   if crit.Kind = vkNum then
-    exit(((v.Kind = vkNum) and not v.IsEmpty and (v.Num = crit.Num)) or
-      { a number typed as text is found too }
-      ((v.Kind = vkStr) and IsNumberLiteral(v.Str, x) and (x = crit.Num)));
-  if crit.Kind <> vkStr then exit(False);
+  begin
+    q.Kind := ckNumber;
+    q.X := crit.Num;
+    exit;
+  end;
+  if crit.Kind <> vkStr then begin q.Kind := ckNever; exit; end;
   rest := crit.Str;
   op := '=';
   if Copy(rest, 1, 2) = '<>' then begin op := '<>'; Delete(rest, 1, 2); end
   else if Copy(rest, 1, 2) = '<=' then begin op := '<='; Delete(rest, 1, 2); end
   else if Copy(rest, 1, 2) = '>=' then begin op := '>='; Delete(rest, 1, 2); end
   else if (rest <> '') and (rest[1] in ['<', '>', '=']) then begin op := rest[1]; Delete(rest, 1, 1); end;
+  q.Op := op;
+  q.Rest := rest;
   { nothing to compare with: "" and "=" are the empty cells, "<>" the others }
-  if (rest = '') and (FormulaDialect = fdOpen) and (crit.Str <> '') then
-  begin
-    { "=" is the cells with nothing at all, "<>" all the others; other signs alone match nothing }
-    if op = '=' then exit(v.IsEmpty);
-    exit((op = '<>') and not v.IsEmpty);
-  end;
-  if (rest = '') and ((op = '=') or (op = '<>')) then
-    exit((v.IsEmpty or ((v.Kind = vkStr) and (v.Str = ''))) = (op = '='));
+  if (rest = '') and (FormulaDialect = fdOpen) and (crit.Str <> '') then q.Kind := ckNothing
+  else if (rest = '') and ((op = '=') or (op = '<>')) then q.Kind := ckEmpty
   { TRUE and FALSE are asked of truth values only }
-  if (FormulaDialect = fdOpen) and (SameText(rest, 'TRUE') or SameText(rest, 'FALSE')) then
+  else if (FormulaDialect = fdOpen) and (SameText(rest, 'TRUE') or SameText(rest, 'FALSE')) then
   begin
-    if (v.Kind <> vkNum) or not v.IsBool then exit(op = '<>');
-    x := Ord(SameText(rest, 'TRUE'));
-    if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
+    q.Kind := ckTruth;
+    q.X := Ord(SameText(rest, 'TRUE'));
   end
-  else
-  if TextNumber(rest, x) then
-  begin
-    if (v.Kind = vkStr) and ((op = '=') or (op = '<>')) and TextNumber(v.Str, y) then exit((y = x) = (op = '='));
-    if (v.Kind <> vkNum) or v.IsEmpty then exit(op = '<>');
-    if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
-  end
+  else if TextNumber(rest, q.X) then q.Kind := ckValue
   else
   begin
-    if v.Kind <> vkStr then exit(op = '<>');
-    if HasWild(rest) and ((op = '=') or (op = '<>')) then exit(WildText(rest, v.Str) = (op = '='));
-    cmp := CompareText(v.Str, rest);
+    q.Kind := ckText;
+    q.Wild := HasWild(rest) and ((op = '=') or (op = '<>'));
+    if q.Wild then q.Pattern := UTF8Decode(AnsiLowerCase(rest));
   end;
-  if op = '=' then Result := cmp = 0
-  else if op = '<>' then Result := cmp <> 0
-  else if op = '<' then Result := cmp < 0
-  else if op = '>' then Result := cmp > 0
-  else if op = '<=' then Result := cmp <= 0
+end;
+
+function Fits(const v: TValue; const q: TCriterion): Boolean;
+var
+  x, y: Double;
+  cmp: Integer;
+begin
+  x := q.X;
+  case q.Kind of
+    ckNumber:
+      exit(((v.Kind = vkNum) and not v.IsEmpty and (v.Num = x)) or
+        { a number typed as text is found too }
+        ((v.Kind = vkStr) and IsNumberLiteral(v.Str, y) and (y = x)));
+    ckNever: exit(False);
+    ckNothing:
+      begin
+        { "=" is the cells with nothing at all, "<>" all the others; other signs alone match nothing }
+        if q.Op = '=' then exit(v.IsEmpty);
+        exit((q.Op = '<>') and not v.IsEmpty);
+      end;
+    ckEmpty: exit((v.IsEmpty or ((v.Kind = vkStr) and (v.Str = ''))) = (q.Op = '='));
+    ckTruth:
+      begin
+        if (v.Kind <> vkNum) or not v.IsBool then exit(q.Op = '<>');
+        if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
+      end;
+    ckValue:
+      begin
+        if (v.Kind = vkStr) and ((q.Op = '=') or (q.Op = '<>')) and TextNumber(v.Str, y) then exit((y = x) = (q.Op = '='));
+        if (v.Kind <> vkNum) or v.IsEmpty then exit(q.Op = '<>');
+        if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
+      end;
+  else
+    begin
+      if v.Kind <> vkStr then exit(q.Op = '<>');
+      if q.Wild then exit(ExcelWild(q.Pattern, UTF8Decode(AnsiLowerCase(v.Str))) = (q.Op = '='));
+      cmp := CompareText(v.Str, q.Rest);
+    end;
+  end;
+  if q.Op = '=' then Result := cmp = 0
+  else if q.Op = '<>' then Result := cmp <> 0
+  else if q.Op = '<' then Result := cmp < 0
+  else if q.Op = '>' then Result := cmp > 0
+  else if q.Op = '<=' then Result := cmp <= 0
   else Result := cmp >= 0;
-  cv := v;
+end;
+
+function Matches(const v: TValue; const crit: TValue): Boolean;
+var
+  q: TCriterion;
+begin
+  ReadCriterion(crit, q);
+  Result := Fits(v, q);
+end;
+
+{ the size of a range as ReadTable would give it, without reading it; the source is left looking at its sheet }
+function Measure(node: TNode; s: TCellSource; out t: TTable): Boolean;
+var
+  r1, c1, r2, c2: Integer;
+begin
+  Result := RectOf(node, s, r1, c1, r2, c2);
+  if not Result then exit;
+  t.FullRows := r2 - r1 + 1;
+  t.FullCols := c2 - c1 + 1;
+  ClipLines(s, r1, c1, r2, c2);
+  t.R1 := r1; t.C1 := c1;
+  t.Rows := r2 - r1 + 1;
+  t.Cols := c2 - c1 + 1;
+end;
+
+type
+  TRowList = specialize TList<Integer>;
+  TTextRows = specialize TDictionary<string, TRowList>;
+  TNumberRows = specialize TDictionary<Double, TRowList>;
+
+  { a range as it was read, with - once a condition has asked - where each text and each number is in it }
+  TKeptRange = class
+    V: array of TValue;           { row by row }
+    Texts: TTextRows;
+    Numbers: TNumberRows;
+    destructor Destroy; override;
+    procedure Index;
+  end;
+
+destructor TKeptRange.Destroy;
+var
+  l: TRowList;
+begin
+  if Texts <> nil then
+    for l in Texts.Values do l.Free;
+  if Numbers <> nil then
+    for l in Numbers.Values do l.Free;
+  Texts.Free;
+  Numbers.Free;
+  inherited Destroy;
+end;
+
+{ every cell a condition "equals this text" or "equals this number" could take is in the list of that text or number }
+procedure TKeptRange.Index;
+var
+  i: Integer;
+  x: Double;
+  l: TRowList;
+  u: string;
+
+  procedure Number(d: Double);
+  begin
+    if d = 0 then d := 0;       { (-0 and 0 are the same number) }
+    if not Numbers.TryGetValue(d, l) then
+    begin
+      l := TRowList.Create;
+      Numbers.Add(d, l);
+    end;
+    if (l.Count = 0) or (l[l.Count - 1] <> i) then l.Add(i);
+  end;
+
+begin
+  if Texts <> nil then exit;
+  Texts := TTextRows.Create;
+  Numbers := TNumberRows.Create;
+  for i := 0 to High(V) do
+    if V[i].Kind = vkStr then
+    begin
+      u := UpperCase(V[i].Str);       { as CompareText sees it }
+      if not Texts.TryGetValue(u, l) then
+      begin
+        l := TRowList.Create;
+        Texts.Add(u, l);
+      end;
+      l.Add(i);
+      if IsNumberLiteral(V[i].Str, x) then Number(x);
+      if TextNumber(V[i].Str, x) then Number(x);
+    end
+    else if (V[i].Kind = vkNum) and not V[i].IsEmpty then Number(V[i].Num);
+end;
+
+{ the range as kept from an earlier formula, or read now and kept; nil: read it cell by cell }
+function KeptRange(node: TNode; s: TCellSource; const t: TTable): TKeptRange;
+const
+  Worth = 16;                   { cells: a smaller range is quicker to read than to look up }
+var
+  key: string;
+  i: Integer;
+begin
+  Result := nil;
+  if not s.Steady or (s.Active < 0) or not IsPlainRange(node) or (Int64(t.Rows) * t.Cols < Worth) then exit;
+  key := Format('%d:%d:%d:%d:%d', [s.SheetKey, t.R1, t.C1, t.Rows, t.Cols]);
+  Result := TKeptRange(s.Remembered(key));
+  if Result <> nil then exit;
+  Result := TKeptRange.Create;
+  SetLength(Result.V, t.Rows * t.Cols);
+  for i := 0 to High(Result.V) do Result.V[i] := s.CellValue(t.R1 + i div t.Cols, t.C1 + i mod t.Cols);
+  if not s.Remember(key, Result) then FreeAndNil(Result);
+end;
+
+{ the cells that could meet a condition of equality, from the index; False: the condition is of another kind }
+function Candidates(k: TKeptRange; const q: TCriterion; out rows: TRowList): Boolean;
+begin
+  rows := nil;
+  Result := False;
+  if (q.Kind = ckText) and (q.Op = '=') and not q.Wild then
+  begin
+    k.Index;
+    if not k.Texts.TryGetValue(UpperCase(q.Rest), rows) then rows := nil;
+    Result := True;
+  end
+  else if (q.Kind = ckNumber) or ((q.Kind = ckValue) and (q.Op = '=')) then
+  begin
+    k.Index;
+    if q.X = 0 then
+    begin
+      if not k.Numbers.TryGetValue(0.0, rows) then rows := nil;
+    end
+    else if not k.Numbers.TryGetValue(q.X, rows) then rows := nil;
+    Result := True;
+  end;
 end;
 
 { does a cell meet a criterion; an error as criterion asks for the cells with that error }
@@ -484,6 +654,12 @@ begin
     Result := (v.Kind = crit.Kind) and ((crit.Kind = vkNA) or (v.ErrCode = crit.ErrCode))
   else
     Result := Matches(v, crit);
+end;
+
+{ Wanted, with the criterion read beforehand }
+function Meets(const v, crit: TValue; const q: TCriterion): Boolean;
+begin
+  if crit.Kind in [vkErr, vkNA] then Result := Wanted(v, crit) else Result := Fits(v, q);
 end;
 
 { the cells to add up: as many as are looked at, from the top left of what was given, as Excel takes them }
@@ -506,6 +682,7 @@ function FnSumIf(const a: TNodeArray; s: TCellSource): TValue;
 var
   t, u: TTable;
   crit: TValue;
+  q: TCriterion;
   i: Integer;
   sum: Double;
 begin
@@ -515,8 +692,9 @@ begin
   if Length(a) > 2 then
     if not ReadBeside(a[2], s, t, u) then exit(ErrValue);
   sum := 0;
+  ReadCriterion(crit, q);
   for i := 0 to High(t.V) do
-    if Wanted(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) then sum := sum + u.V[i].Num;
+    if Meets(t.V[i], crit, q) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) then sum := sum + u.V[i].Num;
   Result := NumValue(sum);
 end;
 
@@ -524,6 +702,7 @@ function FnCountIf(const a: TNodeArray; s: TCellSource): TValue;
 var
   t: TTable;
   crit: TValue;
+  q: TCriterion;
   i, n: Integer;
 begin
   if not ReadTable(a[0], s, t) then exit(ErrValue);
@@ -536,7 +715,8 @@ begin
       if (t.V[i].Kind = crit.Kind) and ((crit.Kind = vkNA) or (t.V[i].ErrCode = crit.ErrCode)) then Inc(n);
     exit(NumValue(n));
   end;
-  for i := 0 to High(t.V) do if Matches(t.V[i], crit) then Inc(n);
+  ReadCriterion(crit, q);
+  for i := 0 to High(t.V) do if Fits(t.V[i], q) then Inc(n);
   if Matches(EmptyValue, crit) then
     Result := NumValue(n + Int64(t.FullRows) * t.FullCols - Length(t.V))
   else
@@ -544,29 +724,67 @@ begin
 end;
 
 { SUMIFS, COUNTIFS and AVERAGEIFS: from argument "first" on, ranges and conditions in pairs.  keep[i]: cell i of a range
-  of this size meets them all }
+  of this size meets them all.  A cell an earlier condition has ruled out is not read again. }
 function MeetsAll(const a: TNodeArray; s: TCellSource; first, rows, cols: Integer; var keep: array of Boolean;
                   out bad: TValue): Boolean;
+type
+  TPair = record
+    Q: TCriterion;
+    At: TTable;                 { where the range is (its values are not read into it) }
+    Sheet: Integer;             { what the source has to look at to read it }
+    Kept: TKeptRange;
+  end;
 var
-  k, i: Integer;
-  t: TTable;
+  pairs: array of TPair;
+  i, j, n, best, fewest, count: Integer;
   crit: TValue;
+  few, found: TRowList;
+  indexed: Boolean;
+
+  function Meets(p, i: Integer): Boolean;
+  begin
+    with pairs[p] do
+      if Kept <> nil then Result := Fits(Kept.V[i], Q)
+      else
+      begin
+        s.Active := Sheet;
+        Result := Fits(s.CellValue(At.R1 + i div At.Cols, At.C1 + i mod At.Cols), Q);
+      end;
+  end;
+
 begin
   Result := False;
   bad := ErrValue;
   if Odd(Length(a) - first) then exit;
-  for i := 0 to High(keep) do keep[i] := True;
-  k := first;
-  while k < Length(a) do
+  n := (Length(a) - first) div 2;
+  SetLength(pairs, n);
+  for j := 0 to n - 1 do
   begin
-    if not ReadTable(a[k], s, t) then exit;
-    if (t.Rows <> rows) or (t.Cols <> cols) then exit;
-    crit := a[k + 1].Eval(s);
+    crit := a[first + 2 * j + 1].Eval(s);
+    if not Measure(a[first + 2 * j], s, pairs[j].At) then exit;
+    if (pairs[j].At.Rows <> rows) or (pairs[j].At.Cols <> cols) then exit;
     if crit.Kind = vkErr then begin bad := crit; exit; end;
-    for i := 0 to High(keep) do
-      if keep[i] and not Matches(t.V[i], crit) then keep[i] := False;
-    Inc(k, 2);
+    ReadCriterion(crit, pairs[j].Q);
+    pairs[j].Sheet := s.Active;
+    pairs[j].Kept := KeptRange(a[first + 2 * j], s, pairs[j].At);
   end;
+  { the condition of equality that fewest cells could meet says which to look at }
+  best := -1;
+  few := nil;
+  fewest := MaxInt;
+  for j := 0 to n - 1 do
+    if (pairs[j].Kept <> nil) and Candidates(pairs[j].Kept, pairs[j].Q, found) then
+    begin
+      if found = nil then count := 0 else count := found.Count;
+      if count < fewest then begin best := j; fewest := count; few := found; end;
+    end;
+  indexed := best >= 0;
+  for i := 0 to High(keep) do keep[i] := not indexed;
+  if few <> nil then
+    for i := 0 to few.Count - 1 do keep[few[i]] := True;
+  for j := 0 to n - 1 do
+    for i := 0 to High(keep) do
+      if keep[i] and not Meets(j, i) then keep[i] := False;
   Result := True;
 end;
 
@@ -576,18 +794,20 @@ var
   keep: array of Boolean;
   i, n: Integer;
   sum: Double;
-  bad: TValue;
+  v, bad: TValue;
 begin
-  if not ReadTable(a[0], s, t) then exit(ErrValue);
-  SetLength(keep, Length(t.V));
+  if not Measure(a[0], s, t) then exit(ErrValue);
+  SetLength(keep, t.Rows * t.Cols);
   if not MeetsAll(a, s, 1, t.Rows, t.Cols, keep, bad) then exit(bad);
+  if not Measure(a[0], s, t) then exit(ErrValue);       { (the conditions may have looked at other sheets) }
   sum := 0;
   n := 0;
-  for i := 0 to High(t.V) do
+  for i := 0 to High(keep) do
     if keep[i] then
     begin
-      if t.V[i].Kind = vkErr then exit(t.V[i]);
-      if (t.V[i].Kind = vkNum) and not t.V[i].IsEmpty then begin sum := sum + t.V[i].Num; Inc(n); end;
+      v := s.CellValue(t.R1 + i div t.Cols, t.C1 + i mod t.Cols);
+      if v.Kind = vkErr then exit(v);
+      if (v.Kind = vkNum) and not v.IsEmpty then begin sum := sum + v.Num; Inc(n); end;
     end;
   if not average then exit(NumValue(sum));
   if n = 0 then exit(ErrValueOf(ecDiv0));
@@ -611,8 +831,8 @@ var
   i, n: Integer;
   bad: TValue;
 begin
-  if not ReadTable(a[0], s, t) then exit(ErrValue);
-  SetLength(keep, Length(t.V));
+  if not Measure(a[0], s, t) then exit(ErrValue);
+  SetLength(keep, t.Rows * t.Cols);
   if not MeetsAll(a, s, 0, t.Rows, t.Cols, keep, bad) then exit(bad);
   n := 0;
   for i := 0 to High(keep) do if keep[i] then Inc(n);
@@ -620,7 +840,7 @@ begin
   i := 1;
   while (i < Length(a)) and Matches(EmptyValue, a[i].Eval(s)) do Inc(i, 2);
   if i >= Length(a) then
-    Result := NumValue(n + Int64(t.FullRows) * t.FullCols - Length(t.V))
+    Result := NumValue(n + Int64(t.FullRows) * t.FullCols - Length(keep))
   else
     Result := NumValue(n);
 end;
@@ -870,6 +1090,7 @@ end;
 function FindIn(const v: array of TValue; first, step, n: Integer; const key: TValue; sorted: Boolean): Integer;
 var
   i, lo, hi, mid, m: Integer;
+  wild: Boolean;
 
   function Alike(k: Integer): Boolean;
   begin
@@ -906,14 +1127,41 @@ begin
     end;
   end
   else
+  begin
+    wild := (key.Kind = vkStr) and HasWild(key.Str);       { (asked once, not at every cell) }
     for i := 0 to n - 1 do
-      if (key.Kind = vkStr) and HasWild(key.Str) then
+      if wild then
       begin
         { MATCH, VLOOKUP and HLOOKUP looking for an exact match take wildcards }
         if (v[first + i * step].Kind = vkStr) and not v[first + i * step].IsEmpty and WildText(key.Str, v[first + i * step].Str) then exit(i);
       end
       { (an empty cell is not the 0 that an empty key stands for) }
       else if not ((FormulaDialect = fdOpen) and v[first + i * step].IsEmpty) and SameValue(v[first + i * step], key) then exit(i);
+  end;
+end;
+
+{ FindIn for an exact match in a range that is kept: from the index, where the key is a plain text or a number }
+function FindKept(k: TKeptRange; const key: TValue): Integer;
+var
+  rows: TRowList;
+  i: Integer;
+begin
+  if not ((key.Kind = vkNum) or ((key.Kind = vkStr) and not HasWild(key.Str))) then
+    exit(FindIn(k.V, 0, 1, Length(k.V), key, False));
+  k.Index;
+  Result := -1;
+  if key.Kind = vkStr then
+  begin
+    if not k.Texts.TryGetValue(UpperCase(key.Str), rows) then exit;
+  end
+  else if key.Num = 0 then
+  begin
+    if not k.Numbers.TryGetValue(0.0, rows) then exit;
+  end
+  else if not k.Numbers.TryGetValue(key.Num, rows) then exit;
+  { (the list of a number also has the texts that read as it, which do not match here) }
+  for i := 0 to rows.Count - 1 do
+    if SameValue(k.V[rows[i]], key) then exit(rows[i]);
 end;
 
 function Lookup(const a: TNodeArray; s: TCellSource; vertical: Boolean): TValue;
@@ -977,6 +1225,7 @@ end;
 function FnMatch(const a: TNodeArray; s: TCellSource): TValue;
 var
   t: TTable;
+  kept: TKeptRange;
   key: TValue;
   ty: Double;
   bad: TValue;
@@ -985,12 +1234,17 @@ begin
   key := a[0].Eval(s);
   if key.Kind in [vkErr, vkNA] then exit(key);
   if key.IsEmpty and (FormulaDialect = fdOpen) then key := NumValue(0);
-  if not ReadTable(a[1], s, t) then exit(ErrValue);
+  { (a lookup column is read once for all the formulas that search it, when it is certain to stay as it is) }
+  if not Measure(a[1], s, t) then exit(ErrValue);
+  kept := KeptRange(a[1], s, t);
+  if kept <> nil then t.V := kept.V                 { (shared, and only looked through) }
+  else if not ReadTable(a[1], s, t) then exit(ErrValue);
   ty := 1;
   if Length(a) > 2 then
     if not ArgNumber(a[2], s, ty, bad) then exit(bad);
   if (t.Rows <> 1) and (t.Cols <> 1) then exit(NAValue);
-  if ty = 0 then p := FindIn(t.V, 0, 1, Length(t.V), key, False)
+  if (ty = 0) and (kept <> nil) then p := FindKept(kept, key)
+  else if ty = 0 then p := FindIn(t.V, 0, 1, Length(t.V), key, False)
   else if ty > 0 then p := FindIn(t.V, 0, 1, Length(t.V), key, True)
   else
   begin
@@ -1034,9 +1288,11 @@ var
   t: TTable;
   r, c: Double;
   bad: TValue;
-  r1, c1, r2, c2: Integer;
+  r1, c1, r2, c2, sheet: Integer;
 begin
-  if not ReadTable(a[0], s, t) then exit(ErrValue);
+  { one value is wanted: the range is measured here and only that cell read }
+  if not Measure(a[0], s, t) then exit(ErrValue);
+  sheet := s.Active;
   r := 1; c := 1;
   if Length(a) > 1 then if not ArgNumber(a[1], s, r, bad) then exit(bad);
   if Length(a) > 2 then if not ArgNumber(a[2], s, c, bad) then exit(bad);
@@ -1055,7 +1311,8 @@ begin
     else if RectOf(a[0], s, r1, c1, r2, c2) and (s.AtCol >= c1) and (s.AtCol <= c2) then c := s.AtCol - c1 + 1
     else exit(ErrValue);
   if (Trunc(r) > t.Rows) or (Trunc(c) > t.Cols) then exit(NumValue(0));
-  Result := t.V[(Trunc(r) - 1) * t.Cols + Trunc(c) - 1];
+  s.Active := sheet;                                 { (the arguments may have looked at other sheets) }
+  Result := s.CellValue(t.R1 + Trunc(r) - 1, t.C1 + Trunc(c) - 1);
   if Result.IsEmpty then Result := NumValue(0);
 end;
 
@@ -1444,6 +1701,7 @@ function FnAverageIf(const a: TNodeArray; s: TCellSource): TValue;
 var
   t, u: TTable;
   crit: TValue;
+  q: TCriterion;
   i, n: Integer;
   sum: Double;
 begin
@@ -1454,8 +1712,9 @@ begin
     if not ReadBeside(a[2], s, t, u) then exit(ErrValue);
   sum := 0;
   n := 0;
+  ReadCriterion(crit, q);
   for i := 0 to High(t.V) do
-    if Wanted(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) and not u.V[i].IsEmpty then
+    if Meets(t.V[i], crit, q) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) and not u.V[i].IsEmpty then
     begin
       sum := sum + u.V[i].Num;
       Inc(n);

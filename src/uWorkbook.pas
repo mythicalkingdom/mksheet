@@ -517,8 +517,9 @@ function TWorkbook.ById(id: Integer): TSheet;
 var
   i: Integer;
 begin
+  { (asked for every cell a formula reads on another sheet: straight from the list) }
   for i := 0 to FSheets.Count - 1 do
-    if TSheet(FSheets[i]).SheetId = id then exit(TSheet(FSheets[i]));
+    if TSheet(FSheets.List^[i]).SheetId = id then exit(TSheet(FSheets.List^[i]));
   Result := nil;
   if ExternalById(id) <> nil then Result := ExternalById(id).Data;
 end;

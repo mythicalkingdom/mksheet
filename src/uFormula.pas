@@ -112,6 +112,14 @@ type
     ArrayMode, ArrBad: Boolean;
     ArrRow, ArrCol, ArrRows, ArrCols: Integer;
     { for SUBTOTAL: 0 the row shows, 1 the filter leaves it out, 2 it is hidden otherwise }
+    { Set while cells are calculated in the order of their dependencies: a range a formula names is then worked out before
+      the formula and stays as it is, so what was read of it may be kept for the next formula (Remembered, Remember; the source
+      owns what it is given) }
+    Steady: Boolean;
+    function Remembered(const key: string): TObject; virtual;
+    function Remember(const key: string; what: TObject): Boolean; virtual;
+    { the sheet that is being looked at, as a number that tells it from the others }
+    function SheetKey: Integer; virtual;
     { blocks of spilled formulas already worked out in this calculation }
     function SpillGet(const key: string; out block: TArrayValues): Boolean; virtual;
     procedure SpillPut(const key: string; const block: TArrayValues); virtual;
@@ -280,6 +288,8 @@ function ArgNumber(node: TNode; src: TCellSource; out d: Double; out bad: TValue
 function ArgString(node: TNode; src: TCellSource; out s: string; out bad: TValue): Boolean;
 { the rectangle an argument stands for: a range, a single cell or a range name }
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+{ is node a range written in the formula itself (not one worked out, as by OFFSET or INDIRECT) }
+function IsPlainRange(node: TNode): Boolean;
 { an argument written as nothing, as in OFFSET(A1;1;0;;2) }
 function IsOmitted(node: TNode): Boolean;
 { a single cell named alone, as A1 }
@@ -1814,6 +1824,27 @@ end;
 function IsCellRef(node: TNode): Boolean;
 begin
   Result := node is TRefNode;
+end;
+
+
+function TCellSource.Remembered(const key: string): TObject;
+begin
+  Result := nil;
+end;
+
+function TCellSource.Remember(const key: string; what: TObject): Boolean;
+begin
+  Result := False;
+end;
+
+function TCellSource.SheetKey: Integer;
+begin
+  Result := Active;
+end;
+
+function IsPlainRange(node: TNode): Boolean;
+begin
+  Result := node is TRangeNode;
 end;
 
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
