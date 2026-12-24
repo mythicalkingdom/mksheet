@@ -70,6 +70,13 @@ begin
     s.Captured.V := b.V;
     s.CapturedOk := True;
   end;
+  if (s.WantDepth > 0) and (s.Depth = s.WantDepth) then
+  begin
+    s.Got.Rows := b.Rows;
+    s.Got.Cols := b.Cols;
+    s.Got.V := b.V;
+    s.GotOk := True;
+  end;
   if not s.ArrayMode then
     Result := b.V[0]
   else

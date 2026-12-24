@@ -1152,6 +1152,25 @@ begin
   Inc(lay.TablesVersion);
 end;
 
+{ cells a formula spilled into, copied without that formula, are copied as what they show }
+procedure SpillAsValues(sh: TSheet; const g: TRange; var snap: TSnapArray);
+var
+  r, c, i: Integer;
+  cell: TCell;
+  a: TArrayPlace;
+begin
+  i := -1;
+  for r := g.R1 to g.R2 do
+    for c := g.C1 to g.C2 do
+    begin
+      Inc(i);
+      cell := sh.Find(r, c);
+      if not ArrayOf(cell, a) or not a.Spill or ((r - a.Row >= g.R1) and (c - a.Col >= g.C1)) then continue;
+      snap[i].Raw := ValueRaw(cell.Val);
+      snap[i].Formula := nil;
+    end;
+end;
+
 function CopyRange(sh: TSheet; const src, dst: TRange): string;
 var
   h, w, tr, tc, i, j, k, nr, nc, rowsT, colsT: Integer;
@@ -1195,6 +1214,7 @@ begin
     end;
 
   Snapshot(sh, src, snap);
+  SpillAsValues(sh, src, snap);
   m := TCopyMapper.Create;
   try
     { compute everything before writing: the target may overlap the source }

@@ -881,6 +881,12 @@ var
         if (arr.Row > 0) or (arr.Col > 0) then exit('<c r="' + ref + '"' + sattr + t + '>' + v + '</c>');
         f := ref;
         if (arr.Rows > 1) or (arr.Cols > 1) then f := ref + ':' + ColLetters(cc + arr.Cols - 1) + IntToStr(rr + arr.Rows - 1);
+        if arr.Spill then
+        begin
+          { a dynamic array, so that Excel lets it change size too; there is no cached form of #SPILL! }
+          if (val.Kind = vkErr) and (val.ErrCode = ecSpill) then v := '<v>#VALUE!</v>';
+          sattr := sattr + ' cm="1"';
+        end;
         exit('<c r="' + ref + '"' + sattr + t + '><f t="array" ref="' + f + '">' + XmlEsc(NumberLinks(OpenToExcelFormula(arr.Text))) +
           '</f>' + v + '</c>');
       end;
@@ -1130,6 +1136,28 @@ begin
     NsRel + '" r:id="rId1"><sheetNames>' + names + '</sheetNames><sheetDataSet>' + data + '</sheetDataSet></externalBook></externalLink>';
 end;
 
+const
+  { says which array formulas (cm="1") may change size }
+  DynamicArrayMeta = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10 +
+    '<metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray">' +
+    '<metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes>' +
+    '<futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata>' +
+    '<cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>';
+
+procedure NoteSpill(cell: TCell; data: Pointer);
+begin
+  if (cell.Formula <> nil) and cell.Formula.IsSpill then PBoolean(data)^ := True;
+end;
+
+function HasSpills(book: TWorkbook): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  if SpillSeen then
+    for i := 0 to book.Count - 1 do book[i].EachCell(@NoteSpill, @Result);
+end;
+
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
   props: string;
@@ -1232,7 +1260,10 @@ begin
       rels := rels + '<Relationship Id="rId' + IntToStr(i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + IntToStr(i + 1) + '.xml"/>';
     end;
     rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-      '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' + MacroRel + '</Relationships>';
+      '<Relationship Id="rId' + IntToStr(book.Count + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' + MacroRel;
+    if HasSpills(book) then
+      rels := rels + '<Relationship Id="rId' + IntToStr(book.Count + 40) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>';
+    rels := rels + '</Relationships>';
     { the pivot tables, each with a cache of its own }
     pivots := 0;
     pcaches := '';
@@ -1360,6 +1391,11 @@ begin
     begin
       ct := ct + '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>';
       AddText('xl/vbaProject.bin', book.Macros);
+    end;
+    if HasSpills(book) then
+    begin
+      ct := ct + '<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/>';
+      AddText('xl/metadata.xml', DynamicArrayMeta);
     end;
     if notes > 0 then ct := ct + '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>';
     props := '';
@@ -2073,7 +2109,7 @@ var
   ref, t, ftext, vtext, fType, si, raw, cached: string;
   r, c, i, k, mn, mx, rr, cc: Integer;
   shared: array of TSharedTexts;
-  arrays: array of record Row, Col: Integer; Text, Ref: string; end;
+  arrays: array of record Row, Col: Integer; Text, Ref: string; Spill: Boolean; end;
   idx: Integer;
   w: Double;
   mp: TShiftMapper;
@@ -2284,8 +2320,10 @@ begin
                   begin
                     Row := rr; Col := cc; Text := Copy(raw, 2, MaxInt);
                     Ref := Attr(f, 'ref');
+                    Spill := Attr(cell, 'cm') <> '';   { a dynamic array: it takes the size of its result }
                   end;
-                  raw := '=ARRAYFORMULA(' + Copy(raw, 2, MaxInt) + ')';
+                  if Attr(cell, 'cm') <> '' then raw := '=SPILLFORMULA(' + Copy(raw, 2, MaxInt) + ')'
+                  else raw := '=ARRAYFORMULA(' + Copy(raw, 2, MaxInt) + ')';
                 end;
               end;
               if raw <> '' then
@@ -2319,7 +2357,7 @@ begin
       { only when the formula could be read, and no monstrous block }
       if (sh.Find(Row, Col) = nil) or (sh.Find(Row, Col).Formula = nil) or (r > MaxRow) or (c > MaxCol) or
          (Int64(r - Row + 1) * (c - Col + 1) > 100000) or ((r = Row) and (c = Col)) then continue;
-      PutArray(sh, Row, Col, r - Row + 1, c - Col + 1, Text);
+      PutArray(sh, Row, Col, r - Row + 1, c - Col + 1, Text, Spill);
     end;
   n := Child(root, 'mergeCells');
   if n <> nil then

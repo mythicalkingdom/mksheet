@@ -585,6 +585,54 @@ begin
   end;
 end;
 
+{ SPILLFORMULA(expression) and SPILLFORMULA(expression; rows; columns; row; column): like ARRAYFORMULA, for a block that
+  is made again when the result changes size.  Rows of 0: something is in the way of it }
+function FnSpillFormula(const a: TNodeArray; s: TCellSource): TValue;
+var
+  row, col, wasWant: Integer;
+  wasArray: Boolean;
+  v: TValue;
+  key: string;
+  block: TArrayValues;
+  function Element: TValue;
+  begin
+    if (block.Rows = 1) and (block.Cols = 1) then Result := block.V[0]
+    else if (row >= block.Rows) or (col >= block.Cols) then Result := NAValue
+    else Result := block.V[row * block.Cols + col];
+    if Result.IsEmpty then Result := NumValue(0);
+  end;
+begin
+  SpillSeen := True;
+  row := 0;
+  col := 0;
+  if Length(a) = 5 then
+  begin
+    v := a[1].Eval(s);
+    if (v.Kind = vkNum) and (v.Num = 0) then exit(ErrValueOf(ecSpill));
+    v := a[3].Eval(s); if v.Kind = vkNum then row := Trunc(v.Num);
+    v := a[4].Eval(s); if v.Kind = vkNum then col := Trunc(v.Num);
+  end;
+  if not GivesBlock(a[0]) then exit(FnArrayFormula(a, s));
+  { the whole block is worked out once for all its cells }
+  key := IntToStr(s.AtRow - row) + ',' + IntToStr(s.AtCol - col) + ' ' + a[0].ToText;
+  if s.SpillGet(key, block) then exit(Element);
+  wasArray := s.ArrayMode; wasWant := s.WantDepth;
+  s.ArrayMode := False;
+  s.GotOk := False;
+  s.WantDepth := s.Depth + 1;
+  Result := a[0].Eval(s);
+  s.ArrayMode := wasArray; s.WantDepth := wasWant;
+  if not s.GotOk then
+  begin
+    if (row > 0) or (col > 0) then Result := NAValue;
+    exit;
+  end;
+  s.GotOk := False;
+  block := s.Got;
+  s.SpillPut(key, block);
+  Result := Element;
+end;
+
 { SUMPRODUCT: each argument is worked out once for every cell of the ranges in it, so that conditions such as
   (A2:A9="x")*B2:B9 work.  Text counts as 0, and so does a truth value that no arithmetic has touched, as in Excel. }
 function FnSumProduct(const a: TNodeArray; s: TCellSource): TValue;
@@ -2019,6 +2067,7 @@ initialization
   RegisterOFFunc('AVERAGEIFS', 3, 255, @FnAverageIfs);
   RegisterOFFunc('SUMPRODUCT', 1, 255, @FnSumProduct);
   RegisterOFFunc('ARRAYFORMULA', 1, 5, @FnArrayFormula);
+  RegisterOFFunc('SPILLFORMULA', 1, 5, @FnSpillFormula);
   RegisterOFFunc('SUBTOTAL', 2, 255, @FnSubtotal);
   RegisterOFFunc('XLOOKUP', 3, 6, @FnXLookup);
   RegisterOFFunc('VLOOKUP', 3, 4, @FnVLookup);

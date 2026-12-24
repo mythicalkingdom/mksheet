@@ -94,6 +94,10 @@ type
     { set to have the next function that gives a block hand all of it over, not one element }
     Capture, CapturedOk: Boolean;
     Captured: TArrayValues;
+    { how deep in functions the one being worked out is; the block the function at WantDepth gives is kept in Got }
+    Depth, WantDepth: Integer;
+    GotOk: Boolean;
+    Got: TArrayValues;
     Active: Integer;
     { the cell of the formula being worked out, for Table1[@Column] }
     AtRow, AtCol: Integer;
@@ -103,6 +107,9 @@ type
     ArrayMode, ArrBad: Boolean;
     ArrRow, ArrCol, ArrRows, ArrCols: Integer;
     { for SUBTOTAL: 0 the row shows, 1 the filter leaves it out, 2 it is hidden otherwise }
+    { blocks of spilled formulas already worked out in this calculation }
+    function SpillGet(const key: string; out block: TArrayValues): Boolean; virtual;
+    procedure SpillPut(const key: string; const block: TArrayValues); virtual;
     function RowState(r: Integer): Integer; virtual;
     function IsSubtotal(r, c: Integer): Boolean; virtual;
     function CellValue(r, c: Integer): TValue; virtual; abstract;
@@ -189,6 +196,12 @@ type
     function Reference(src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
     { True when this is =ARRAYFORMULA(...): the block and the cell's place in it, and the expression }
     function ArrayParts(out rows, cols, row, col: Integer; out text, fileText_: string): Boolean;
+    { =SPILLFORMULA(...): a block that takes the size of its result }
+    function IsSpill: Boolean;
+    { typed with spilling on, would this formula be one that spills }
+    function CanSpill: Boolean;
+    { the size of the block the expression of a spill formula gives now }
+    procedure SpillSize(src: TCellSource; out rows, cols: Integer);
     { canonical text with every reference run through the mapper }
     function MappedText(m: TRefMapper): string;
     procedure Emit(w: TRpnWriter);          { the formula as RPN, ending without a return }
@@ -203,7 +216,7 @@ type
 
 const
   { the errors a formula may hold; a typed array, as a bare list cuts each name to the first one's length }
-  ErrorNames: array[0..6] of string = ('#REF!', '#N/A', '#VALUE!', '#DIV/0!', '#NAME?', '#NUM!', '#NULL!');
+  ErrorNames: array[0..7] of string = ('#REF!', '#N/A', '#VALUE!', '#DIV/0!', '#NAME?', '#NUM!', '#NULL!', '#SPILL!');
 
 function NumValue(d: Double): TValue;
 function StrValue(const s: string): TValue;
@@ -216,6 +229,7 @@ const
   ecGeneric = 0;      { ERR in Release 2, #VALUE! in OpenFormula }
   ecDiv0 = 1;         { #DIV/0! }
   ecRef = 2;          { #REF! }
+  ecSpill = 7;
   ecName = 3;         { #NAME? }
   ecNum = 4;          { #NUM! }
 function NAValue: TValue;
@@ -315,6 +329,13 @@ function NumToRaw(d: Double): string;
 
 { Compile a formula.  errPos is the 1-based byte position of the problem. }
 function CompileFormula(const text: string; out f: TFormula; out errPos: Integer): Boolean;
+
+var
+  { set once a spilling formula has been read: there is something to look for after a calculation }
+  SpillSeen: Boolean;
+
+{ is the node a function whose result is a block of values }
+function GivesBlock(node: TNode): Boolean;
 
 implementation
 
@@ -512,6 +533,7 @@ begin
     ecRef: Result := '#REF!';
     ecName: Result := '#NAME?';
     ecNum: Result := '#NUM!';
+    ecSpill: Result := '#SPILL!';
   else
     Result := '#VALUE!';
   end;
@@ -622,6 +644,7 @@ begin
   else if Name = '#DIV/0!' then Result := ErrValueOf(ecDiv0)
   else if Name = '#NAME?' then Result := ErrValueOf(ecName)
   else if Name = '#NUM!' then Result := ErrValueOf(ecNum)
+  else if Name = '#SPILL!' then Result := ErrValueOf(ecSpill)
   else Result := ErrValue;
 end;
 
@@ -807,7 +830,6 @@ begin
   end;
 end;
 
-function GivesBlock(node: TNode): Boolean; forward;
 
 { does an array take part in the expression: one written out, or one a function makes }
 function HasArray(node: TNode): Boolean;
@@ -1172,6 +1194,7 @@ begin
   src.Active := 0;
   inArray := src.ArrayMode;
   written := False;
+  Inc(src.Depth);
   { ROWS and COLUMNS take an array written out too }
   if TakesArrays(Funcs[Def].OFName) or (Funcs[Def].OFName = 'ROWS') or (Funcs[Def].OFName = 'COLUMNS') then
     for i := 0 to High(Args) do
@@ -1210,6 +1233,7 @@ begin
   end
   else
     Result := Funcs[Def].Proc(Args, src);
+  Dec(src.Depth);
   src.Active := old;
   if Funcs[Def].Bool and (FormulaDialect = fdOpen) and (Result.Kind = vkNum) then Result.IsBool := True;
 end;
@@ -1357,6 +1381,16 @@ procedure TCellSource.Extent(out lastRow, lastCol: Integer);
 begin
   lastRow := MaxRow;
   lastCol := MaxCol;
+end;
+
+function TCellSource.SpillGet(const key: string; out block: TArrayValues): Boolean;
+begin
+  block := Default(TArrayValues);
+  Result := False;
+end;
+
+procedure TCellSource.SpillPut(const key: string; const block: TArrayValues);
+begin
 end;
 
 function TCellSource.RowState(r: Integer): Integer;
@@ -1615,7 +1649,7 @@ begin
   rows := 1; cols := 1; row := 0; col := 0; text := ''; fileText_ := '';
   if not (FRoot is TFuncNode) then exit(False);
   f := TFuncNode(FRoot);
-  if Funcs[f.Def].OFName <> 'ARRAYFORMULA' then exit(False);
+  if (Funcs[f.Def].OFName <> 'ARRAYFORMULA') and (Funcs[f.Def].OFName <> 'SPILLFORMULA') then exit(False);
   if Length(f.Args) = 5 then
   begin
     rows := StrToIntDef(f.Args[1].ToText, 1);
@@ -1635,6 +1669,52 @@ begin
     FormulaDialect := oldD;
   end;
   Result := True;
+end;
+
+function TFormula.IsSpill: Boolean;
+begin
+  Result := (FRoot is TFuncNode) and (Funcs[TFuncNode(FRoot).Def].OFName = 'SPILLFORMULA');
+end;
+
+function TFormula.CanSpill: Boolean;
+begin
+  Result := GivesBlock(FRoot) or (((FRoot is TBinaryNode) or (FRoot is TUnaryNode) or (FRoot is TParenNode)) and HasArray(FRoot));
+end;
+
+procedure TFormula.SpillSize(src: TCellSource; out rows, cols: Integer);
+var
+  e: TNode;
+  wasArray, wasBad: Boolean;
+  wasRow, wasCol, wasRows, wasCols, wasWant: Integer;
+begin
+  rows := 1; cols := 1;
+  if not IsSpill then exit;
+  e := TFuncNode(FRoot).Args[0];
+  wasArray := src.ArrayMode; wasBad := src.ArrBad; wasWant := src.WantDepth;
+  wasRow := src.ArrRow; wasCol := src.ArrCol; wasRows := src.ArrRows; wasCols := src.ArrCols;
+  try
+    src.ArrBad := False;
+    src.ArrRow := 0; src.ArrCol := 0; src.ArrRows := 0; src.ArrCols := 0;
+    src.GotOk := False;
+    if GivesBlock(e) then
+    begin
+      src.ArrayMode := False;
+      src.WantDepth := src.Depth + 1;
+      e.Eval(src);
+      if src.GotOk then begin rows := src.Got.Rows; cols := src.Got.Cols; end;
+    end
+    else
+    begin
+      src.ArrayMode := True;
+      e.Eval(src);
+      if src.ArrRows > 1 then rows := src.ArrRows;
+      if src.ArrCols > 1 then cols := src.ArrCols;
+    end;
+  finally
+    src.WantDepth := wasWant; src.GotOk := False;
+    src.ArrayMode := wasArray; src.ArrBad := wasBad;
+    src.ArrRow := wasRow; src.ArrCol := wasCol; src.ArrRows := wasRows; src.ArrCols := wasCols;
+  end;
 end;
 
 function TFormula.Refresh: string;

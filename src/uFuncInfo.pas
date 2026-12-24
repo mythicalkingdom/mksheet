@@ -49,7 +49,7 @@ const
   Cats: array[0..10] of string = ('Math', 'Trigonometry', 'Statistics', 'Logical', 'Text', 'Date and Time',
     'Lookup and Reference', 'Information', 'Financial', 'Database', 'Engineering');
 
-  Table: array[0..434] of string = (
+  Table: array[0..435] of string = (
     'LET|Logical|name1;value1;calculation|Gives names to values used in a calculation',
     'TEXTSPLIT|Text|text;column delimiter;row delimiter;ignore empty;match mode;pad|Splits text into cells',
     'EXPAND|Lookup and Reference|array;rows;columns;pad|Makes a block bigger',
@@ -293,6 +293,7 @@ const
     'OFFSET|Lookup and Reference|reference;rows;columns;height;width|The cells some rows and columns from a reference',
     'INDIRECT|Lookup and Reference|text;a1_style|The cells a text names',
     'ADDRESS|Lookup and Reference|row;column;kind;a1_style;sheet|The text of a cell address',
+    'SPILLFORMULA|Math|expression;rows;columns;row;column|A result that fills as many cells as it needs (what FILTER and SORT are typed as when spilling is on)',
     'ARRAYFORMULA|Math|expression;rows;columns;row;column|The expression with its ranges taken cell by cell (Ctrl+Shift+Enter)',
     'AGGREGATE|Math|function;options;range;k|A total that can leave out errors and hidden rows',
     'DSUM|Database|database;field;criteria|The sum of a column over the rows that meet the criteria',

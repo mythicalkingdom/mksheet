@@ -28,7 +28,7 @@ unit uCalc;
 
 interface
 
-uses Classes, uSheet, uFormula, uDepGraph, uWorkbook;
+uses Classes, uSheet, uFormula, uDepGraph, uWorkbook, uLimits;
 
 type
   TCalc = class
@@ -46,6 +46,7 @@ type
     FGraphValid: Boolean;
     FNamesVer: Cardinal;
     procedure Evaluate(sheet: TSheet; cell: TCell);
+    procedure RunSpill;
     function Pending: Boolean;
     function AnyAllChanged: Boolean;
     procedure ClearLogs;
@@ -78,14 +79,21 @@ type
 
 implementation
 
-uses SysUtils, Math, Generics.Collections, uFuncLib, uCellFmt, uFilter, uTable, uStyles, uPivot;
+uses SysUtils, Math, Generics.Collections, uFuncLib, uCellFmt, uFilter, uTable, uStyles, uPivot, uArray;
 
 type
+  TSpillCache = specialize TDictionary<string, TArrayValues>;
+
   TCalcSource = class(TCellSource)
   private
     FCalc: TCalc;
     FHome: TSheet;
   public
+    Spilled: TSpillCache;
+    destructor Destroy; override;
+    function SpillGet(const key: string; out block: TArrayValues): Boolean; override;
+    procedure SpillPut(const key: string; const block: TArrayValues); override;
+    procedure SpillForget;
     constructor Create(ACalc: TCalc; ASheet: TSheet);
     function Cur: TSheet;
     property Home: TSheet read FHome write FHome;
@@ -113,6 +121,28 @@ begin
   inherited Create;
   FCalc := ACalc;
   FHome := ASheet;
+  Spilled := TSpillCache.Create;
+end;
+
+destructor TCalcSource.Destroy;
+begin
+  Spilled.Free;
+  inherited Destroy;
+end;
+
+function TCalcSource.SpillGet(const key: string; out block: TArrayValues): Boolean;
+begin
+  Result := Spilled.TryGetValue(IntToStr(Cur.SheetId) + '!' + key, block);
+end;
+
+procedure TCalcSource.SpillPut(const key: string; const block: TArrayValues);
+begin
+  Spilled.AddOrSetValue(IntToStr(Cur.SheetId) + '!' + key, block);
+end;
+
+procedure TCalcSource.SpillForget;
+begin
+  Spilled.Clear;
 end;
 
 function TCalcSource.Cur: TSheet;
@@ -587,6 +617,7 @@ end;
 
 function TCalc.EvalFormula(f: TFormula): TValue;
 begin
+  TCalcSource(FSource).SpillForget;
   { what a macro or a prompt sees is up to date, unless the worksheet is in manual mode }
   if (not FSheet.RecalcManual) and Pending then RecalcChanged;
   FNaturalPass := FSheet.RecalcOrder = roNatural;
@@ -664,6 +695,7 @@ begin
   FCircular := False;
   NeedsCalc := False;
   src := TCalcSource(FSource);
+  src.SpillForget;
   cells := TList.Create;
   try
     col.List := cells;
@@ -760,6 +792,7 @@ begin
   NeedsCalc := False;
   FNaturalPass := True;
   src := TCalcSource(FSource);
+  src.SpillForget;
   all := TList.Create;
   cellList := TList.Create;
   sheetList := TList.Create;
@@ -1080,15 +1113,148 @@ begin
   end;
 end;
 
+{ spilled formulas take the size of what they give now: cells are added and taken away, and worked out again }
+procedure TCalc.RunSpill;
+const
+  Most = 100000;                      { cells in one spilled block }
+type
+  TPlace = record Sheet: TSheet; R, C: Integer; end;
+var
+  s, i, turn, h, w, x, y: Integer;
+  sh: TSheet;
+  all: TList;
+  col: TCollect;
+  anchors: array of TPlace;
+  n: Integer;
+  a, b: TArrayPlace;
+  cell, other: TCell;
+  src: TCalcSource;
+  changed, free_, whole: Boolean;
+  journal: TChangeSet;
+  merge: TMerge;
+
+  procedure Wipe(on_: TSheet; row, column: Integer);
+  var
+    x_: TCell;
+    fmt: TCellFormat;
+  begin
+    x_ := on_.Find(row, column);
+    if x_ = nil then exit;
+    fmt := x_.Fmt;
+    on_.Put(row, column, '').Fmt := fmt;
+  end;
+
+  { is the cell part of the block of the anchor at (ar, ac) }
+  function Mine(x_: TCell; ar, ac: Integer; const of_: TArrayPlace): Boolean;
+  var
+    p: TArrayPlace;
+  begin
+    Result := ArrayOf(x_, p) and p.Spill and (p.Text = of_.Text) and (x_.Row - p.Row = ar) and (x_.Col - p.Col = ac) and
+      ((p.Row > 0) or (p.Col > 0));
+  end;
+
+begin
+  if not SpillSeen or FInData then exit;
+  src := TCalcSource(FSource);
+  all := TList.Create;
+  try
+    col.List := all;
+    for turn := 1 to 8 do
+    begin
+      changed := False;
+      for s := 0 to FBook.Count - 1 do
+      begin
+        sh := FBook[s];
+        all.Clear;
+        sh.EachCell(@Collect, @col);
+        all.Sort(@ByRow);
+        n := 0;
+        SetLength(anchors, 0);
+        journal := sh.Journal;
+        sh.Journal := nil;              { what a formula spills is not an edit to take back }
+        try
+          { parts whose formula has gone go too }
+          for i := 0 to all.Count - 1 do
+          begin
+            cell := TCell(all[i]);
+            if not cell.Formula.IsSpill or not ArrayOf(cell, a) then continue;
+            if (a.Row = 0) and (a.Col = 0) then
+            begin
+              if n = Length(anchors) then SetLength(anchors, n * 2 + 8);
+              anchors[n].Sheet := sh; anchors[n].R := cell.Row; anchors[n].C := cell.Col;
+              Inc(n);
+              continue;
+            end;
+            other := sh.Find(cell.Row - a.Row, cell.Col - a.Col);
+            if not ArrayOf(other, b) or not b.Spill or b.Blocked or (b.Row <> 0) or (b.Col <> 0) or (b.Text <> a.Text) or
+               (b.Rows <> a.Rows) or (b.Cols <> a.Cols) then
+            begin
+              Wipe(sh, cell.Row, cell.Col);
+              changed := True;
+            end;
+          end;
+          for i := 0 to n - 1 do
+          begin
+            cell := sh.Find(anchors[i].R, anchors[i].C);
+            if not ArrayOf(cell, a) or not a.Spill then continue;
+            src.Home := sh; src.Active := 0;
+            src.AtRow := cell.Row; src.AtCol := cell.Col;
+            cell.Formula.SpillSize(src, h, w);
+            free_ := (Int64(h) * w <= Most) and (cell.Row + h - 1 <= MaxRow) and (cell.Col + w - 1 <= MaxCol);
+            whole := True;
+            if free_ then
+              for y := 0 to h - 1 do
+                for x := 0 to w - 1 do
+                  if (x > 0) or (y > 0) then
+                  begin
+                    other := sh.Find(cell.Row + y, cell.Col + x);
+                    if (other <> nil) and (other.Raw <> '') then
+                    begin
+                      if not Mine(other, cell.Row, cell.Col, a) then free_ := False
+                      else if not ArrayOf(other, b) or (b.Rows <> h) or (b.Cols <> w) or (b.Row <> y) or (b.Col <> x) then
+                        whole := False;
+                    end
+                    else whole := False;
+                    if free_ and (sh.Layout.MergeAt(cell.Row + y, cell.Col + x, merge)) then free_ := False;
+                  end;
+            if free_ and whole and not a.Blocked and (a.Rows = h) and (a.Cols = w) then continue;
+            if not free_ and a.Blocked then continue;
+            { the old block goes, then the new one is written }
+            for y := 0 to a.Rows - 1 do
+              for x := 0 to a.Cols - 1 do
+                if (x > 0) or (y > 0) then
+                begin
+                  other := sh.Find(cell.Row + y, cell.Col + x);
+                  if (other <> nil) and Mine(other, cell.Row, cell.Col, a) then Wipe(sh, other.Row, other.Col);
+                end;
+            if free_ then PutArray(sh, cell.Row, cell.Col, h, w, a.Text, True)
+            else sh.Put(cell.Row, cell.Col, '=SPILLFORMULA(' + a.Text + ';0;0;0;0)');
+            changed := True;
+          end;
+        finally
+          sh.Journal := journal;
+        end;
+      end;
+      src.Home := FSheet; src.Active := 0;
+      if not changed then break;
+      if FSheet.RecalcOrder = roNatural then RunNatural(False) else RunSweeps;
+    end;
+  finally
+    all.Free;
+  end;
+end;
+
 procedure TCalc.Recalc;
 begin
   if FSheet.RecalcOrder = roNatural then RunNatural(True) else RunSweeps;
+  RunSpill;
   RunData;
 end;
 
 procedure TCalc.RecalcChanged;
 begin
   if FSheet.RecalcOrder = roNatural then RunNatural(False) else RunSweeps;
+  RunSpill;
   RunData;
 end;
 
