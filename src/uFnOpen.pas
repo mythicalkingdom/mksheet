@@ -1874,6 +1874,7 @@ end;
 {$I uFnStat.inc}
 {$I uFnMatrix.inc}
 {$I uFnBond.inc}
+{$I uFnLet.inc}
 
 procedure RegisterExtras;
 begin
@@ -1881,6 +1882,7 @@ begin
   RegisterStatFunctions;
   RegisterMatrixFunctions;
   RegisterBondFunctions;
+  RegisterLetFunctions;
   RegisterOFFunc('AVERAGEIF', 2, 3, @FnAverageIf);
   RegisterOFFunc('LOOKUP', 2, 3, @FnLookup);
   RegisterOFFunc('XMATCH', 2, 4, @FnXMatch);

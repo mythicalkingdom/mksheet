@@ -78,8 +78,18 @@ type
     V: array of TValue;
   end;
 
+  { a name of LET and the cells (or lent block) it stands for }
+  TNameBind = record
+    Name: string;
+    Sheet, R1, C1, R2, C2: Integer;
+  end;
+
   TCellSource = class
   public
+    Binds: array of TNameBind;
+    { set to have the next function that gives a block hand all of it over, not one element }
+    Capture, CapturedOk: Boolean;
+    Captured: TArrayValues;
     Active: Integer;
     { the cell of the formula being worked out, for Table1[@Column] }
     AtRow, AtCol: Integer;
@@ -98,6 +108,11 @@ type
     procedure Extent(out lastRow, lastCol: Integer); virtual;
     { @CELL(attribute, cell) }
     function CellInfo(const attr: string; r, c: Integer): TValue; virtual; abstract;
+    procedure Bind(const name: string; sheet, r1, c1, r2, c2: Integer);
+    { a name of LET first, then a defined one }
+    function FindName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
+    { where the sheet (0: the formula's own; or the one called name) stands, from 1, and how many there are }
+    function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; virtual;
     { the formula a cell holds, '' when it holds none }
     function FormulaText(r, c: Integer): string; virtual;
     { where the cell pointer is, for @CELLPOINTER }
@@ -221,6 +236,8 @@ function ArgString(node: TNode; src: TCellSource; out s: string; out bad: TValue
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
 { an argument written as nothing, as in OFFSET(A1;1;0;;2) }
 function IsOmitted(node: TNode): Boolean;
+{ the name a node is, '' when it is something else }
+function NodeName(node: TNode): string;
 
 { The formula language of the program: the Release 2 one (@SUM(A1..B2), formulas start with
   + - ( @ # $ or a digit) or OpenFormula (=SUM(A1:B2;C3), formulas start with =).  A program
@@ -779,12 +796,14 @@ begin
   end;
 end;
 
-{ does an array written out take part in the expression }
+function GivesBlock(node: TNode): Boolean; forward;
+
+{ does an array take part in the expression: one written out, or one a function makes }
 function HasArray(node: TNode): Boolean;
 var
   i: Integer;
 begin
-  if node is TArrayNode then exit(True);
+  if (node is TArrayNode) or GivesBlock(node) then exit(True);
   if node is TParenNode then exit(HasArray(TParenNode(node).Inner));
   if node is TUnaryNode then exit(HasArray(TUnaryNode(node).Operand));
   if node is TBinaryNode then exit(HasArray(TBinaryNode(node).Left) or HasArray(TBinaryNode(node).Right));
@@ -822,6 +841,11 @@ begin
   Result.B.Sheet := -(k + 1);
   Result.A.Row := 1; Result.A.Col := 1;
   Result.B.Row := a.Rows; Result.B.Col := a.Cols;
+end;
+
+function NodeName(node: TNode): string;
+begin
+  if node is TNameNode then Result := TNameNode(node).Name else Result := '';
 end;
 
 function TParenNode.Eval(src: TCellSource): TValue;
@@ -1034,6 +1058,14 @@ begin
   Result := -1;
 end;
 
+{ a call of a function whose result is a block of its own making }
+function GivesBlock(node: TNode): Boolean;
+begin
+  Result := (node is TFuncNode) and (Pos(' ' + Funcs[TFuncNode(node).Def].OFName + ' ', ' SEQUENCE SORT SORTBY UNIQUE FILTER ' +
+    'TRANSPOSE TEXTSPLIT VSTACK HSTACK TAKE DROP CHOOSECOLS CHOOSEROWS TOCOL TOROW MMULT MINVERSE MUNIT LINEST LOGEST ' +
+    'TREND GROWTH FREQUENCY MODE.MULT WRAPROWS WRAPCOLS EXPAND ') > 0);
+end;
+
 { functions that take a whole array, not one element of it }
 function TakesArrays(const ofName: string): Boolean;
 const
@@ -1043,9 +1075,21 @@ const
     'AVERAGEIF SLOPE INTERCEPT CORREL PEARSON RSQ STEYX COVAR COVARIANCE.P COVARIANCE.S FORECAST FORECAST.LINEAR SUMX2MY2 SUMX2PY2 ' +
     'SUMXMY2 GEOMEAN HARMEAN AVEDEV DEVSQ TRIMMEAN MIRR ' +
     'Z.TEST ZTEST T.TEST TTEST F.TEST FTEST CHISQ.TEST CHITEST PERCENTRANK PERCENTRANK.INC PERCENTRANK.EXC PROB VARA VARPA ' +
-    'STDEVA STDEVPA MULTINOMIAL SERIESSUM FVSCHEDULE ';
+    'STDEVA STDEVPA MULTINOMIAL SERIESSUM FVSCHEDULE MODE.SNGL MODE.MULT GCD LCM KURT SKEW SKEW.P ';
 begin
   Result := (ofName <> '') and (Pos(' ' + ofName + ' ', Names) > 0);
+end;
+
+{ a range that stands for the block Arrays[k] }
+function RangeOfLent(k, rows, cols: Integer): TRangeNode;
+begin
+  Result := TRangeNode.Create;
+  Result.A := TRefNode.Create;
+  Result.B := TRefNode.Create;
+  Result.A.Sheet := -(k + 1);
+  Result.B.Sheet := -(k + 1);
+  Result.A.Row := 1; Result.A.Col := 1;
+  Result.B.Row := rows; Result.B.Col := cols;
 end;
 
 { inside an array formula: when node is an expression over ranges, all its elements are worked out and a range standing
@@ -1059,6 +1103,22 @@ begin
   Result := nil;
   if (node is TRangeNode) or (node is TRefNode) or (node is TNameNode) then exit;
   if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) then exit;
+  if GivesBlock(node) then
+  begin
+    { worked out once, not once for every element }
+    src.Capture := True;
+    src.CapturedOk := False;
+    first := node.Eval(src);
+    src.Capture := False;
+    if src.CapturedOk then
+    begin
+      src.CapturedOk := False;
+      k := Length(src.Arrays);
+      SetLength(src.Arrays, k + 1);
+      src.Arrays[k] := src.Captured;
+      exit(RangeOfLent(k, src.Captured.Rows, src.Captured.Cols));
+    end;
+  end;
   oldRow := src.ArrRow; oldCol := src.ArrCol; oldRows := src.ArrRows; oldCols := src.ArrCols; oldBad := src.ArrBad;
   try
     src.ArrRow := 0; src.ArrCol := 0; src.ArrRows := 0; src.ArrCols := 0; src.ArrBad := False;
@@ -1084,13 +1144,7 @@ begin
           src.Arrays[k].V[r * w + c] := first;
         end;
       end;
-    Result := TRangeNode.Create;
-    Result.A := TRefNode.Create;
-    Result.B := TRefNode.Create;
-    Result.A.Sheet := -(k + 1);
-    Result.B.Sheet := -(k + 1);
-    Result.A.Row := 1; Result.A.Col := 1;
-    Result.B.Row := h; Result.B.Col := w;
+    Result := RangeOfLent(k, h, w);
   finally
     src.ArrRow := oldRow; src.ArrCol := oldCol; src.ArrRows := oldRows; src.ArrCols := oldCols; src.ArrBad := oldBad;
   end;
@@ -1156,7 +1210,7 @@ const
     'RANK.EQ RANK.AVG CEILING FLOOR CEILING.MATH FLOOR.MATH XMATCH TEXTBEFORE TEXTAFTER AGGREGATE PERCENTILE.EXC ' +
     'QUARTILE.EXC MODE.SNGL NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV CONFIDENCE.NORM SKEW.P ' +
     'BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE BINOM.INV CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT ' +
-    'SORT SORTBY UNIQUE FILTER SEQUENCE VSTACK HSTACK TAKE DROP CHOOSECOLS CHOOSEROWS TOCOL TOROW ' +
+    'SORT SORTBY UNIQUE FILTER SEQUENCE VSTACK HSTACK TAKE DROP CHOOSECOLS CHOOSEROWS TOCOL TOROW LET TEXTSPLIT EXPAND WRAPROWS WRAPCOLS VALUETOTEXT ARRAYTOTEXT ENCODEURL MODE.MULT CEILING.PRECISE FLOOR.PRECISE ISO.CEILING ' +
     'CHISQ.TEST CONFIDENCE.T ERF.PRECISE ERFC.PRECISE EXPON.DIST F.DIST F.DIST.RT F.INV ' +
     'F.INV.RT F.TEST GAMMA.DIST GAMMA.INV GAMMALN.PRECISE HYPGEOM.DIST LOGNORM.DIST ' +
     'LOGNORM.INV NEGBINOM.DIST PERCENTRANK.EXC PERCENTRANK.INC POISSON.DIST ' +
@@ -1198,6 +1252,40 @@ begin
   Result := Result + ')';
 end;
 
+
+procedure TCellSource.Bind(const name: string; sheet, r1, c1, r2, c2: Integer);
+var
+  n: Integer;
+begin
+  n := Length(Binds);
+  SetLength(Binds, n + 1);
+  Binds[n].Name := name;
+  Binds[n].Sheet := sheet;
+  Binds[n].R1 := r1;
+  Binds[n].C1 := c1;
+  Binds[n].R2 := r2;
+  Binds[n].C2 := c2;
+end;
+
+function TCellSource.FindName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
+var
+  i: Integer;
+begin
+  for i := High(Binds) downto 0 do
+    if SameText(Binds[i].Name, name) then
+    begin
+      Active := Binds[i].Sheet;
+      r1 := Binds[i].R1; c1 := Binds[i].C1; r2 := Binds[i].R2; c2 := Binds[i].C2;
+      exit(True);
+    end;
+  Result := LookupName(name, r1, c1, r2, c2);
+end;
+
+function TCellSource.SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer;
+begin
+  count := 1;
+  if name = '' then Result := 1 else Result := 0;
+end;
 
 function TCellSource.FormulaText(r, c: Integer): string;
 begin
@@ -1353,7 +1441,7 @@ begin
     Result := True;
   end
   else if node is TNameNode then
-    Result := src.LookupName(TNameNode(node).Name, r1, c1, r2, c2)
+    Result := src.FindName(TNameNode(node).Name, r1, c1, r2, c2)
   else if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) then
     Result := Funcs[TFuncNode(node).Def].Ref(TFuncNode(node).Args, src, r1, c1, r2, c2);
 end;
@@ -1405,7 +1493,7 @@ var
 begin
   old := src.Active;
   src.Active := 0;
-  if not src.LookupName(Name, r1, c1, r2, c2) then Result := ErrValueOf(ecName)
+  if not src.FindName(Name, r1, c1, r2, c2) then Result := ErrValueOf(ecName)
   else if (r1 = r2) and (c1 = c2) then
     Result := src.CellValue(r1, c1)
   else if src.ArrayMode then

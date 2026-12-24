@@ -129,7 +129,7 @@ begin
 end;
 
 const
-  NewerFunctions = ' XMATCH TEXTBEFORE TEXTAFTER UNICODE UNICHAR COVARIANCE.P COVARIANCE.S FORECAST.LINEAR XLOOKUP IFS SWITCH IFNA MAXIFS MINIFS TEXTJOIN CONCAT DAYS ISOWEEKNUM STDEV.S STDEV.P VAR.S VAR.P ' +
+  NewerFunctions = ' LET TEXTSPLIT EXPAND WRAPROWS WRAPCOLS VALUETOTEXT ARRAYTOTEXT ENCODEURL MODE.MULT CEILING.PRECISE FLOOR.PRECISE ISO.CEILING SHEET SHEETS XMATCH TEXTBEFORE TEXTAFTER UNICODE UNICHAR COVARIANCE.P COVARIANCE.S FORECAST.LINEAR XLOOKUP IFS SWITCH IFNA MAXIFS MINIFS TEXTJOIN CONCAT DAYS ISOWEEKNUM STDEV.S STDEV.P VAR.S VAR.P ' +
     'PERCENTILE.INC QUARTILE.INC RANK.EQ RANK.AVG CEILING.MATH FLOOR.MATH AGGREGATE PERCENTILE.EXC QUARTILE.EXC MODE.SNGL ' +
     'NETWORKDAYS.INTL WORKDAY.INTL NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV CONFIDENCE.NORM PHI GAUSS SKEW.P BASE DECIMAL ARABIC ' +
     'BITAND BITOR BITXOR BITLSHIFT BITRSHIFT NUMBERVALUE ' +
@@ -270,9 +270,92 @@ begin
   end;
 end;
 
+{ puts the mark Excel wants on the names a LET defines, everywhere they are used }
+function MarkLetNames(const f: string): string;
+var
+  names: string;
+  i, j, k, depth, arg, start: Integer;
+  w: string;
+
+  function WordAt(p: Integer; out w_: string): Integer;
+  begin
+    Result := p;
+    while (Result <= Length(f)) and (f[Result] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.']) do Inc(Result);
+    w_ := Copy(f, p, Result - p);
+  end;
+
+  function PastString(p: Integer): Integer;
+  var
+    q: Char;
+  begin
+    q := f[p];
+    Result := p + 1;
+    while (Result <= Length(f)) and (f[Result] <> q) do Inc(Result);
+    Inc(Result);
+  end;
+
+begin
+  names := ' ';
+  i := 1;
+  while i <= Length(f) do
+    if f[i] in ['"', ''''] then i := PastString(i)
+    else if f[i] in ['A'..'Z', 'a'..'z', '_'] then
+    begin
+      j := WordAt(i, w);
+      if (SameText(w, 'LET') or SameText(w, '_xlfn.LET')) and (j <= Length(f)) and (f[j] = '(') then
+      begin
+        { the 1st, 3rd, 5th ... arguments are names, but not the last }
+        depth := 0;
+        arg := 0;
+        start := j + 1;
+        k := j;
+        while k <= Length(f) do
+        begin
+          if f[k] in ['"', ''''] then begin k := PastString(k); continue; end;
+          if f[k] in ['(', '{', '['] then Inc(depth)
+          else if f[k] in [')', '}', ']'] then Dec(depth);
+          if (depth = 1) and (f[k] in [';', ',']) then
+          begin
+            if not Odd(arg) then names := names + LowerCase(Trim(Copy(f, start, k - start))) + ' ';
+            Inc(arg);
+            start := k + 1;
+          end;
+          if depth = 0 then break;
+          Inc(k);
+        end;
+      end;
+      i := j;
+    end
+    else Inc(i);
+  if names = ' ' then exit(f);
+  Result := '';
+  i := 1;
+  while i <= Length(f) do
+    if f[i] in ['"', ''''] then
+    begin
+      j := PastString(i);
+      Result := Result + Copy(f, i, j - i);
+      i := j;
+    end
+    else if f[i] in ['A'..'Z', 'a'..'z', '_'] then
+    begin
+      j := WordAt(i, w);
+      if (Pos(' ' + LowerCase(w) + ' ', names) > 0) and not ((j <= Length(f)) and (f[j] in ['(', '!'])) then
+        Result := Result + '_xlpm.';
+      Result := Result + w;
+      i := j;
+    end
+    else
+    begin
+      Result := Result + f[i];
+      Inc(i);
+    end;
+end;
+
 function OpenToExcelFormula(const f: string): string;
 begin
   Result := Translate(f, True);
+  if Pos('LET(', UpperCase(f)) > 0 then Result := MarkLetNames(Result);
 end;
 
 { ---- other workbooks: an Excel formula names them by number, [1]Sheet1!A1 }
@@ -373,7 +456,8 @@ end;
 
 function ExcelToOpenFormula(const f: string): string;
 begin
-  Result := Translate(f, False);
+  { the names of LET are marked in a file }
+  Result := Translate(StringReplace(f, '_xlpm.', '', [rfReplaceAll]), False);
 end;
 
 { ------------------------------------------------------------------ cell addresses }

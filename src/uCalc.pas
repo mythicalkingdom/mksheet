@@ -93,6 +93,7 @@ type
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
     function FormulaText(r, c: Integer): string; override;
+    function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; override;
     procedure PointerCell(out r, c: Integer); override;
     procedure Accumulate(r1, c1, r2, c2: Integer; acc: TAccumulator); override;
   end;
@@ -192,6 +193,18 @@ begin
     if found = FHome then Active := 0 else Active := found.SheetId;
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
   end;
+end;
+
+function TCalcSource.SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer;
+var
+  sh: TSheet;
+begin
+  count := FCalc.FBook.Count;
+  if name <> '' then sh := FCalc.FBook.Find(name)
+  else if sheet > 0 then sh := FCalc.FBook.ById(sheet)
+  else sh := FHome;
+  if sh = nil then exit(0);
+  Result := FCalc.FBook.IndexOf(sh) + 1;
 end;
 
 { of all the sheets alike, so that columns of two sheets set against each other come out the same length }

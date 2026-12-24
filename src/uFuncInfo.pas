@@ -49,7 +49,27 @@ const
   Cats: array[0..10] of string = ('Math', 'Trigonometry', 'Statistics', 'Logical', 'Text', 'Date and Time',
     'Lookup and Reference', 'Information', 'Financial', 'Database', 'Engineering');
 
-  Table: array[0..412] of string = (
+  Table: array[0..432] of string = (
+    'LET|Logical|name1;value1;calculation|Gives names to values used in a calculation',
+    'TEXTSPLIT|Text|text;column delimiter;row delimiter;ignore empty;match mode;pad|Splits text into cells',
+    'EXPAND|Lookup and Reference|array;rows;columns;pad|Makes a block bigger',
+    'WRAPROWS|Lookup and Reference|vector;count;pad|Folds a list into rows',
+    'WRAPCOLS|Lookup and Reference|vector;count;pad|Folds a list into columns',
+    'VALUETOTEXT|Text|value;format|A value as text',
+    'ARRAYTOTEXT|Text|array;format|A block as text',
+    'ENCODEURL|Text|text|Text made safe for a web address',
+    'MODE.MULT|Statistics|number1;number2|Every value that comes most often',
+    'CEILING.PRECISE|Math|number;significance|Rounds up to a multiple',
+    'ISO.CEILING|Math|number;significance|Rounds up to a multiple',
+    'FLOOR.PRECISE|Math|number;significance|Rounds down to a multiple',
+    'BIN2HEX|Engineering|number;places|Binary to hexadecimal',
+    'BIN2OCT|Engineering|number;places|Binary to octal',
+    'HEX2BIN|Engineering|number;places|Hexadecimal to binary',
+    'HEX2OCT|Engineering|number;places|Hexadecimal to octal',
+    'OCT2BIN|Engineering|number;places|Octal to binary',
+    'OCT2HEX|Engineering|number;places|Octal to hexadecimal',
+    'SHEET|Information|reference|The number of a sheet',
+    'SHEETS|Information|reference|How many sheets there are',
     'COUPDAYBS|Financial|settlement;maturity;frequency;basis|Days from the coupon before settlement',
     'COUPDAYS|Financial|settlement;maturity;frequency;basis|Days in the coupon period',
     'COUPDAYSNC|Financial|settlement;maturity;frequency;basis|Days from settlement to the next coupon',

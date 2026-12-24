@@ -63,6 +63,13 @@ end;
 function GiveBlock(s: TCellSource; const b: TBlock): TValue;
 begin
   if (b.Rows < 1) or (b.Cols < 1) then exit(ErrValue);
+  if s.Capture then
+  begin
+    s.Captured.Rows := b.Rows;
+    s.Captured.Cols := b.Cols;
+    s.Captured.V := b.V;
+    s.CapturedOk := True;
+  end;
   if not s.ArrayMode then
     Result := b.V[0]
   else
