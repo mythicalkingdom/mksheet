@@ -87,6 +87,10 @@ type
     { the formula a name stands for, for a formula on that sheet (its own name first); nil when it is none }
     function NamedFormula(sheetId: Integer; const name: string): TFormula;
     procedure ClearKeptNames;
+    { a name for a constant or a calculation, as typed: references without a sheet are those of 'home'.  It takes the
+      place of one of the same name; '' when done, else why not }
+    function SetNamedFormula(const name, typed: string; home: TSheet): string;
+    function DeleteNamedFormula(const name: string): Boolean;
     constructor Create(named: Boolean = True);
     destructor Destroy; override;
     { the entry for a sheet of another file, made when it is new; book may be a path }
@@ -269,6 +273,82 @@ begin
       Result := KeptNames[i].F;
       if KeptNames[i].Sheet <> 0 then exit;
     end;
+end;
+
+type
+  { puts the sheet on every reference that names none }
+  TSheetGiver = class(TRefMapper)
+  public
+    Id: Integer;
+    function Applies(refSheet: Integer): Boolean; override;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+    procedure Resheet(var onSheet: Integer); override;
+  end;
+
+function TSheetGiver.Applies(refSheet: Integer): Boolean;
+begin
+  Result := True;
+end;
+
+function TSheetGiver.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
+begin
+  Result := True;
+end;
+
+procedure TSheetGiver.Resheet(var onSheet: Integer);
+begin
+  if onSheet = 0 then onSheet := Id;
+end;
+
+function TWorkbook.SetNamedFormula(const name, typed: string; home: TSheet): string;
+var
+  f, g: TFormula;
+  at, i: Integer;
+  giver: TSheetGiver;
+  taken: TRange;
+  k: TKeptName;
+begin
+  if not IsValidName(name) then
+    exit('A name has up to 64 letters, digits and underscores, starts with a letter, and is not a cell address');
+  for i := 0 to Count - 1 do
+    if Sheets[i].FindName(name, taken) then exit(UpperCase(name) + ' already names cells');
+  if not CompileFormula(typed, f, at) then exit('That formula cannot be read');
+  giver := TSheetGiver.Create;
+  try
+    giver.Id := home.SheetId;
+    if CompileFormula(f.MappedText(giver), g, at) then
+    begin
+      f.Free;
+      f := g;
+    end;
+  finally
+    giver.Free;
+  end;
+  k := Default(TKeptName);
+  k.Name := name;
+  k.F := f;
+  k.Moved := True;              { the writer makes the file's text from the formula }
+  i := 0;
+  while (i <= High(KeptNames)) and not ((KeptNames[i].Sheet = 0) and SameText(KeptNames[i].Name, name)) do Inc(i);
+  if i > High(KeptNames) then SetLength(KeptNames, i + 1)
+  else KeptNames[i].F.Free;
+  KeptNames[i] := k;
+  Result := '';
+end;
+
+function TWorkbook.DeleteNamedFormula(const name: string): Boolean;
+var
+  i, j: Integer;
+begin
+  for i := 0 to High(KeptNames) do
+    if (KeptNames[i].F <> nil) and SameText(KeptNames[i].Name, name) then
+    begin
+      KeptNames[i].F.Free;
+      for j := i to High(KeptNames) - 1 do KeptNames[j] := KeptNames[j + 1];
+      SetLength(KeptNames, Length(KeptNames) - 1);
+      exit(True);
+    end;
+  Result := False;
 end;
 
 procedure TWorkbook.ClearKeptNames;

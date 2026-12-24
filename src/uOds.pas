@@ -1473,6 +1473,11 @@ var
 begin
   Result := '';
   for i := 0 to book.Count - 1 do Result := Result + NamesXml(book, book[i], book.Names[i], False);
+  { those that stand for a constant or a calculation }
+  for i := 0 to High(book.KeptNames) do
+    if (book.KeptNames[i].F <> nil) and (book.KeptNames[i].Sheet = 0) then
+      Result := Result + '<table:named-expression table:name="' + XmlEsc(book.KeptNames[i].Name) + '" table:base-cell-address="' +
+        OdsAddr(book.Names[0], 1, 1) + '" table:expression="' + XmlEsc('of:' + book.KeptNames[i].F.FileText) + '"/>';
   Result := Wrapped(Result);
 end;
 
@@ -3446,7 +3451,7 @@ end;
 procedure ReadNames(book: TWorkbook; owner: TSheet; list: TDOMNode);
 var
   n: TDOMNode;
-  addr, a, b, sa, sb: string;
+  addr, a, b, sa, sb, expr: string;
   p, r1, c1, r2, c2: Integer;
   sh: TSheet;
 begin
@@ -3454,6 +3459,13 @@ begin
   n := list.FirstChild;
   while n <> nil do
   begin
+    if (owner = nil) and (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'table:named-expression') then
+    begin
+      expr := Attr(n, 'table:expression');
+      if Copy(expr, 1, 3) = 'of:' then Delete(expr, 1, 3);
+      if Copy(expr, 1, 1) <> '=' then expr := '=' + expr;
+      if book.Count > 0 then book.SetNamedFormula(Attr(n, 'table:name'), OurArrays(expr), book[0]);
+    end;
     if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'table:named-range') then
     begin
       addr := Attr(n, 'table:cell-range-address');

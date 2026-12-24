@@ -67,7 +67,11 @@ type
     FKept: TKeptItems;
     FSparks: TSparklineArray;
     FData: TDataTableArray;
-    FNamed: array of string;      { the formulas names stand for, which inserting and deleting move }
+    { the workbook's names that are not cells, with the text of those that stand for formulas: inserting and deleting
+      move those, and they can be made and deleted }
+    FHasNames: Boolean;
+    FWasNames: array of TKeptName;
+    FNamed: array of string;
     FScenarios: TScenarioArray;
     FRangesXml, FIgnoredXml: string;
     FRich: TRichTextArray;
@@ -309,17 +313,18 @@ var
   i, at: Integer;
   f: TFormula;
 begin
-  if not (SheetDirectory is TWorkbook) then exit;
+  if not FHasNames or not (SheetDirectory is TWorkbook) or (TWorkbook(SheetDirectory).IndexOf(sh) < 0) then exit;
   with TWorkbook(SheetDirectory) do
-    for i := 0 to Min(High(FNamed), High(KeptNames)) do
-      if (KeptNames[i].F <> nil) and (FNamed[i] <> '') and (KeptNames[i].F.Text <> FNamed[i]) and
-         CompileFormula(FNamed[i], f, at) then
-      begin
-        KeptNames[i].F.Free;
-        KeptNames[i].F := f;
-        KeptNames[i].Moved := True;
-        Inc(sh.NamesVersion);
-      end;
+  begin
+    ClearKeptNames;
+    SetLength(KeptNames, Length(FWasNames));
+    for i := 0 to High(FWasNames) do
+    begin
+      KeptNames[i] := FWasNames[i];
+      if (FNamed[i] <> '') and CompileFormula(FNamed[i], f, at) then KeptNames[i].F := f;
+    end;
+  end;
+  Inc(sh.NamesVersion);
 end;
 
 procedure TSheetSnap.SaveSettings(sh: TSheet);
@@ -330,13 +335,20 @@ var
   lay: TSheetLayout;
   rows: TIntArray;
 begin
+  FWasNames := nil;
   FNamed := nil;
-  if SheetDirectory is TWorkbook then
+  FHasNames := (SheetDirectory is TWorkbook) and (TWorkbook(SheetDirectory).IndexOf(sh) >= 0);
+  if FHasNames then
     with TWorkbook(SheetDirectory) do
     begin
+      SetLength(FWasNames, Length(KeptNames));
       SetLength(FNamed, Length(KeptNames));
       for i := 0 to High(KeptNames) do
+      begin
+        FWasNames[i] := KeptNames[i];
+        FWasNames[i].F := nil;
         if KeptNames[i].F <> nil then FNamed[i] := KeptNames[i].F.Text;
+      end;
     end;
   lay := sh.Layout;
   FVisibility := lay.Visibility;
