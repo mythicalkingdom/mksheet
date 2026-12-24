@@ -26,6 +26,9 @@ interface
 function FormatByCode(value: Double; const code: string; out color: string): string;
 { the text of a text cell under the code (its 4th section, @ stands for the text) }
 function FormatTextByCode(const text, code: string): string;
+{ the code with one decimal place more (delta 1) or fewer (-1), in every section that shows digits; a code without digits
+  (text, dates) comes back as it is }
+function ChangeDecimals(const code: string; delta: Integer): string;
 { does the code show a date or a time }
 function IsDateCode(const code: string): Boolean;
 { the default text of a number (General) }
@@ -613,6 +616,75 @@ begin
   for i := 0 to High(t) do
     if t[i].Kind = tkText then Result := Result + text
     else if t[i].Kind = tkLit then Result := Result + t[i].S;
+end;
+
+function ChangeDecimals(const code: string; delta: Integer): string;
+var
+  i, start, lastDigit, point, n: Integer;
+  parts: string;
+
+  { one section, code[start..stop] }
+  function Section(const s: string): string;
+  var
+    k: Integer;
+  begin
+    Result := s;
+    lastDigit := 0; point := 0;
+    k := 1;
+    while k <= Length(s) do
+    begin
+      case s[k] of
+        '"': begin repeat Inc(k) until (k > Length(s)) or (s[k] = '"'); end;
+        '\', '_', '*': Inc(k);
+        '[': begin while (k <= Length(s)) and (s[k] <> ']') do Inc(k); end;
+        'E', 'e': if (k < Length(s)) and (s[k + 1] in ['+', '-']) then Break;
+        '0', '#', '?': lastDigit := k;
+        '.': if point = 0 then point := k;
+      end;
+      Inc(k);
+    end;
+    if (lastDigit = 0) and (point = 0) then Exit;
+    if delta > 0 then
+    begin
+      if point = 0 then Insert('.0', Result, lastDigit + 1)
+      else
+      begin
+        n := point;
+        while (n < Length(s)) and (s[n + 1] in ['0', '#', '?']) do Inc(n);
+        if n - point < 30 then Insert('0', Result, n + 1);
+      end;
+    end
+    else if point > 0 then
+    begin
+      n := point;
+      while (n < Length(s)) and (s[n + 1] in ['0', '#', '?']) do Inc(n);
+      if n > point then Delete(Result, n, 1);
+      { the point goes with the last place }
+      if n <= point + 1 then Delete(Result, point, 1);
+    end;
+  end;
+
+begin
+  if IsDateCode(code) or (code = '') or (code = '@') or SameText(code, 'General') then Exit(code);
+  Result := '';
+  start := 1;
+  i := 1;
+  while i <= Length(code) do
+  begin
+    case code[i] of
+      '"': begin repeat Inc(i) until (i > Length(code)) or (code[i] = '"'); end;
+      '\': Inc(i);
+      '[': begin while (i <= Length(code)) and (code[i] <> ']') do Inc(i); end;
+      ';':
+        begin
+          parts := Copy(code, start, i - start);
+          Result := Result + Section(parts) + ';';
+          start := i + 1;
+        end;
+    end;
+    Inc(i);
+  end;
+  Result := Result + Section(Copy(code, start, MaxInt));
 end;
 
 end.
