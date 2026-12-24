@@ -49,7 +49,7 @@ const
   Cats: array[0..10] of string = ('Math', 'Trigonometry', 'Statistics', 'Logical', 'Text', 'Date and Time',
     'Lookup and Reference', 'Information', 'Financial', 'Database', 'Engineering');
 
-  Table: array[0..461] of string = (
+  Table: array[0..463] of string = (
     'COMPLEX|Math|real;imaginary;suffix|A complex number from its two parts, written with i or j',
     'IMREAL|Math|complex|The real part of a complex number',
     'IMAGINARY|Math|complex|The imaginary part of a complex number',
@@ -468,6 +468,8 @@ const
     'ISNONTEXT|Information|value|True when the value is not text',
     'FIXED|Text|number;decimals;no_commas|A number written with a fixed number of decimals',
     'DOLLAR|Text|number;decimals|A number written as money',
+    'USDOLLAR|Text|number;decimals|A number written as dollars',
+    'DBCS|Text|text|Text with its characters doubled in width, on East Asian systems; here as it is',
     'HYPERLINK|Lookup and Reference|link;shown|The text to show for a link',
     'DATEVALUE|Date and Time|text|The date a text stands for',
     'TIMEVALUE|Date and Time|text|The time of day a text stands for',

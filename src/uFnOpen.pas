@@ -1629,6 +1629,15 @@ begin
   Result := StrValue(GroupedText(d, Trunc(dec), plain = 0, ''));
 end;
 
+function FnDbcs(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: string;
+  bad: TValue;
+begin
+  if not ArgString(a[0], s, t, bad) then exit(bad);
+  Result := StrValue(t);
+end;
+
 function FnDollar(const a: TNodeArray; s: TCellSource): TValue;
 var
   d, dec: Double;
@@ -2154,6 +2163,9 @@ begin
   RegisterOFFunc('ISNONTEXT', 1, 1, @FnIsNonText, True);
   RegisterOFFunc('FIXED', 1, 3, @FnFixed);
   RegisterOFFunc('DOLLAR', 1, 2, @FnDollar);
+  RegisterOFFunc('USDOLLAR', 1, 2, @FnDollar);
+  { as Excel outside an East Asian system: the text as it is }
+  RegisterOFFunc('DBCS', 1, 1, @FnDbcs);
   RegisterOFFunc('HYPERLINK', 1, 2, @FnHyperlink);
   RegisterOFFunc('SLOPE', 2, 2, @FnSlope);
   RegisterOFFunc('INTERCEPT', 2, 2, @FnIntercept);
