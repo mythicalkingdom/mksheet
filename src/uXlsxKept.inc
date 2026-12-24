@@ -197,6 +197,12 @@ begin
         chart := False;
         { the shape that goes with a form button: the button is read from the sheet's other drawing }
         if (kind = 'AlternateContent') and HoldsElement(anchor, 'compatExt') then chart := True;
+        { slicers are read and written as such }
+        if HoldsElement(anchor, 'slicer') or HoldsElement(anchor, 'timeslicer') then
+        begin
+          chart := True;
+          ok := False;
+        end;
         if ok then
         begin
           item.OneCell := kind = 'oneCellAnchor';

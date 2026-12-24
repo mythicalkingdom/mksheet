@@ -40,7 +40,7 @@ function NumbersToSheets(book: TWorkbook; const s: string): string;
 
 implementation
 
-uses uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal, uOfficeCrypt, uControls;
+uses uSlicer, uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal, uOfficeCrypt, uControls;
 
 type
   TRelList = array of TKeptRel;
@@ -741,7 +741,18 @@ function PicturesXml(sh: TSheet; next: Integer; var rels: string; var files: TRe
   exts: TStringList): string; forward;
 function MediaType(const ext: string): string; forward;
 function PivotWritable(book: TWorkbook; const def: TPivotDef): Boolean; forward;
-procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string); forward;
+type
+  TSlicerOut = record
+    { for each sheet: the parts of its relations, of its list of extensions and of its drawing }
+    Rels, Ext, Anchors: array of string;
+    Parts: array of record Name, Text: string; end;
+    Types, BookRels, BookExt, Names: string;
+  end;
+
+procedure SlicerFields(book: TWorkbook; sheet: TSheet; const pivot: string; fields: TStrings); forward;
+function SlicerParts(book: TWorkbook; pivotIds: TStrings): TSlicerOut; forward;
+function HasSlicers(book: TWorkbook; sh: TSheet): Boolean; forward;
+procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; sliced: TStrings; extId: Integer; out cacheXml, tableXml: string); forward;
 function NotesVml(sh: TSheet; drawing: Integer): string; forward;
 
 function ScenariosXml(lay: TSheetLayout): string;
@@ -1063,7 +1074,7 @@ begin
     linkRels := '';
     Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page) +
       BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575) + lay.IgnoredXml;
-    if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
+    if (lay.ChartCount > 0) or HasPictures(sh) or HasSlicers(book, sh) then Result := Result + '<drawing r:id="rId1"/>';
     if (lay.NoteCount > 0) or (lay.ButtonList <> nil) then Result := Result + '<legacyDrawing r:id="rId3"/>';
     { sparklines and newer conditional formats share the list of extensions }
     newer := SparkXml(book, sh);
@@ -1198,6 +1209,9 @@ end;
 
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
+  slicers: TSlicerOut;
+  sliced, pivotIds: TStringList;
+  names: string;
   props: string;
   path, temp: string;
   links: Integer;
@@ -1305,6 +1319,8 @@ begin
     { the pivot tables, each with a cache of its own }
     pivots := 0;
     pcaches := '';
+    sliced := TStringList.Create;
+    pivotIds := TStringList.Create;
     SetLength(prels, book.Count);
     for i := 0 to book.Count - 1 do
     begin
@@ -1313,7 +1329,9 @@ begin
       begin
         if not PivotWritable(book, book[i].Layout.Pivots[k]) then continue;
         Inc(pivots);
-        PivotXml(book, book[i].Layout.Pivots[k], pivots, cx, tx);
+        SlicerFields(book, book[i], book[i].Layout.Pivots[k].Name, sliced);
+        if sliced.Count > 0 then pivotIds.Values[IntToStr(i) + '|' + book[i].Layout.Pivots[k].Name] := IntToStr(100000 + pivots);
+        PivotXml(book, book[i].Layout.Pivots[k], pivots, sliced, 100000 + pivots, cx, tx);
         AddText('xl/pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml', cx);
         AddText('xl/pivotTables/pivotTable' + IntToStr(pivots) + '.xml', tx);
         AddText('xl/pivotTables/_rels/pivotTable' + IntToStr(pivots) + '.xml.rels', RelsHead +
@@ -1356,7 +1374,15 @@ begin
             IntToStr(pivots) + '.xml"/>';
         end;
     end;
+    sliced.Free;
     if pcaches <> '' then pcaches := '<pivotCaches>' + pcaches + '</pivotCaches>';
+    { the slicers, whose parts name the pivot caches written above and the tables numbered below }
+    slicers := SlicerParts(book, pivotIds);
+    pivotIds.Free;
+    for i := 0 to High(slicers.Parts) do AddText(slicers.Parts[i].Name, slicers.Parts[i].Text);
+    ct := ct + slicers.Types;
+    if slicers.BookRels <> '' then rels := StringReplace(rels, '</Relationships>', slicers.BookRels + '</Relationships>', []);
+    for i := 0 to book.Count - 1 do prels[i] := prels[i] + slicers.Rels[i];
     { the tables, numbered through the workbook }
     tables := 0;
     for i := 0 to book.Count - 1 do
@@ -1407,7 +1433,11 @@ begin
         end;
     end;
     if linkRefs <> '' then linkRefs := '<externalReferences>' + linkRefs + '</externalReferences>';
-    wb := wb + '</sheets>' + linkRefs + DefinedNamesXml(book) + CalcPr + pcaches + '</workbook>';
+    names := DefinedNamesXml(book);
+    if slicers.Names <> '' then
+      if names = '' then names := '<definedNames>' + slicers.Names + '</definedNames>'
+      else Insert(slicers.Names, names, Pos('</definedNames>', names));
+    wb := wb + '</sheets>' + linkRefs + names + CalcPr + pcaches + slicers.BookExt + '</workbook>';
     { a drawing for each sheet with charts, and a part for each chart; a sheet with notes has a comments part and the old
       kind of drawing that Excel wants to show them }
     drawings := 0;
@@ -1419,7 +1449,7 @@ begin
       { the addresses of the sheet's links }
       LinksXml(book, book[i], drels);
       drels := drels + prels[i];
-      if (book[i].Layout.ChartCount > 0) or HasPictures(book[i]) then drels := drels + RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
+      if (book[i].Layout.ChartCount > 0) or HasPictures(book[i]) or (slicers.Anchors[i] <> '') then drels := drels + RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
       { notes and buttons share the old kind of drawing }
       if (book[i].Layout.NoteCount > 0) or (book[i].Layout.ButtonList <> nil) then
       begin
@@ -1434,7 +1464,7 @@ begin
         drels := drels + RelXml(3, RelVml, '../drawings/vmlDrawing' + IntToStr(notes) + '.vml');
       end;
       if drels <> '' then AddText('xl/worksheets/_rels/sheet' + IntToStr(i + 1) + '.xml.rels', RelsHead + drels + '</Relationships>');
-      if (book[i].Layout.ChartCount = 0) and not HasPictures(book[i]) then continue;
+      if (book[i].Layout.ChartCount = 0) and not HasPictures(book[i]) and (slicers.Anchors[i] = '') then continue;
       Inc(drawings);
       ct := ct + '<Override PartName="/xl/drawings/drawing' + IntToStr(drawings) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
       drels := RelsHead;
@@ -1442,7 +1472,7 @@ begin
       pictures := PicturesXml(book[i], book[i].Layout.ChartCount + 1, drels, files, mediaCount, exts);
       for k := 0 to High(files) do AddText(files[k].Target, files[k].Data);
       dxml := DrawingXml(book[i]);
-      Insert(pictures, dxml, Pos('</xdr:wsDr>', dxml));
+      Insert(pictures + slicers.Anchors[i], dxml, Pos('</xdr:wsDr>', dxml));
       AddText('xl/drawings/drawing' + IntToStr(drawings) + '.xml', dxml);
       for k := 0 to book[i].Layout.ChartCount - 1 do
       begin
@@ -1486,7 +1516,14 @@ begin
     AddText('xl/_rels/workbook.xml.rels', rels);
     { the sheets first: they collect the strings and the looks of the conditional formats }
     for i := 0 to book.Count - 1 do
-      AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', SheetXml(book, book[i], strings, dxfs, ''));
+      begin
+        cx := SheetXml(book, book[i], strings, dxfs, '');
+        { the sheet's lists of slicers go with its other extensions }
+        if slicers.Ext[i] <> '' then
+          if Pos('</extLst></worksheet>', cx) > 0 then Insert(slicers.Ext[i], cx, Pos('</extLst></worksheet>', cx))
+          else Insert('<extLst>' + slicers.Ext[i] + '</extLst>', cx, Pos('</worksheet>', cx));
+        AddText('xl/worksheets/sheet' + IntToStr(i + 1) + '.xml', cx);
+      end;
     AddText('xl/styles.xml', StylesXml(book.Styles, dxfs));
     sst := TStringStream.Create('');
     try
@@ -2459,11 +2496,12 @@ end;
 {$I uXlsxTables.inc}
 {$I uXlsxSpark.inc}
 {$I uXlsxPivot.inc}
+{$I uXlsxSlicer.inc}
 
 { what else the file holds that is not read }
 const
-  Unkept: array[0..6] of record Part, What: string end = (
-    (Part: 'xl/slicers/'; What: 'slicers'), (Part: 'xl/timelines/'; What: 'timelines'),
+  Unkept: array[0..5] of record Part, What: string end = (
+    (Part: 'xl/timelines/'; What: 'timelines'),
     (Part: 'xl/threadedComments/'; What: 'comment threads (their text is kept as notes)'),
     (Part: 'xl/embeddings/'; What: 'objects put in from other programs'), (Part: 'xl/model/'; What: 'a data model'),
     (Part: 'xl/chartsheets/'; What: 'sheets that are a chart'), (Part: 'xl/dialogsheets/'; What: 'dialog sheets'));
@@ -2910,8 +2948,10 @@ begin
       i := StrToIntDef(Attr(s, 'activeTab'), 0);
       if (i >= 0) and (i < book.Count) then book[i].Layout.ActiveTab := True;
     end;
+    DropSlicerNames(sink, wdoc);
     ReadNames(book, wdoc, leftOut);
     ReadPivots(book, sink, targets, leftOut);
+    ReadSlicers(book, sink, wdoc, targets, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);
   finally
     media.Free;

@@ -76,6 +76,7 @@ type
     FRangesXml, FIgnoredXml: string;
     FRich: TRichTextArray;
     FButtons: TFormButtonArray;
+    FSlicers: TSlicerArray;
     FCharts: TChartDefArray;
     FChartsOnly: Boolean;
     FLayoutOnly: Boolean;
@@ -398,6 +399,7 @@ begin
   FIgnoredXml := lay.IgnoredXml;
   FRich := lay.RichList;
   FButtons := lay.ButtonList;
+  FSlicers := lay.SlicerList;
   names := TStringList.Create;
   try
     sh.NameList(names);
@@ -473,6 +475,7 @@ begin
   lay.IgnoredXml := FIgnoredXml;
   lay.SetRichList(FRich);
   lay.SetButtonList(FButtons);
+  lay.SetSlicerList(FSlicers);
   sh.ClearNames;
   for i := 0 to High(FNames) do sh.SetName(FNames[i].Name, FNames[i].Rng);
 end;

@@ -143,6 +143,7 @@ type
   TPivotFilter = record
     Field: string;
     Hidden: string;                         { the items left out, separated by #10; '' for an empty one }
+    BySlicer: Boolean;                      { chosen by a slicer on a field that is not among the Filters }
   end;
   { the order of the lines: by their labels, or by the total of the first value }
   TPivotSort = (psLabel, psSmallest, psLargest);
@@ -341,6 +342,18 @@ type
   end;
   TFormButtonArray = array of TFormButton;
 
+  { a slicer: where it is, anchored as a button is, and what it chooses among: a column of a table (Table), or a
+    field of a pivot table (Pivot, on the sheet of that SheetId) }
+  TSlicer = record
+    Name, Caption, Cache: string;           { Cache: the name the file knows its choice by }
+    Table, Pivot, Field: string;
+    PivotSheet: Integer;
+    R1, C1, DY1, DX1, R2, C2, DY2, DX2: Integer;
+    Columns, RowHeight: Integer;            { 0: the usual }
+    Style: string;
+  end;
+  TSlicerArray = array of TSlicer;
+
 const
   ctButton = 0;
   ctCheck = 1;
@@ -383,6 +396,7 @@ type
     FRangesXml, FIgnoredXml: string;
     FRich: TRichTextArray;
     FButtons: TFormButtonArray;
+    FSlicers: TSlicerArray;
     FOwnTable: Boolean;
     procedure RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapData(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -519,6 +533,8 @@ type
       given out or taken in is a copy of its own }
     function ButtonList: TFormButtonArray;
     procedure SetButtonList(const list: TFormButtonArray);
+    function SlicerList: TSlicerArray;
+    procedure SetSlicerList(const list: TSlicerArray);
     procedure AddButton(const b: TFormButton);
     function RichList: TRichTextArray;
     procedure SetRichList(const list: TRichTextArray);
@@ -782,6 +798,7 @@ begin
   FIgnoredXml := src.FIgnoredXml;
   FRich := Copy(src.FRich);
   FButtons := Copy(src.FButtons);
+  FSlicers := Copy(src.FSlicers);
   Kept := Copy(src.Kept);
   KeptPivots := Copy(src.KeptPivots);
   Pivots := Copy(src.Pivots);
@@ -841,6 +858,7 @@ begin
   FIgnoredXml := '';
   FRich := nil;
   FButtons := nil;
+  FSlicers := nil;
   Kept := nil;
   KeptPivots := nil;
   CodeName := '';
@@ -1443,6 +1461,16 @@ begin
   end;
 end;
 
+function TSheetLayout.SlicerList: TSlicerArray;
+begin
+  Result := Copy(FSlicers);
+end;
+
+procedure TSheetLayout.SetSlicerList(const list: TSlicerArray);
+begin
+  FSlicers := Copy(list);
+end;
+
 function TSheetLayout.ButtonList: TFormButtonArray;
 begin
   Result := Copy(FButtons);
@@ -1475,6 +1503,18 @@ procedure TSheetLayout.RemapButtons(isRow: Boolean; at, count: Integer; del: Boo
 var
   i: Integer;
 begin
+  FSlicers := Copy(FSlicers);
+  for i := 0 to High(FSlicers) do
+    if isRow then
+    begin
+      Move_(FSlicers[i].R1);
+      Move_(FSlicers[i].R2);
+    end
+    else
+    begin
+      Move_(FSlicers[i].C1);
+      Move_(FSlicers[i].C2);
+    end;
   if FButtons = nil then exit;
   FButtons := Copy(FButtons);
   for i := 0 to High(FButtons) do

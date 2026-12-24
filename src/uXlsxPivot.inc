@@ -335,8 +335,9 @@ begin
 end;
 
 { the cache (which fields there are, and the items of those the table is arranged by) and the table itself }
-procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string);
+procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; sliced: TStrings; extId: Integer; out cacheXml, tableXml: string);
 var
+  made: string;
   calcFrom: Integer;
   k: Integer;
   src: TSheet;
@@ -672,6 +673,8 @@ begin
       if lastDay[i] < firstDay[i] then firstDay[i] := lastDay[i];
     end;
   end;
+  { Excel gives no slicer to a table that says it was made by the 2007 version }
+  if sliced.Count > 0 then made := '6' else made := '3';
   { the calculated fields come last }
   calcFrom := Length(keys);
   SetLength(keys, calcFrom + Length(def.Calcs));
@@ -681,7 +684,7 @@ begin
   titles := TStringList.Create;
   try
     o.WriteString('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<pivotCacheDefinition xmlns="' + NsMain + '" xmlns:r="' + NsRel +
-      '" saveData="0" refreshOnLoad="1" createdVersion="3" refreshedVersion="3" minRefreshableVersion="3">' +
+      '" saveData="0" refreshOnLoad="1" createdVersion="' + made + '" refreshedVersion="' + made + '" minRefreshableVersion="3">' +
       '<cacheSource type="worksheet"><worksheetSource ref="' + ColLetters(def.SC1) + IntToStr(def.SR1) + ':' + ColLetters(def.SC2) +
       IntToStr(def.SR2) + '" sheet="' + XmlEsc(book.Names[book.IndexOf(src)]) + '"/></cacheSource><cacheFields count="' + IntToStr(Length(keys)) + '">');
     for i := 0 to High(names) do
@@ -710,7 +713,7 @@ begin
         Continue;
       end;
       o.WriteString('<cacheField name="' + XmlEsc(names[i]) + '" numFmtId="0">');
-      if InList(def.RowFields, names[i]) or InList(def.ColFields, names[i]) or (FilterOf(names[i]) >= 0) then
+      if InList(def.RowFields, names[i]) or InList(def.ColFields, names[i]) or (FilterOf(names[i]) >= 0) or (sliced.IndexOf(names[i]) >= 0) then
       begin
         items[i] := TStringList.Create;
         PivotItems(src, def, names[i], items[i]);
@@ -756,13 +759,18 @@ begin
     for i := 0 to High(def.Calcs) do
       o.WriteString('<cacheField name="' + XmlEsc(def.Calcs[i].Name) + '" numFmtId="0" formula="' +
         XmlEsc(OpenToExcelFormula(def.Calcs[i].Formula)) + '" databaseField="0"/>');
-    o.WriteString('</cacheFields></pivotCacheDefinition>');
+    o.WriteString('</cacheFields>');
+    { the number slicers know this cache by }
+    if sliced.Count > 0 then
+      o.WriteString('<extLst><ext uri="{725AE2AE-9491-48be-B2B4-4EB974FC3084}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">' +
+        '<x14:pivotCacheDefinition pivotCacheId="' + IntToStr(extId) + '"/></ext></extLst>');
+    o.WriteString('</pivotCacheDefinition>');
     cacheXml := o.DataString;
     o.Size := 0;
 
     pages := 0;
     for i := 0 to High(def.Filters) do
-      if (FieldAt(def.Filters[i].Field) >= 0) and not InList(def.RowFields, def.Filters[i].Field) and
+      if (FieldAt(def.Filters[i].Field) >= 0) and not def.Filters[i].BySlicer and not InList(def.RowFields, def.Filters[i].Field) and
          not InList(def.ColFields, def.Filters[i].Field) then Inc(pages);
     { Excel shows the filters above the table, and wants the rows for them }
     top := def.R;
@@ -771,8 +779,8 @@ begin
     if pages > 0 then s := ' rowPageCount="' + IntToStr(pages) + '" colPageCount="1"';
     o.WriteString('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<pivotTableDefinition xmlns="' + NsMain + '" name="' +
       XmlEsc(def.Name) + '" cacheId="' + IntToStr(cacheId) + '" applyNumberFormats="0" applyBorderFormats="0" applyFontFormats="0" ' +
-      'applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="1" dataCaption="Values" updatedVersion="3" ' +
-      'minRefreshableVersion="3" createdVersion="3" useAutoFormatting="1" itemPrintTitles="1" indent="0" compact="0" compactData="0" ' +
+      'applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="1" dataCaption="Values" updatedVersion="' + made + '" ' +
+      'minRefreshableVersion="3" createdVersion="' + made + '" useAutoFormatting="1" itemPrintTitles="1" indent="0" compact="0" compactData="0" ' +
       'outline="0" outlineData="0" multipleFieldFilters="' + IntToStr(Ord(TwoKinds)) + '"><location ref="' + ColLetters(def.C) + IntToStr(top) + ':' +
       ColLetters(def.C + Max(1, def.Cols) - 1) + IntToStr(top + Max(2, def.Rows) - 1) + '" firstHeaderRow="1" firstDataRow="1" firstDataCol="' +
       IntToStr(Max(1, Length(def.RowFields))) + '"' + s + '/><pivotFields count="' + IntToStr(Length(keys)) + '">');
@@ -781,7 +789,10 @@ begin
       axis := '';
       if InList(def.RowFields, keys[i]) then axis := 'axisRow'
       else if InList(def.ColFields, keys[i]) then axis := 'axisCol'
-      else if (i <= High(names)) and (keys[i] = names[i]) and (FilterOf(names[i]) >= 0) then axis := 'axisPage';
+      else if (i <= High(names)) and (keys[i] = names[i]) and (FilterOf(names[i]) >= 0) then
+      begin
+        if not def.Filters[FilterOf(names[i])].BySlicer then axis := 'axisPage';
+      end;
       isData := False;
       if (i <= High(names)) or (i >= calcFrom) then
         for j := 0 to nv - 1 do isData := isData or SameText(def.Values[j].Field, keys[i]) or ((i <= High(names)) and SameText(def.Values[j].Field, names[i]));
@@ -797,7 +808,12 @@ begin
       o.WriteString(' compact="0" outline="0" showAll="0"');
       if (axis = 'axisRow') and (def.Sort = psSmallest) then o.WriteString(' sortType="ascending"');
       if (axis = 'axisRow') and (def.Sort = psLargest) then o.WriteString(' sortType="descending"');
-      if axis = '' then begin o.WriteString('/>'); Continue; end;
+      { a field a slicer chooses in lists its items though it is nowhere in the table }
+      if (axis = '') and ((i > High(names)) or ((sliced.IndexOf(names[i]) < 0) and (FilterOf(names[i]) < 0))) then
+      begin
+        o.WriteString('/>');
+        Continue;
+      end;
       hide := nil;
       f := FilterOf(keys[i]);
       if (f >= 0) and (def.Filters[f].Hidden <> PivotAllItems) then
@@ -859,7 +875,7 @@ begin
     begin
       o.WriteString('<pageFields count="' + IntToStr(pages) + '">');
       for i := 0 to High(def.Filters) do
-        if (FieldAt(def.Filters[i].Field) >= 0) and not InList(def.RowFields, def.Filters[i].Field) and
+        if (FieldAt(def.Filters[i].Field) >= 0) and not def.Filters[i].BySlicer and not InList(def.RowFields, def.Filters[i].Field) and
            not InList(def.ColFields, def.Filters[i].Field) then
           o.WriteString('<pageField fld="' + IntToStr(FieldAt(def.Filters[i].Field)) + '" hier="-1"/>');
       o.WriteString('</pageFields>');
@@ -922,6 +938,7 @@ var
   g: TRange;
   func, fn: TPivotFunc;
   dataCount: Integer;
+  slicing: Boolean;       { the items left out are of a field that is not among the filters }
 
   procedure Hide(const field, item: string);
   var
@@ -937,6 +954,7 @@ var
     SetLength(def.Filters, m + 1);
     def.Filters[m].Field := field;
     def.Filters[m].Hidden := item;
+    def.Filters[m].BySlicer := slicing;
   end;
 
   { the fields named under rowFields or colFields }
@@ -1141,8 +1159,11 @@ begin
         else if Attr(pf, 'sortType') = 'descending' then exit('labels sorted Z to A');
       if Attr(pf, 'autoShow') = '1' then exit('a top or bottom filter');
       items := Child(pf, 'items');
-      if (items = nil) or (Attr(pf, 'axis') = '') then Continue;
+      if items = nil then Continue;
       if ours[i] = '' then Continue;
+      { a field nowhere in the table: a slicer may leave items of it out }
+      slicing := Attr(pf, 'axis') = '';
+      if slicing and (PivotPart(ours[i]) <> ppNone) then Continue;
       shared.Clear;
       if PivotPart(ours[i]) <> ppNone then
       begin

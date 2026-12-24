@@ -269,7 +269,7 @@ begin
   Result := 0;
   for i := 0 to High(def.Filters) do
   begin
-    axis := False;
+    axis := def.Filters[i].BySlicer;
     for j := 0 to High(def.RowFields) do axis := axis or SameText(def.RowFields[j], def.Filters[i].Field);
     for j := 0 to High(def.ColFields) do axis := axis or SameText(def.ColFields[j], def.Filters[i].Field);
     if not axis then Inc(Result);
