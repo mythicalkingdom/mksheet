@@ -66,6 +66,7 @@ type
     FNotes: array of TNote;
     FKept: TKeptItems;
     FSparks: TSparklineArray;
+    FData: TDataTableArray;
     FRich: TRichTextArray;
     FButtons: TFormButtonArray;
     FCharts: TChartDefArray;
@@ -347,6 +348,7 @@ begin
   for i := 0 to lay.NoteCount - 1 do FNotes[i] := lay.NoteItem(i);
   FKept := Copy(lay.Kept);
   FSparks := lay.SparkList;
+  FData := lay.DataList;
   FRich := lay.RichList;
   FButtons := lay.ButtonList;
   names := TStringList.Create;
@@ -417,6 +419,7 @@ begin
   for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
   lay.Kept := Copy(FKept);
   lay.SetSparkList(FSparks);
+  lay.SetDataList(FData);
   lay.SetRichList(FRich);
   lay.SetButtonList(FButtons);
   sh.ClearNames;

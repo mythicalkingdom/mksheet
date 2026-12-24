@@ -277,6 +277,17 @@ type
   end;
   TRichTextArray = array of TRichText;
 
+  { a what-if "data table" of Excel: the block R1..R2, C1..C2 holds the answers; the row above it and the column left
+    of it hold what goes in and the formulas asked about.  TwoD: values along the top go to (In1R, In1C), values down
+    the left to (In2R, In2C), and the formula is in the corner.  Otherwise ByRow says the values are along the top
+    (formulas down the left), else down the left (formulas along the top); they go to (In1R, In1C). }
+  TDataTable = record
+    R1, C1, R2, C2: Integer;
+    TwoD, ByRow: Boolean;
+    In1R, In1C, In2R, In2C: Integer;
+  end;
+  TDataTableArray = array of TDataTable;
+
   { one part of such a text, for showing.  Own: the part says how it looks (else it looks as the cell does);
     Color $RRGGBB, -1 the cell's (also for a colour of the theme) }
   TRichPart = record
@@ -316,10 +327,12 @@ type
     FRuns: THelperRunArray;
     FCharts: array of TChartDef;
     FSparks: TSparklineArray;
+    FData: TDataTableArray;
     FRich: TRichTextArray;
     FButtons: TFormButtonArray;
     FOwnTable: Boolean;
     procedure RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapData(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapSparks(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapRich(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapButtons(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -466,6 +479,10 @@ type
     procedure AddSpark(const d: TSparkline);
     { those of the block go; how many went }
     function RemoveSparks(r1, c1, r2, c2: Integer): Integer;
+    function DataList: TDataTableArray;
+    procedure SetDataList(const list: TDataTableArray);
+    { takes the place of any table whose answers it overlaps }
+    procedure AddData(const d: TDataTable);
     function ChartCount: Integer;
     function Chart(i: Integer): TChartDef;
     function ChartList: TChartDefArray;
@@ -695,6 +712,7 @@ begin
   SetLength(FCharts, Length(src.FCharts));
   for i := 0 to High(FCharts) do FCharts[i] := CopyChart(src.FCharts[i]);
   FSparks := Copy(src.FSparks);
+  FData := Copy(src.FData);
   FRich := Copy(src.FRich);
   FButtons := Copy(src.FButtons);
   Kept := Copy(src.Kept);
@@ -748,6 +766,7 @@ begin
   SetLength(FRuns, 0);
   SetLength(FCharts, 0);
   FSparks := nil;
+  FData := nil;
   FRich := nil;
   FButtons := nil;
   Kept := nil;
@@ -1595,6 +1614,82 @@ begin
   FSparks := moved;
 end;
 
+function TSheetLayout.DataList: TDataTableArray;
+begin
+  Result := Copy(FData);
+end;
+
+procedure TSheetLayout.SetDataList(const list: TDataTableArray);
+begin
+  FData := Copy(list);
+end;
+
+procedure TSheetLayout.AddData(const d: TDataTable);
+var
+  i, n: Integer;
+begin
+  n := 0;
+  for i := 0 to High(FData) do
+    if (FData[i].R2 < d.R1) or (FData[i].R1 > d.R2) or (FData[i].C2 < d.C1) or (FData[i].C1 > d.C2) then
+    begin
+      FData[n] := FData[i];
+      Inc(n);
+    end;
+  SetLength(FData, n + 1);
+  FData[n] := d;
+end;
+
+procedure TSheetLayout.RemapData(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, n: Integer;
+  d: TDataTable;
+  keep: Boolean;
+  moved: TDataTableArray;
+
+  { a single row or column; False: it was deleted }
+  function One(var v: Integer): Boolean;
+  begin
+    Result := True;
+    if not del then
+    begin
+      if v >= at then Inc(v, count);
+    end
+    else if (v >= at) and (v <= last) then Result := False
+    else if v > last then Dec(v, count);
+  end;
+
+  { the two ends of the block; False: all of it was deleted }
+  function Span(var a, b: Integer): Boolean;
+  begin
+    if not del then
+    begin
+      if a >= at then Inc(a, count);
+      if b >= at then Inc(b, count);
+    end
+    else
+    begin
+      if a > last then Dec(a, count) else if a >= at then a := at;
+      if b > last then Dec(b, count) else if b >= at then b := at - 1;
+    end;
+    Result := b >= a;
+  end;
+
+begin
+  moved := Copy(FData);
+  n := 0;
+  for i := 0 to High(moved) do
+  begin
+    d := moved[i];
+    if isRow then keep := Span(d.R1, d.R2) and One(d.In1R) and ((not d.TwoD) or One(d.In2R))
+    else keep := Span(d.C1, d.C2) and One(d.In1C) and ((not d.TwoD) or One(d.In2C));
+    if not keep then continue;
+    moved[n] := d;
+    Inc(n);
+  end;
+  SetLength(moved, n);
+  FData := moved;
+end;
+
 function TSheetLayout.ChartCount: Integer;
 begin
   Result := Length(FCharts);
@@ -2316,6 +2411,7 @@ begin
   RemapQueries(isRow, at, count, False, 0);
   RemapRuns(isRow, at, count, False, 0);
   RemapSparks(isRow, at, count, False, 0);
+  RemapData(isRow, at, count, False, 0);
   RemapRich(isRow, at, count, False, 0);
   RemapButtons(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
@@ -2363,6 +2459,7 @@ begin
   RemapQueries(isRow, first, n, True, last);
   RemapRuns(isRow, first, n, True, last);
   RemapSparks(isRow, first, n, True, last);
+  RemapData(isRow, first, n, True, last);
   RemapRich(isRow, first, n, True, last);
   RemapButtons(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);

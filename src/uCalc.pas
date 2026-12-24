@@ -40,6 +40,7 @@ type
     FSource: TCellSource;
     FPass: Integer;
     FCircular: Boolean;
+    FInData: Boolean;
     FNaturalPass: Boolean;
     FGraph: TDepGraph;
     FGraphValid: Boolean;
@@ -50,6 +51,7 @@ type
     procedure ClearLogs;
     function ResolveName(sheet, row, col: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
     procedure RunNatural(full: Boolean);
+    procedure RunData;
     procedure RunSweeps;
   public
     NeedsCalc: Boolean;               { manual mode and something changed }
@@ -75,7 +77,7 @@ type
 
 implementation
 
-uses SysUtils, Generics.Collections, uFuncLib, uCellFmt, uFilter, uTable;
+uses SysUtils, Generics.Collections, uFuncLib, uCellFmt, uFilter, uTable, uStyles;
 
 type
   TCalcSource = class(TCellSource)
@@ -820,14 +822,151 @@ begin
   end;
 end;
 
+{ the answers of the data tables: each value is tried in its input cell, the sheet worked out, the answer noted, and
+  the input put back }
+procedure TCalc.RunData;
+const
+  Most = 10000;                       { answers worked out in one table; more are left as they are }
+var
+  i, k, r, c, n: Integer;
+  sh: TSheet;
+  list: TDataTableArray;
+  d: TDataTable;
+  answers: array of string;
+  was: array of Boolean;
+  cell: TCell;
+  wrote: Boolean;
+  fs: TFormatSettings;
+
+  procedure Run;
+  begin
+    if FSheet.RecalcOrder = roNatural then RunNatural(False) else RunSweeps;
+  end;
+
+  { what would be typed to get the value a cell has; '' for an empty cell }
+  function Typed(row, col: Integer): string;
+  var
+    x: TCell;
+  begin
+    x := sh.Find(row, col);
+    if (x = nil) or (x.Raw = '') then exit('');
+    if x.Formula = nil then exit(x.Raw);
+    case x.Val.Kind of
+      vkNum:
+        if x.Val.IsBool then
+        begin
+          if x.Val.Num <> 0 then Result := '=TRUE()' else Result := '=FALSE()';
+        end
+        else Result := FloatToStrF(x.Val.Num, ffGeneral, 17, 0, fs);
+      vkStr: Result := '''' + x.Val.Str;
+      vkNA: Result := '''#N/A';
+    else
+      Result := '''' + ErrText(x.Val);
+    end;
+  end;
+
+  procedure Put_(row, col: Integer; const raw: string);
+  begin
+    if raw = '' then sh.Remove(row, col) else sh.Put(row, col, raw);
+  end;
+
+  procedure Try_(row, col: Integer; const value: string; var old: string);
+  var
+    x: TCell;
+  begin
+    x := sh.Find(row, col);
+    if x = nil then old := '' else old := x.Raw;
+    Put_(row, col, value);
+  end;
+
+var
+  old1, old2: string;
+  fr, fc: Integer;
+  journal: TChangeSet;
+begin
+  if FInData then exit;
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  wrote := False;
+  SetLength(was, FBook.Count);
+  for i := 0 to FBook.Count - 1 do was[i] := FBook[i].Changed;
+  FInData := True;
+  try
+    for i := 0 to FBook.Count - 1 do
+    begin
+      sh := FBook[i];
+      list := sh.Layout.DataList;
+      for k := 0 to High(list) do
+      begin
+        d := list[k];
+        if (d.R1 < 2) or (d.C1 < 2) or (Int64(d.R2 - d.R1 + 1) * (d.C2 - d.C1 + 1) > Most) then continue;
+        SetLength(answers, (d.R2 - d.R1 + 1) * (d.C2 - d.C1 + 1));
+        n := 0;
+        journal := sh.Journal;
+        sh.Journal := nil;              { trying a value is not an edit to take back }
+        try
+          for r := d.R1 to d.R2 do
+            for c := d.C1 to d.C2 do
+            begin
+              if d.TwoD then
+              begin
+                fr := d.R1 - 1; fc := d.C1 - 1;
+                Try_(d.In1R, d.In1C, Typed(d.R1 - 1, c), old1);
+                Try_(d.In2R, d.In2C, Typed(r, d.C1 - 1), old2);
+              end
+              else if d.ByRow then
+              begin
+                fr := r; fc := d.C1 - 1;
+                Try_(d.In1R, d.In1C, Typed(d.R1 - 1, c), old1);
+              end
+              else
+              begin
+                fr := d.R1 - 1; fc := c;
+                Try_(d.In1R, d.In1C, Typed(r, d.C1 - 1), old1);
+              end;
+              Run;
+              answers[n] := Typed(fr, fc);
+              Inc(n);
+              if d.TwoD then Put_(d.In2R, d.In2C, old2);
+              Put_(d.In1R, d.In1C, old1);
+            end;
+        finally
+          sh.Journal := journal;
+        end;
+        Run;
+        n := 0;
+        for r := d.R1 to d.R2 do
+          for c := d.C1 to d.C2 do
+          begin
+            cell := sh.Find(r, c);
+            if ((cell = nil) and (answers[n] <> '')) or ((cell <> nil) and (cell.Raw <> answers[n])) then
+            begin
+              Put_(r, c, answers[n]);
+              wrote := True;
+              was[i] := True;
+            end;
+            Inc(n);
+          end;
+      end;
+    end;
+    { what depends on the answers }
+    if wrote then Run;
+  finally
+    FInData := False;
+    for i := 0 to FBook.Count - 1 do FBook[i].Changed := was[i];
+  end;
+end;
+
 procedure TCalc.Recalc;
 begin
   if FSheet.RecalcOrder = roNatural then RunNatural(True) else RunSweeps;
+  RunData;
 end;
 
 procedure TCalc.RecalcChanged;
 begin
   if FSheet.RecalcOrder = roNatural then RunNatural(False) else RunSweeps;
+  RunData;
 end;
 
 procedure TCalc.SheetChanged;

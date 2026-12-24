@@ -781,6 +781,8 @@ var
 
   function CellXml(cl: TCell; rr, cc: Integer): string;
   var
+    dtab: TDataTable;
+    num_: Double;
     arr: TArrayPlace;
     typed: Double;
   begin
@@ -793,6 +795,19 @@ var
     k := lay.TableAt(rr, cc);
     if (k >= 0) and lay.Tables[k].Totals and (rr = lay.Tables[k].R2) and (cl.Formula = nil) and IsNumberLiteral(cl.Raw, typed) then
       exit('<c r="' + ref + '"' + sattr + '><f>' + Num(typed) + '</f><v>' + Num(typed) + '</v></c>');
+    { the first answer of a data table says what the table is }
+    for dtab in sh.Layout.DataList do
+      if (dtab.R1 = rr) and (dtab.C1 = cc) and (cl.Formula = nil) then
+      begin
+        f := '<f t="dataTable" ref="' + ref + ':' + ColLetters(dtab.C2) + IntToStr(dtab.R2) + '" dt2D="' + IntToStr(Ord(dtab.TwoD)) +
+          '" dtr="' + IntToStr(Ord(dtab.TwoD or dtab.ByRow)) + '" r1="' + ColLetters(dtab.In1C) + IntToStr(dtab.In1R) + '"';
+        if dtab.TwoD then f := f + ' r2="' + ColLetters(dtab.In2C) + IntToStr(dtab.In2R) + '"';
+        f := f + '/>';
+        if IsNumberLiteral(cl.Raw, num_) then exit('<c r="' + ref + '"' + sattr + '>' + f + '<v>' + Num(num_) + '</v></c>');
+        v := cl.Raw;
+        if (v <> '') and (v[1] in LabelPrefixes) then Delete(v, 1, 1);
+        exit('<c r="' + ref + '"' + sattr + ' t="str">' + f + '<v>' + XmlEsc(v) + '</v></c>');
+      end;
     if cl.Formula <> nil then
     begin
       f := NumberLinks(OpenToExcelFormula(Copy(book.TableFormula(sh, cl, False), 2, MaxInt)));
@@ -1909,6 +1924,7 @@ end;
 
 procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray; var unread: Integer);
 var
+  dt: TDataTable;
   root, sd, row, cell, f, v, n, pane: TDOMNode;
   ref, t, ftext, vtext, fType, si, raw, cached: string;
   r, c, i, k, mn, mx, rr, cc: Integer;
@@ -2064,6 +2080,21 @@ begin
                 ftext := NameLinks(AllText(f));
                 fType := Attr(f, 't');
                 si := Attr(f, 'si');
+                if fType = 'dataTable' then
+                begin
+                  dt := Default(TDataTable);
+                  dt.TwoD := (Attr(f, 'dt2D') = '1') or (Attr(f, 'dt2D') = 'true');
+                  dt.ByRow := (not dt.TwoD) and ((Attr(f, 'dtr') = '1') or (Attr(f, 'dtr') = 'true'));
+                  k := Pos(':', Attr(f, 'ref') + ':');
+                  if ParseRef(Copy(Attr(f, 'ref') + ':', 1, k - 1), dt.R1, dt.C1) then
+                  begin
+                    dt.R2 := dt.R1; dt.C2 := dt.C1;
+                    if Pos(':', Attr(f, 'ref')) > 0 then ParseRef(Copy(Attr(f, 'ref'), k + 1, MaxInt), dt.R2, dt.C2);
+                    { one with a deleted input cell stays as its values }
+                    if ParseRef(Attr(f, 'r1'), dt.In1R, dt.In1C) and ((not dt.TwoD) or ParseRef(Attr(f, 'r2'), dt.In2R, dt.In2C)) then
+                      sh.Layout.AddData(dt);
+                  end;
+                end;
                 if fType = 'shared' then
                 begin
                   if ftext <> '' then
