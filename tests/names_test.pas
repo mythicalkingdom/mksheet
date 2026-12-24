@@ -102,7 +102,7 @@ begin
   w := nil;
   left := TStringList.Create;
   Load(dir + 'k.xlsx');
-  Check((Length(w.KeptNames) = 3) and (left.Count = 1), 'three names are held and said: ' + IntToStr(Length(w.KeptNames)) + ' ' + left.CommaText);
+  Check((Length(w.KeptNames) = 3) and (left.Count = 0), 'three names are held, and usable so not reported: ' + IntToStr(Length(w.KeptNames)) + ' ' + left.CommaText);
   w.Rename(w[0], 'Renamed');
   SaveXlsx(w, dir + 'k2.xlsx');
   xml := Saved(dir + 'k2.xlsx');

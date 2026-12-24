@@ -34,6 +34,8 @@ uses Classes, SysUtils, Generics.Collections, uFormula;
 type
   { resolves a range name for the formulas that use it }
   TNameResolver = function(sheet, row, col: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean of object;
+  { the formula a name stands for, when it names no cells; nil: none }
+  TNamedOf = function(sheet: Integer; const name: string): TFormula of object;
 
   TDepEntry = record
     Formula: Int64;
@@ -67,10 +69,12 @@ type
     FBlocks: TBlockMap;
     FBig: TDepVec;
     FResolve: TNameResolver;
+    FNamed: TNamedOf;
     FStale: Integer;
     FVer: Integer;
     procedure AddRange(f: Int64; ver, sheet, r1, c1, r2, c2: Integer);
   public
+    property Named: TNamedOf read FNamed write FNamed;
     constructor Create(resolve: TNameResolver);
     destructor Destroy; override;
     procedure Clear;
@@ -111,6 +115,8 @@ type
     Ver: Integer;
     Volatile: Boolean;
     Resolve: TNameResolver;
+    Named: TNamedOf;
+    Depth: Integer;
     procedure AddCell(r, c: Integer); override;
     procedure AddRange(r1, c1, r2, c2: Integer); override;
     procedure AddCellOn(sheet, r, c: Integer); override;
@@ -145,9 +151,18 @@ end;
 procedure TCollect.AddName(const name: string);
 var
   onSheet, r1, c1, r2, c2: Integer;
+  f: TFormula;
 begin
   if Assigned(Resolve) and Resolve(Integer(Key shr 40), Integer((Key shr 16) and $FFFFFF), Integer(Key and $FFFF), name, onSheet, r1, c1, r2, c2) then
-    G.AddRange(Key, Ver, onSheet, r1, c1, r2, c2);
+    G.AddRange(Key, Ver, onSheet, r1, c1, r2, c2)
+  else if Assigned(Named) and (Depth < 16) then
+  begin
+    f := Named(Integer(Key shr 40), name);
+    if f = nil then exit;
+    Inc(Depth);
+    f.CollectRefs(Self);
+    Dec(Depth);
+  end;
 end;
 
 procedure TCollect.AddVolatile;
@@ -243,6 +258,7 @@ begin
     col.Key := key;
     col.Ver := reg.Ver;
     col.Resolve := FResolve;
+    col.Named := FNamed;
     f.CollectRefs(col);
     reg.Volatile := col.Volatile;
   finally

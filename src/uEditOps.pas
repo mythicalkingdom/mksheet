@@ -501,6 +501,33 @@ begin
   if (SheetDirectory is TWorkbook) and (TWorkbook(SheetDirectory).IndexOf(sh) >= 0) then Result := TWorkbook(SheetDirectory);
 end;
 
+{ the formulas that names stand for follow inserted and deleted lines too }
+procedure MoveNamedFormulas(book: TWorkbook; sh: TSheet; m: TRefMapper);
+var
+  i, home, at: Integer;
+  text: string;
+  f: TFormula;
+  moved: Boolean;
+begin
+  home := m.Home;
+  m.Home := 0;                      { their references all name a sheet }
+  moved := False;
+  for i := 0 to High(book.KeptNames) do
+  begin
+    if book.KeptNames[i].F = nil then continue;
+    text := book.KeptNames[i].F.MappedText(m);
+    if text = book.KeptNames[i].F.Text then continue;
+    if not CompileFormula(text, f, at) then continue;
+    book.KeptNames[i].F.Free;
+    book.KeptNames[i].F := f;
+    book.KeptNames[i].Moved := True;
+    moved := True;
+  end;
+  { so that what uses them is looked at afresh }
+  if moved then Inc(sh.NamesVersion);
+  m.Home := home;
+end;
+
 { every formula that refers to cells of sh, on it or on another sheet of its book, and sh's range names.  Leaves m
   set for formulas of sh itself. }
 procedure RewriteAll(sh: TSheet; m: TRefMapper);
@@ -524,6 +551,7 @@ begin
   end;
   RewriteCells(sh, m);
   sh.RemapNames(m);
+  if book <> nil then MoveNamedFormulas(book, sh, m);
   if (book <> nil) and Assigned(RefsMoved) then RefsMoved(sh, m);
 end;
 

@@ -1076,7 +1076,8 @@ begin
     for j := 0 to book.Count - 1 do
       if book[j].FindName(book.KeptNames[i].Name, g) and ((book.KeptNames[i].Sheet = 0) or (book[j].SheetId = book.KeptNames[i].Sheet)) then break;
     if (book.Count > 0) and (j < book.Count) and book[j].FindName(book.KeptNames[i].Name, g) then Continue;
-    s := NumbersToSheets(book, book.KeptNames[i].Text);
+    if book.KeptNames[i].Moved then s := OpenToExcelFormula(Copy(book.KeptNames[i].F.Text, 2, MaxInt))
+    else s := NumbersToSheets(book, book.KeptNames[i].Text);
     if s = '' then Continue;
     { one the sheet now has of its own takes the place of what was held }
     for j := 0 to book.Count - 1 do
@@ -1245,6 +1246,55 @@ begin
   end;
 end;
 
+type
+  { only looks: whether any reference would read differently from another cell }
+  TRelativeProbe = class(TRefMapper)
+  public
+    Relative: Boolean;
+    function Applies(refSheet: Integer): Boolean; override;
+    function MapCell(var r, c: Integer; absR, absC: Boolean): Boolean; override;
+    function MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean; override;
+  end;
+
+function TRelativeProbe.Applies(refSheet: Integer): Boolean;
+begin
+  Result := True;
+end;
+
+function TRelativeProbe.MapCell(var r, c: Integer; absR, absC: Boolean): Boolean;
+begin
+  if not (absR and absC) then Relative := True;
+  Result := True;
+end;
+
+function TRelativeProbe.MapRange(var r1, c1, r2, c2: Integer; absR1, absC1, absR2, absC2: Boolean): Boolean;
+begin
+  { a whole column or row has no other end to fix }
+  if (r1 = 1) and (r2 >= MaxRow) then begin if not (absC1 and absC2) then Relative := True; end
+  else if (c1 = 1) and (c2 >= MaxCol) then begin if not (absR1 and absR2) then Relative := True; end
+  else if not (absR1 and absC1 and absR2 and absC2) then Relative := True;
+  Result := True;
+end;
+
+{ the formula of a defined name, when it can be worked out here: one that reads cells relative to the cell using it
+  cannot (nil) }
+function NameAsFormula(const text: string): TFormula;
+var
+  f: TFormula;
+  at: Integer;
+  probe: TRelativeProbe;
+begin
+  Result := nil;
+  if (text = '') or not CompileFormula('=' + ExcelToOpenFormula(text), f, at) then exit;
+  probe := TRelativeProbe.Create;
+  try
+    f.MappedText(probe);
+    if probe.Relative then f.Free else Result := f;
+  finally
+    probe.Free;
+  end;
+end;
+
 procedure ReadNames(book: TWorkbook; wdoc: TXMLDocument; left: TStrings);
 var
   list: TList;
@@ -1255,7 +1305,8 @@ var
   ok: Boolean;
   k: TKeptName;
 begin
-  book.KeptNames := nil;
+  k := Default(TKeptName);
+  book.ClearKeptNames;
   list := NodeChildren(Child(wdoc.DocumentElement, 'definedNames'), 'definedName');
   try
     { the workbook's first, so that a sheet's own of the same name takes its place }
@@ -1297,9 +1348,11 @@ begin
           k.Comment := Attr(node, 'comment');
           k.Hidden := (Attr(node, 'hidden') = '1') or (Attr(node, 'hidden') = 'true');
           if local >= 0 then k.Sheet := book[local].SheetId else k.Sheet := 0;
+          if not k.Hidden and IsValidName(name) then k.F := NameAsFormula(AllText(node));
           SetLength(book.KeptNames, Length(book.KeptNames) + 1);
           book.KeptNames[High(book.KeptNames)] := k;
-          if not k.Hidden then LeftOut(left, 'names that are not cells (saved back to .xlsx, not usable here)');
+          k.F := nil;
+          if not k.Hidden and (book.KeptNames[High(book.KeptNames)].F = nil) then LeftOut(left, 'names that are not cells (saved back to .xlsx, not usable here)');
         end;
       end;
   finally

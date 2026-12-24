@@ -67,6 +67,7 @@ type
     FKept: TKeptItems;
     FSparks: TSparklineArray;
     FData: TDataTableArray;
+    FNamed: array of string;      { the formulas names stand for, which inserting and deleting move }
     FScenarios: TScenarioArray;
     FRangesXml, FIgnoredXml: string;
     FRich: TRichTextArray;
@@ -82,6 +83,7 @@ type
     procedure SaveLineStyles(sh: TSheet);
     procedure RestoreLineStyles(sh: TSheet);
     procedure DropColumnNames(sh: TSheet);
+    procedure RestoreNamed(sh: TSheet);
     procedure SaveSettings(sh: TSheet);
     procedure RestoreSettings(sh: TSheet);
   public
@@ -188,7 +190,7 @@ type
 
 implementation
 
-uses uLimits;
+uses uLimits, uFormula, Math;
 
 procedure GatherFormula(cell: TCell; data: Pointer);
 begin
@@ -302,6 +304,24 @@ begin
   end;
 end;
 
+procedure TSheetSnap.RestoreNamed(sh: TSheet);
+var
+  i, at: Integer;
+  f: TFormula;
+begin
+  if not (SheetDirectory is TWorkbook) then exit;
+  with TWorkbook(SheetDirectory) do
+    for i := 0 to Min(High(FNamed), High(KeptNames)) do
+      if (KeptNames[i].F <> nil) and (FNamed[i] <> '') and (KeptNames[i].F.Text <> FNamed[i]) and
+         CompileFormula(FNamed[i], f, at) then
+      begin
+        KeptNames[i].F.Free;
+        KeptNames[i].F := f;
+        KeptNames[i].Moved := True;
+        Inc(sh.NamesVersion);
+      end;
+end;
+
 procedure TSheetSnap.SaveSettings(sh: TSheet);
 var
   g: TRange;
@@ -310,6 +330,14 @@ var
   lay: TSheetLayout;
   rows: TIntArray;
 begin
+  FNamed := nil;
+  if SheetDirectory is TWorkbook then
+    with TWorkbook(SheetDirectory) do
+    begin
+      SetLength(FNamed, Length(KeptNames));
+      for i := 0 to High(KeptNames) do
+        if KeptNames[i].F <> nil then FNamed[i] := KeptNames[i].F.Text;
+    end;
   lay := sh.Layout;
   FVisibility := lay.Visibility;
   FTabColor := lay.TabColor;
@@ -425,6 +453,7 @@ begin
   lay.Kept := Copy(FKept);
   lay.SetSparkList(FSparks);
   lay.SetDataList(FData);
+  RestoreNamed(sh);
   lay.SetScenarioList(FScenarios);
   lay.RangesXml := FRangesXml;
   lay.IgnoredXml := FIgnoredXml;

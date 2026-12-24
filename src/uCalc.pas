@@ -50,6 +50,7 @@ type
     function AnyAllChanged: Boolean;
     procedure ClearLogs;
     function ResolveName(sheet, row, col: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
+    function NamedOf(sheet: Integer; const name: string): TFormula;
     procedure RunNatural(full: Boolean);
     procedure RunData;
     procedure RunSweeps;
@@ -93,6 +94,7 @@ type
     procedure Extent(out lastRow, lastCol: Integer); override;
     function IsSubtotal(r, c: Integer): Boolean; override;
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; override;
+    function NamedFormula(const name: string): TFormula; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
     function FormulaText(r, c: Integer): string; override;
     function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; override;
@@ -195,6 +197,16 @@ begin
     if found = FHome then Active := 0 else Active := found.SheetId;
     r1 := r.R1; c1 := r.C1; r2 := r.R2; c2 := r.C2;
   end;
+end;
+
+function TCalcSource.NamedFormula(const name: string): TFormula;
+begin
+  Result := FCalc.FBook.NamedFormula(FHome.SheetId, name);
+end;
+
+function TCalc.NamedOf(sheet: Integer; const name: string): TFormula;
+begin
+  Result := FBook.NamedFormula(sheet, name);
 end;
 
 function TCalcSource.SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer;
@@ -351,6 +363,7 @@ begin
   FBookVer := FBook.Version;
   FSource := TCalcSource.Create(Self, ASheet);
   FGraph := TDepGraph.Create(@ResolveName);
+  FGraph.Named := @NamedOf;
   ASheet.TrackChanges := True;
 end;
 
@@ -363,6 +376,7 @@ begin
   FSheet := ABook[0];
   FSource := TCalcSource.Create(Self, FSheet);
   FGraph := TDepGraph.Create(@ResolveName);
+  FGraph.Named := @NamedOf;
   for i := 0 to ABook.Count - 1 do ABook[i].TrackChanges := True;
 end;
 

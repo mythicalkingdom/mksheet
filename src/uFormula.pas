@@ -84,9 +84,13 @@ type
     Sheet, R1, C1, R2, C2: Integer;
   end;
 
+  TFormula = class;
+
   TCellSource = class
   public
     Binds: array of TNameBind;
+    { how deep a name that stands for a formula is inside others }
+    NameDepth: Integer;
     { set to have the next function that gives a block hand all of it over, not one element }
     Capture, CapturedOk: Boolean;
     Captured: TArrayValues;
@@ -109,8 +113,11 @@ type
     { @CELL(attribute, cell) }
     function CellInfo(const attr: string; r, c: Integer): TValue; virtual; abstract;
     procedure Bind(const name: string; sheet, r1, c1, r2, c2: Integer);
+    { the formula a name stands for, when it names no cells; nil: there is none }
+    function NamedFormula(const name: string): TFormula; virtual;
     { a name of LET first, then a defined one }
     function FindName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
+    function FromFormula(const name: string; out r1, c1, r2, c2: Integer): Boolean;
     { where the sheet (0: the formula's own; or the one called name) stands, from 1, and how many there are }
     function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; virtual;
     { the formula a cell holds, '' when it holds none }
@@ -174,6 +181,8 @@ type
     constructor Create;
     destructor Destroy; override;
     function Eval(src: TCellSource): TValue;
+    { the cells the formula stands for, when it gives a reference (a range, OFFSET, INDIRECT ...) }
+    function Rect(src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
     { the cells the whole formula names, when it is a reference or a range name }
     function Reference(src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
     { True when this is =ARRAYFORMULA(...): the block and the cell's place in it, and the expression }
@@ -1279,6 +1288,51 @@ begin
       exit(True);
     end;
   Result := LookupName(name, r1, c1, r2, c2);
+  if not Result then Result := FromFormula(name, r1, c1, r2, c2);
+end;
+
+function TCellSource.NamedFormula(const name: string): TFormula;
+begin
+  Result := nil;
+end;
+
+{ a name that stands for a formula: the cells it gives, or its value lent as a block of one }
+function TCellSource.FromFormula(const name: string; out r1, c1, r2, c2: Integer): Boolean;
+var
+  f: TFormula;
+  v: TValue;
+  held, n, keptActive: Integer;
+  keptArray: Boolean;
+begin
+  r1 := 1; c1 := 1; r2 := 1; c2 := 1;
+  f := NamedFormula(name);
+  if (f = nil) or (NameDepth >= 16) then exit(False);
+  Inc(NameDepth);
+  keptArray := ArrayMode;
+  keptActive := Active;
+  held := Length(Binds);
+  try
+    ArrayMode := False;
+    Active := 0;
+    if f.Rect(Self, r1, c1, r2, c2) then exit(True);      { Active says which sheet }
+    Active := 0;
+    v := f.Eval(Self);
+    { held until the formula that asked is done with it }
+    n := Length(Arrays);
+    SetLength(Arrays, n + 1);
+    Arrays[n].Rows := 1;
+    Arrays[n].Cols := 1;
+    SetLength(Arrays[n].V, 1);
+    Arrays[n].V[0] := v;
+    Active := -(n + 1);
+    r1 := 1; c1 := 1; r2 := 1; c2 := 1;
+    Bind(name, Active, 1, 1, 1, 1);
+    Result := True;
+  finally
+    ArrayMode := keptArray;
+    Dec(NameDepth);
+    if not Result then Active := keptActive;
+  end;
 end;
 
 function TCellSource.SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer;
@@ -2447,8 +2501,24 @@ begin
 end;
 
 function TFormula.Eval(src: TCellSource): TValue;
+var
+  binds, arrays: Integer;
 begin
-  Result := FRoot.Eval(src);
+  binds := Length(src.Binds);
+  arrays := Length(src.Arrays);
+  try
+    Result := FRoot.Eval(src);
+  finally
+    { what named formulas lent while this one was worked out }
+    SetLength(src.Binds, binds);
+    SetLength(src.Arrays, arrays);
+  end;
+end;
+
+function TFormula.Rect(src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+begin
+  r1 := 0; c1 := 0; r2 := 0; c2 := 0;
+  Result := RectOf(FRoot, src, r1, c1, r2, c2);
 end;
 
 function TFormula.MappedText(m: TRefMapper): string;

@@ -36,6 +36,10 @@ type
     Name, Text, Comment: string;
     Hidden: Boolean;
     Sheet: Integer;
+    { the name worked out as a formula (nil: it is only carried), and whether inserting or deleting has moved its
+      references, so that Text is out of date }
+    F: TFormula;
+    Moved: Boolean;
   end;
 
   { a sheet of another file that formulas here read: '[Prices.xlsx]Sheet1'.A1.  Data holds only the cells that are read,
@@ -80,6 +84,9 @@ type
     Version: Cardinal;
     { the styles of all the sheets (a style has the same number on every sheet) }
     Styles: TStyleTable;
+    { the formula a name stands for, for a formula on that sheet (its own name first); nil when it is none }
+    function NamedFormula(sheetId: Integer; const name: string): TFormula;
+    procedure ClearKeptNames;
     constructor Create(named: Boolean = True);
     destructor Destroy; override;
     { the entry for a sheet of another file, made when it is new; book may be a path }
@@ -250,10 +257,33 @@ begin
   Retext;
 end;
 
+function TWorkbook.NamedFormula(sheetId: Integer; const name: string): TFormula;
+var
+  i: Integer;
+begin
+  Result := nil;
+  for i := 0 to High(KeptNames) do
+    if (KeptNames[i].F <> nil) and ((KeptNames[i].Sheet = 0) or (KeptNames[i].Sheet = sheetId)) and
+       SameText(KeptNames[i].Name, name) then
+    begin
+      Result := KeptNames[i].F;
+      if KeptNames[i].Sheet <> 0 then exit;
+    end;
+end;
+
+procedure TWorkbook.ClearKeptNames;
+var
+  i: Integer;
+begin
+  for i := 0 to High(KeptNames) do KeptNames[i].F.Free;
+  KeptNames := nil;
+end;
+
 destructor TWorkbook.Destroy;
 var
   i: Integer;
 begin
+  ClearKeptNames;
   if SheetDirectory = Self then SheetDirectory := nil;
   for i := 0 to FSheets.Count - 1 do
     if FOwned[i] then TSheet(FSheets[i]).Free;
