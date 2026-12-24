@@ -71,12 +71,19 @@ type
     Name: string;               { as written }
     Module: Integer;
     IsFunction, IsPrivate: Boolean;
+    PropKind: Integer;          { 0 a Sub or Function; Property 1 Get, 2 Let, 3 Set }
     RetType: string;
     Params: array of TParam;
     Body: TBlock;
     Line: Integer;
     Error: string;              { why it cannot run ('' when it was read) }
     ErrorLine: Integer;
+  end;
+
+  { Type ... End Type: each entry is a Dim of one or more of its fields }
+  TTypeDef = record
+    Name: string;               { lower case }
+    Fields: TBlock;
   end;
 
   TVbaModuleTree = class
@@ -88,6 +95,8 @@ type
     Base: Integer;
     Decls: TBlock;              { module level Dim and Const }
     Procs: array of TProc;
+    Types: array of TTypeDef;
+    Enums: array of string;     { the names of its Enum blocks, lower case }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -137,6 +146,8 @@ type
     function Unary: TExpr;
     function Postfix(spacedCall: Boolean): TExpr;
     procedure ArgList(e: TExpr; const closer: string);
+    procedure TypeBlock;
+    procedure EnumBlock;
 
     function Block(const stops: array of string): TBlock;
     function AtStop(const stops: array of string): Boolean;
@@ -756,7 +767,7 @@ begin
     end;
     if Cur.Kind = tEOF then Fail('"' + stops[0] + '" is missing');
     if AtStop(stops) then break;
-    if IsWord('end') and ((Peek.Low = 'sub') or (Peek.Low = 'function')) then Fail('"' + stops[0] + '" is missing');
+    if IsWord('end') and ((Peek.Low = 'sub') or (Peek.Low = 'function') or (Peek.Low = 'property')) then Fail('"' + stops[0] + '" is missing');
     Statement(Result);
   until False;
   Dec(Depth);
@@ -1121,6 +1132,12 @@ begin
   pr.IsPrivate := isPrivate;
   pr.Line := Line;
   pr.IsFunction := Cur.Low = 'function';
+  if Cur.Low = 'property' then
+  begin
+    Inc(P);
+    if Cur.Low = 'get' then pr.PropKind := 1 else if Cur.Low = 'let' then pr.PropKind := 2 else pr.PropKind := 3;
+    pr.IsFunction := pr.PropKind = 1;
+  end;
   Inc(P);
   start := P;
   try
@@ -1156,7 +1173,9 @@ begin
       if TakeOp('(') then ExpectOp(')');
     end;
     Depth := 0;
-    if pr.IsFunction then pr.Body := Block(['end function']) else pr.Body := Block(['end sub']);
+    if pr.PropKind > 0 then pr.Body := Block(['end property'])
+    else if pr.IsFunction then pr.Body := Block(['end function'])
+    else pr.Body := Block(['end sub']);
     Inc(P, 2);
   except
     on e: EParse do
@@ -1167,12 +1186,85 @@ begin
       if pr.Name = '' then pr.Name := '?';
       { on to the end of this procedure }
       P := start;
-      while (Cur.Kind <> tEOF) and not (IsWord('end') and ((Peek.Low = 'sub') or (Peek.Low = 'function'))) do Inc(P);
+      while (Cur.Kind <> tEOF) and not (IsWord('end') and ((Peek.Low = 'sub') or (Peek.Low = 'function') or
+        (Peek.Low = 'property'))) do Inc(P);
       SkipLine;
     end;
   end;
   SetLength(M.Procs, Length(M.Procs) + 1);
   M.Procs[High(M.Procs)] := pr;
+end;
+
+procedure TParser.TypeBlock;
+var
+  def: TTypeDef;
+  s: TStmt;
+begin
+  def := Default(TTypeDef);
+  def.Name := LowerCase(Ident);
+  repeat
+    SkipBlank;
+    if Cur.Kind = tEOF then Fail('"End Type" is missing');
+    if IsWord('end') and (Peek.Low = 'type') then break;
+    s := DimStatement(False);
+    SetLength(def.Fields, Length(def.Fields) + 1);
+    def.Fields[High(def.Fields)] := s;
+  until False;
+  SkipLine;
+  SetLength(M.Types, Length(M.Types) + 1);
+  M.Types[High(M.Types)] := def;
+end;
+
+{ Enum: a constant for each name, one more than the one before unless it says otherwise }
+procedure TParser.EnumBlock;
+var
+  s: TStmt;
+  d: TDecl;
+  last, name: string;
+  e, one, prev: TExpr;
+begin
+  SetLength(M.Enums, Length(M.Enums) + 1);
+  M.Enums[High(M.Enums)] := LowerCase(Ident);
+  last := '';
+  repeat
+    SkipBlank;
+    if Cur.Kind = tEOF then Fail('"End Enum" is missing');
+    if IsWord('end') and (Peek.Low = 'enum') then break;
+    name := LowerCase(Ident);
+    if TakeOp('=') then e := Expr
+    else
+    begin
+      one := NewExpr(ekLit);
+      if last = '' then
+      begin
+        one.Val := VNum(0);
+        e := one;
+      end
+      else
+      begin
+        one.Val := VNum(1);
+        prev := NewExpr(ekName);
+        prev.Name := last;
+        e := NewExpr(ekBinary);
+        e.Name := '+';
+        e.Obj := prev;
+        e.Right := one;
+      end;
+    end;
+    s := NewStmt(skDim);
+    s.IsConst := True;
+    d := TDecl.Create;
+    M.FOwned.Add(d);
+    d.Name := name;
+    d.Init := e;
+    SetLength(s.Decls, 1);
+    s.Decls[0] := d;
+    SetLength(M.Decls, Length(M.Decls) + 1);
+    M.Decls[High(M.Decls)] := s;
+    last := name;
+    SkipLine;
+  until False;
+  SkipLine;
 end;
 
 procedure TParser.Module(moduleNo: Integer);
@@ -1197,20 +1289,12 @@ begin
       if Take('private') then isPrivate := True
       else if Take('public') or Take('global') or Take('friend') then ;
       Take('static');
-      if IsWord('sub') or IsWord('function') then Procedure_(isPrivate, moduleNo)
-      else if IsWord('type') or IsWord('enum') then
-      begin
-        { read past: a procedure that uses one will say so when it runs }
-        while (Cur.Kind <> tEOF) and not (IsWord('end') and ((Peek.Low = 'type') or (Peek.Low = 'enum'))) do Inc(P);
-        SkipLine;
-      end
-      else if IsWord('declare') or IsWord('property') or IsWord('event') or IsWord('implements') then
-      begin
-        { calls into Windows and class properties have no place here }
-        if IsWord('property') then
-          while (Cur.Kind <> tEOF) and not (IsWord('end') and (Peek.Low = 'property')) do Inc(P);
-        SkipLine;
-      end
+      if IsWord('sub') or IsWord('function') or IsWord('property') then Procedure_(isPrivate, moduleNo)
+      else if Take('type') then TypeBlock
+      else if Take('enum') then EnumBlock
+      else if IsWord('declare') or IsWord('event') or IsWord('implements') then
+        { calls into Windows and events of its own have no place here }
+        SkipLine
       else if Take('const') then s := DimStatement(True)
       else
       begin

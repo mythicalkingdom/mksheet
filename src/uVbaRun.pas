@@ -41,6 +41,7 @@ type
   TSignal = (sgNone, sgExitFor, sgExitDo, sgExitProc, sgGoto, sgEnd, sgResume, sgResumeNext);
 
   TFrame = class
+    Inst: TVbaObject;           { the object of a class module whose code this is, or nil }
     Proc: TProc;
     Vars: TVbaVars;
     Withs: array of TVal;
@@ -58,6 +59,18 @@ type
     FSteps: Int64;
     FDepth: Integer;
     FLine: Integer;
+    FNextInst: TVbaObject;             { the object the next procedure called belongs to }
+    FClasses: array of Boolean;        { which modules are class modules }
+    FSources: TStringList;
+    function TypeDef(const name: string; out def: TTypeDef): Boolean;
+    function ClassNo(const name: string): Integer;
+    function NewOf(const name: string): TVal;
+    function CopyOf(const v: TVal): TVal;
+    procedure FindClasses;
+    function FindMember(m: Integer; const name: string; kind: Integer): TProc;
+    function CallOn(inst: TVbaObject; pr: TProc; caller: TFrame; call: TExpr; const given: array of TVal): TVal;
+    function IsEnum(const name: string): Boolean;
+    function NewRecord(const def: TTypeDef): TVal;
     function Module(i: Integer): TVbaModuleTree;
     function NewVar(vars: TVbaVars; const name, typeName: string): TVbaVar;
     function Default_(const typeName: string): TVal;
@@ -105,6 +118,247 @@ uses Math, StrUtils, DateUtils, uVbaLib;
 
 {$I uVbaBuiltins.inc}
 
+type
+  { a variable of a Type: its fields by name }
+  TRecObj = class(TVbaObject)
+    Runner: TVbaRunner;
+    Name: string;
+    Vars: TVbaVars;
+    destructor Destroy; override;
+    function TypeName: string; override;
+    function Get(const member_: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const member_: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+    function TakesObject(const member_: string): Boolean; override;
+  end;
+
+  { an object of a class module }
+  TClassObj = class(TVbaObject)
+    Runner: TVbaRunner;
+    No: Integer;
+    Vars: TVbaVars;
+    destructor Destroy; override;
+    function TypeName: string; override;
+    function Get(const member_: string; const args: TVbaArgs; out v: TVal): Boolean; override;
+    function Put(const member_: string; const args: TVbaArgs; const v: TVal): Boolean; override;
+    function TakesObject(const member_: string): Boolean; override;
+  end;
+
+destructor TRecObj.Destroy;
+begin
+  Vars.Free;
+  inherited Destroy;
+end;
+
+function TRecObj.TypeName: string;
+begin
+  Result := Name;
+end;
+
+function TRecObj.TakesObject(const member_: string): Boolean;
+begin
+  Result := True;
+end;
+
+function TRecObj.Get(const member_: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  x: TVbaVar;
+begin
+  Result := Vars.TryGetValue(member_, x);
+  if not Result then exit;
+  if Length(args) > 0 then v := Runner.Index(x.V, args) else v := x.V;
+end;
+
+{ an element of an array held by a field or a variable }
+procedure PutElement(runner: TVbaRunner; x: TVbaVar; const args: TVbaArgs; const v: TVal);
+var
+  idx: array of Integer;
+  i: Integer;
+begin
+  if x.V.K <> vtArray then VbaFail(13, 'Type mismatch: this is not an array');
+  SetLength(idx, Length(args));
+  for i := 0 to High(args) do idx[i] := ToLong(args[i].V);
+  x.V.A.Data[x.V.A.Index(idx)] := runner.Coerce(runner.CopyOf(v), x.TypeName);
+end;
+
+function TRecObj.Put(const member_: string; const args: TVbaArgs; const v: TVal): Boolean;
+var
+  x: TVbaVar;
+begin
+  Result := Vars.TryGetValue(member_, x);
+  if not Result then exit;
+  if Length(args) > 0 then PutElement(Runner, x, args, v)
+  else x.V := Runner.Coerce(Runner.CopyOf(v), x.TypeName);
+end;
+
+destructor TClassObj.Destroy;
+begin
+  Vars.Free;
+  inherited Destroy;
+end;
+
+function TClassObj.TypeName: string;
+begin
+  Result := Runner.Module(No).Name;
+end;
+
+function TClassObj.TakesObject(const member_: string): Boolean;
+begin
+  Result := True;
+end;
+
+function TClassObj.Get(const member_: string; const args: TVbaArgs; out v: TVal): Boolean;
+var
+  x: TVbaVar;
+  pr: TProc;
+  vals: array of TVal;
+  i: Integer;
+begin
+  v := VEmpty;
+  if Vars.TryGetValue(member_, x) then
+  begin
+    if Length(args) > 0 then v := Runner.Index(x.V, args) else v := x.V;
+    exit(True);
+  end;
+  pr := Runner.FindMember(No, member_, 1);
+  if pr = nil then pr := Runner.FindMember(No, member_, 0);
+  Result := pr <> nil;
+  if not Result then exit;
+  SetLength(vals, Length(args));
+  for i := 0 to High(args) do vals[i] := args[i].V;
+  v := Runner.CallOn(Self, pr, nil, nil, vals);
+end;
+
+function TClassObj.Put(const member_: string; const args: TVbaArgs; const v: TVal): Boolean;
+var
+  x: TVbaVar;
+  pr: TProc;
+  vals: array of TVal;
+  i: Integer;
+begin
+  if Vars.TryGetValue(member_, x) then
+  begin
+    if Length(args) > 0 then PutElement(Runner, x, args, v)
+    else if v.K in [vtObj, vtNothing] then x.V := Runner.CopyOf(v)
+    else x.V := Runner.Coerce(v, x.TypeName);
+    exit(True);
+  end;
+  pr := nil;
+  if v.K in [vtObj, vtNothing] then pr := Runner.FindMember(No, member_, 3);
+  if pr = nil then pr := Runner.FindMember(No, member_, 2);
+  if pr = nil then pr := Runner.FindMember(No, member_, 3);
+  Result := pr <> nil;
+  if not Result then exit;
+  SetLength(vals, Length(args) + 1);
+  for i := 0 to High(args) do vals[i] := args[i].V;
+  vals[High(vals)] := v;
+  Runner.CallOn(Self, pr, nil, nil, vals);
+end;
+
+function TVbaRunner.TypeDef(const name: string; out def: TTypeDef): Boolean;
+var
+  m, i: Integer;
+begin
+  for m := 0 to FModules.Count - 1 do
+    for i := 0 to High(Module(m).Types) do
+      if Module(m).Types[i].Name = name then
+      begin
+        def := Module(m).Types[i];
+        exit(True);
+      end;
+  Result := False;
+end;
+
+function TVbaRunner.ClassNo(const name: string): Integer;
+var
+  m: Integer;
+begin
+  for m := 0 to FModules.Count - 1 do
+    if FClasses[m] and SameText(Module(m).Name, name) then exit(m);
+  Result := -1;
+end;
+
+{ New name: an object of a class module, else one of the library's }
+function TVbaRunner.NewOf(const name: string): TVal;
+var
+  m: Integer;
+  o: TClassObj;
+  f: TFrame;
+  i: Integer;
+  pr: TProc;
+begin
+  m := ClassNo(name);
+  if m < 0 then exit(NewObject(Pool, name));
+  Step;
+  o := TClassObj.Create(Pool);
+  o.Runner := Self;
+  o.No := m;
+  o.Vars := TVbaVars.Create;
+  f := TFrame.Create;
+  f.Proc := TProc.Create;
+  f.Proc.Module := m;
+  f.Vars := o.Vars;
+  f.Inst := o;
+  try
+    for i := 0 to High(Module(m).Decls) do Declare(f, o.Vars, Module(m).Decls[i]);
+  finally
+    f.Proc.Free;
+    f.Free;
+  end;
+  pr := FindMember(m, 'class_initialize', 0);
+  if pr <> nil then CallOn(o, pr, nil, nil, []);
+  Result := VObj(o);
+end;
+
+{ a variable of a Type is copied when it is assigned; everything else is as it is }
+function TVbaRunner.CopyOf(const v: TVal): TVal;
+var
+  from, to_: TRecObj;
+  x, y: TVbaVar;
+  pair: specialize TPair<string, TVbaVar>;
+  a: TVbaArray;
+  i: Integer;
+begin
+  Result := v;
+  if (v.K <> vtObj) or not (v.O is TRecObj) then exit;
+  from := TRecObj(v.O);
+  to_ := TRecObj.Create(Pool);
+  to_.Runner := Self;
+  to_.Name := from.Name;
+  to_.Vars := TVbaVars.Create;
+  for pair in from.Vars do
+  begin
+    x := pair.Value;
+    y := NewVar(to_.Vars, pair.Key, x.TypeName);
+    if x.V.K = vtArray then
+    begin
+      a := TVbaArray.Create(Pool);
+      a.Lo := Copy(x.V.A.Lo);
+      a.Len := Copy(x.V.A.Len);
+      SetLength(a.Data, Length(x.V.A.Data));
+      for i := 0 to High(a.Data) do a.Data[i] := CopyOf(x.V.A.Data[i]);
+      y.V := VArr(a);
+    end
+    else y.V := CopyOf(x.V);
+  end;
+  Result := VObj(to_);
+end;
+
+{ a member of a class module: kind 0 Sub or Function, 1 to 3 Property Get, Let, Set }
+function TVbaRunner.FindMember(m: Integer; const name: string; kind: Integer): TProc;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Module(m).Procs) do
+    if (Module(m).Procs[i].PropKind = kind) and SameText(Module(m).Procs[i].Name, name) then exit(Module(m).Procs[i]);
+  Result := nil;
+end;
+
+function TVbaRunner.CallOn(inst: TVbaObject; pr: TProc; caller: TFrame; call: TExpr; const given: array of TVal): TVal;
+begin
+  FNextInst := inst;
+  Result := CallProc(pr, caller, call, given);
+end;
+
 function TVbaHost.Global(const name: string; const args: TVbaArgs; out v: TVal): Boolean;
 begin
   v := VEmpty;
@@ -146,6 +400,7 @@ begin
   FHost := host;
   FModules := TList.Create;
   FVarList := TList.Create;
+  FSources := TStringList.Create;
   Pool := TVbaPool.Create;
   MaxSteps := 20000000;
   ErrObject := TErrObject.Create(Pool);
@@ -160,6 +415,7 @@ begin
   for i := 0 to High(FModVars) do FModVars[i].Free;
   for i := 0 to FVarList.Count - 1 do TObject(FVarList[i]).Free;
   FVarList.Free;
+  FSources.Free;
   Pool.Free;
   inherited Destroy;
 end;
@@ -174,6 +430,35 @@ begin
   FModules.Add(ParseVbaModule(name, source, FModules.Count));
   SetLength(FModVars, FModules.Count);
   FModVars[High(FModVars)] := nil;
+  SetLength(FClasses, FModules.Count);
+  FSources.Add(source);
+end;
+
+{ A class module says of itself that it has a global name space but, unlike a sheet's module, no base; without such
+  lines, one that the code makes an object of with New is one. }
+procedure TVbaRunner.FindClasses;
+var
+  i, k, p, e: Integer;
+  text, name: string;
+begin
+  for k := 0 to FModules.Count - 1 do
+  begin
+    FClasses[k] := (Pos('Attribute VB_GlobalNameSpace', FSources[k]) > 0) and (Pos('Attribute VB_Base', FSources[k]) = 0);
+    if FClasses[k] then continue;
+    name := LowerCase(Module(k).Name);
+    for i := 0 to FSources.Count - 1 do
+    begin
+      text := LowerCase(FSources[i]);
+      p := Pos('new ' + name, text);
+      while p > 0 do
+      begin
+        e := p + 4 + Length(name);
+        if ((p = 1) or (text[p - 1] in [' ', #9, '=', '('])) and ((e > Length(text)) or not (text[e] in ['a'..'z', '0'..'9', '_'])) then
+          FClasses[k] := True;
+        p := PosEx('new ' + name, text, p + 1);
+      end;
+    end;
+  end;
 end;
 
 function TVbaRunner.Macros: specialize TArray<TVbaProcInfo>;
@@ -183,12 +468,13 @@ var
 begin
   Result := nil;
   n := 0;
+  FindClasses;
   for m := 0 to FModules.Count - 1 do
     for i := 0 to High(Module(m).Procs) do
     begin
       pr := Module(m).Procs[i];
       { as in Excel: public Subs that need nothing; and event handlers are not for starting by hand }
-      if pr.IsFunction or pr.IsPrivate or ((Length(pr.Params) > 0) and not pr.Params[0].IsOptional) then continue;
+      if FClasses[m] or (pr.PropKind > 0) or pr.IsFunction or pr.IsPrivate or ((Length(pr.Params) > 0) and not pr.Params[0].IsOptional) then continue;
       SetLength(Result, n + 1);
       Result[n].Module := Module(m).Name;
       Result[n].Name := pr.Name;
@@ -214,12 +500,13 @@ begin
   { its own module first }
   if (modName = '') and (fromModule >= 0) then
     for i := 0 to High(Module(fromModule).Procs) do
-      if LowerCase(Module(fromModule).Procs[i].Name) = low then exit(Module(fromModule).Procs[i]);
+      if (Module(fromModule).Procs[i].PropKind < 2) and (LowerCase(Module(fromModule).Procs[i].Name) = low) then exit(Module(fromModule).Procs[i]);
   for m := 0 to FModules.Count - 1 do
   begin
     if (modName <> '') and (LowerCase(Module(m).Name) <> modName) then continue;
     for i := 0 to High(Module(m).Procs) do
-      if (LowerCase(Module(m).Procs[i].Name) = low) and ((modName <> '') or not Module(m).Procs[i].IsPrivate) then
+      if (Module(m).Procs[i].PropKind < 2) and not ((modName = '') and FClasses[m]) and
+        (LowerCase(Module(m).Procs[i].Name) = low) and ((modName <> '') or not Module(m).Procs[i].IsPrivate) then
         exit(Module(m).Procs[i]);
   end;
   Result := nil;
@@ -235,6 +522,8 @@ begin
 end;
 
 function TVbaRunner.Default_(const typeName: string): TVal;
+var
+  def: TTypeDef;
 begin
   case typeName of
     'integer', 'long', 'longlong', 'byte', 'double', 'single', 'currency', 'decimal': Result := VNum(0);
@@ -243,8 +532,44 @@ begin
     'date': Result := VDateV(0);
     '', 'variant': Result := VEmpty;
   else
-    Result := VNothing;
+    if TypeDef(typeName, def) then Result := NewRecord(def) else Result := VNothing;
   end;
+end;
+
+function TVbaRunner.IsEnum(const name: string): Boolean;
+var
+  m, i: Integer;
+begin
+  for m := 0 to FModules.Count - 1 do
+    for i := 0 to High(Module(m).Enums) do
+      if Module(m).Enums[i] = name then exit(True);
+  Result := False;
+end;
+
+function TVbaRunner.NewRecord(const def: TTypeDef): TVal;
+var
+  o: TRecObj;
+  f: TFrame;
+  i: Integer;
+begin
+  Step;
+  Inc(FDepth);
+  if FDepth > 200 then VbaFail(28, 'A Type that holds itself');
+  o := TRecObj.Create(Pool);
+  o.Runner := Self;
+  o.Name := def.Name;
+  o.Vars := TVbaVars.Create;
+  f := TFrame.Create;
+  f.Proc := TProc.Create;
+  f.Vars := o.Vars;
+  try
+    for i := 0 to High(def.Fields) do Declare(f, o.Vars, def.Fields[i]);
+  finally
+    f.Proc.Free;
+    f.Free;
+    Dec(FDepth);
+  end;
+  Result := VObj(o);
 end;
 
 function TVbaRunner.Coerce(const v: TVal; const typeName: string): TVal;
@@ -279,6 +604,7 @@ var
   m: Integer;
 begin
   if (f <> nil) and f.Vars.TryGetValue(name, Result) then exit;
+  if (f <> nil) and (f.Inst <> nil) and TClassObj(f.Inst).Vars.TryGetValue(name, Result) then exit;
   if (f <> nil) and (f.Proc <> nil) then
     if (FModVars[f.Proc.Module] <> nil) and FModVars[f.Proc.Module].TryGetValue(name, Result) then exit;
   { a Public one of another module }
@@ -373,7 +699,7 @@ begin
       x.V := VArr(a);
     end
     else if d.IsNew then
-      x.V := NewObject(Pool, d.TypeName);
+      x.V := NewOf(d.TypeName);
   end;
 end;
 
@@ -450,6 +776,7 @@ begin
     exit(CallProc(pr, f, nil, vals));
   end;
   if name = 'err' then exit(VObj(ErrObject));
+  if (name = 'me') and (f.Inst <> nil) then exit(VObj(f.Inst));
   if FHost.Global(name, args, Result) then exit;
   if Builtin(name, args, Result) then exit;
   if Constant(name, Result) then exit;
@@ -494,6 +821,8 @@ function TVbaRunner.Eval(f: TFrame; e: TExpr): TVal;
 var
   v: TVal;
   name: string;
+  obj: TVbaObject;
+  pr: TProc;
 begin
   FLine := e.Line;
   case e.Kind of
@@ -504,6 +833,8 @@ begin
         { a module named in front: Module1.Total }
         if (e.Obj <> nil) and (e.Obj.Kind = ekName) and (LookupVar(f, e.Obj.Name) = nil) and (FindProc(e.Obj.Name + '.' + e.Name, -1) <> nil) then
           exit(CallProc(FindProc(e.Obj.Name + '.' + e.Name, -1), f, nil, []));
+        { Colour.Red of an Enum }
+        if (e.Obj <> nil) and (e.Obj.Kind = ekName) and IsEnum(e.Obj.Name) then exit(EvalName(f, e.Name, nil, False));
         { VBA.Trim and the like }
         if (e.Obj <> nil) and (e.Obj.Kind = ekName) and (e.Obj.Name = 'vba') then exit(EvalName(f, e.Name, nil, False));
         Result := Member(MemberOf(f, e), e.Name, nil);
@@ -518,7 +849,13 @@ begin
         if (name = 'run') and (e.Obj.Obj <> nil) and (e.Obj.Obj.Kind = ekName) and (e.Obj.Obj.Name = 'application') then
           Result := RunNamed(f, EvalArgs(f, e))
         else
-          Result := Member(MemberOf(f, e.Obj), name, EvalArgs(f, e));
+        begin
+          obj := MemberOf(f, e.Obj);
+          pr := nil;
+          if obj is TClassObj then pr := FindMember(TClassObj(obj).No, name, 0);
+          if pr <> nil then Result := CallOn(obj, pr, f, e, [])
+          else Result := Member(obj, name, EvalArgs(f, e));
+        end;
       end
       else
         Result := Index(Eval(f, e.Obj), EvalArgs(f, e));
@@ -535,7 +872,7 @@ begin
         else Result := VNum(ToNum(v));
       end;
     ekBinary: Result := Binary(f, e);
-    ekNew: Result := NewObject(Pool, e.Name);
+    ekNew: Result := NewOf(e.Name);
     ekTypeOf:
       begin
         v := Eval(f, e.Obj);
@@ -674,6 +1011,7 @@ var
       if not (v.K in [vtObj, vtNothing]) then VbaFail(424, 'Object required');
       exit(v);
     end;
+    if (v.K = vtObj) and (v.O is TRecObj) then exit(CopyOf(v));
     Result := Plain(v);
     if Result.K = vtArray then
     begin
@@ -690,6 +1028,11 @@ var
     r: TVal;
   begin
     if o.TakesObject(member_) and (v.K = vtObj) and o.Put(member_, a, v) then exit;
+    if (o is TClassObj) or (o is TRecObj) then
+    begin
+      if o.Put(member_, a, Plain(v)) then exit;
+      VbaFail(438, '"' + member_ + '" of ' + o.TypeName + ' cannot be set');
+    end;
     if o.Put(member_, a, Plain(v)) then exit;
     { Cells(1, 2).Font(…) = : the member is an object whose value is set }
     if (member_ <> '') and o.Get(member_, a, r) and (r.K = vtObj) and r.O.Put('', nil, Plain(v)) then exit;
@@ -703,6 +1046,12 @@ begin
     ekName:
       begin
         x := LookupVar(f, t.Name);
+        { a property of its own, set by its bare name inside a class }
+        if (x = nil) and (f.Inst <> nil) and ((FindMember(f.Proc.Module, t.Name, 2) <> nil) or (FindMember(f.Proc.Module, t.Name, 3) <> nil)) then
+        begin
+          PutValue(f.Inst, t.Name, nil);
+          exit;
+        end;
         if x = nil then
         begin
           if not s.IsSet and FHost.SetGlobal(t.Name, nil, Plain(v)) then exit;
@@ -711,7 +1060,8 @@ begin
         end;
         if x.IsConst then VbaFail(10, '"' + t.Name + '" is a constant');
         if s.IsSet then x.V := Stored
-        else if (x.V.K = vtObj) and (x.TypeName <> '') and (x.TypeName <> 'variant') then PutValue(x.V.O, '', nil)
+        else if (x.V.K = vtObj) and (x.TypeName <> '') and (x.TypeName <> 'variant') and not (x.V.O is TRecObj) then
+          PutValue(x.V.O, '', nil)
         else x.V := Coerce(Stored, x.TypeName);
       end;
     ekMember:
@@ -785,6 +1135,9 @@ begin
   f := TFrame.Create;
   f.Proc := pr;
   f.Vars := TVbaVars.Create;
+  if FNextInst <> nil then f.Inst := FNextInst
+  else if (caller <> nil) and (caller.Inst <> nil) and (pr.Module = caller.Proc.Module) then f.Inst := caller.Inst;
+  FNextInst := nil;
   try
     { the arguments in the order of the parameters }
     SetLength(args, Length(pr.Params));
@@ -1180,10 +1533,12 @@ begin
     exit;
   end;
   ErrorModule := Module(pr.Module).Name;
+  FNextInst := nil;
+  FindClasses;
   try
-    { the variables of the modules }
+    { the variables of the modules; those of a class module belong to each of its objects }
     for m := 0 to FModules.Count - 1 do
-      if FModVars[m] = nil then
+      if (FModVars[m] = nil) and not FClasses[m] then
       begin
         FModVars[m] := TVbaVars.Create;
         f := TFrame.Create;
@@ -1224,6 +1579,8 @@ end;
 function TVbaRunner.CallFunction(const name: string; const args: array of TVal): TVal;
 begin
   FSteps := 0;
+  FNextInst := nil;
+  FindClasses;
   Result := CallProc(FindProc(name, -1), nil, nil, args);
 end;
 

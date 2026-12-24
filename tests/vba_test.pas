@@ -559,12 +559,111 @@ begin
     'Sub Main2(x)'#10'Debug.Print x'#10'End Sub'#10'Function Twice(x)'#10'Twice = x * 2'#10'End Function');
 end;
 
+procedure TestTypesAndClasses;
+const
+  Counter =
+    'Attribute VB_GlobalNameSpace = False'#10 +
+    'Private total As Long'#10 +
+    'Public Label As String'#10 +
+    'Private Sub Class_Initialize()'#10 +
+    '  total = 100'#10 +
+    'End Sub'#10 +
+    'Public Sub Add(ByVal n As Long)'#10 +
+    '  total = total + n'#10 +
+    'End Sub'#10 +
+    'Public Property Get Value() As Long'#10 +
+    '  Value = total'#10 +
+    'End Property'#10 +
+    'Public Property Let Value(ByVal v As Long)'#10 +
+    '  total = v'#10 +
+    'End Property'#10 +
+    'Public Function Twice() As Long'#10 +
+    '  Twice = Value * 2'#10 +
+    'End Function'#10 +
+    'Public Sub Reset()'#10 +
+    '  Value = 0'#10 +
+    '  Add 1'#10 +
+    'End Sub'#10 +
+    'Public Function Itself() As Counter'#10 +
+    '  Set Itself = Me'#10 +
+    'End Function'#10 +
+    'Public Sub Grow(ByRef n As Long)'#10 +
+    '  n = n + total'#10 +
+    'End Sub';
+
+  procedure With_(const main, want, what: string; const decls: string = '');
+  var
+    e: string;
+  begin
+    Fresh(decls + #10 + 'Sub Main()' + #10 + main + #10 + 'End Sub');
+    run.AddModule('Counter', Counter);
+    if run.Execute('Main') then e := host.Output.CommaText else e := Format('line %d: %s', [run.ErrorLine, run.ErrorText]);
+    Same(e, want, what);
+  end;
+
+const
+  Types =
+    'Private Type Line_'#10 +
+    '  Item As String'#10 +
+    '  Qty As Long'#10 +
+    '  Sizes(1 To 3) As Double'#10 +
+    'End Type'#10 +
+    'Type Order'#10 +
+    '  First As Line_'#10 +
+    '  Who As String'#10 +
+    'End Type'#10 +
+    'Public Enum Colour'#10 +
+    '  Red = 2'#10 +
+    '  Green'#10 +
+    '  Blue = 10'#10 +
+    '  Black'#10 +
+    'End Enum';
+begin
+  With_('Dim a As Line_, b As Line_'#10 +
+    'a.Item = "pen": a.Qty = 3: a.Sizes(2) = 1.5'#10 +
+    'b = a'#10 +
+    'b.Qty = 9: b.Sizes(2) = 7'#10 +
+    'Debug.Print a.Item & a.Qty & "/" & a.Sizes(2) & " " & b.Item & b.Qty & "/" & b.Sizes(2)', '"pen3/1.5 pen9/7"',
+    'a Type is copied when assigned', Types);
+  With_('Dim o As Order, list(1 To 2) As Line_'#10 +
+    'o.First.Qty = 4: o.Who = "ann"'#10 +
+    'list(2).Qty = o.First.Qty + 1'#10 +
+    'list(1) = list(2)'#10 +
+    'list(1).Qty = 20'#10 +
+    'With o.First'#10 +
+    '  .Item = "pad"'#10 +
+    'End With'#10 +
+    'Debug.Print o.First.Item & o.First.Qty & ";" & list(1).Qty & ";" & list(2).Qty', 'pad4;20;5', 'Types inside Types and arrays', Types);
+  With_('Dim a As Line_'#10'Change a'#10'Debug.Print a.Qty', '8', 'a Type is passed by reference',
+    Types + #10'Sub Change(x As Line_)'#10'x.Qty = 8'#10'End Sub');
+  With_('Debug.Print Red & Green & Blue & Colour.Black', '231011', 'an Enum', Types);
+  With_('Dim c As New Counter'#10 +
+    'c.Add 5'#10 +
+    'c.Label = "tally"'#10 +
+    'Debug.Print c.Label & ";" & c.Value & ";" & c.Twice & ";" & TypeName(c)', 'tally;105;210;Counter', 'a class');
+  With_('Dim a As Counter, b As Counter'#10 +
+    'Set a = New Counter'#10 +
+    'Set b = New Counter'#10 +
+    'a.Value = 7'#10 +
+    'b.Reset'#10 +
+    'Debug.Print a.Value & ";" & b.Value & ";" & a.Itself().Value & ";" & (a Is a.Itself) & ";" & (a Is b)',
+    '7;1;7;True;False', 'objects are their own');
+  With_('Dim c As New Counter, n As Long, all As New Collection'#10 +
+    'n = 1'#10 +
+    'c.Grow n'#10 +
+    'all.Add c'#10 +
+    'all(1).Add 1'#10 +
+    'Debug.Print n & ";" & all(1).Value & ";" & c.Value', '101;101;101', 'by reference and in a collection');
+  With_('Dim c As New Counter'#10'Debug.Print c.Nothing_', 'line 4: "nothing_" of Counter is not supported', 'no such member');
+end;
+
 begin
   FormulaDialect := fdOpen;
   Language;
   Cells_;
   Project;
   TestObjects;
+  TestTypesAndClasses;
   run.Free;
   host.Free;
   calc.Free;
