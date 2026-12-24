@@ -1149,8 +1149,16 @@ var
 
   function WorkbookPr: string;
   begin
-    if AsMacroFile and (book.CodeName <> '') then Result := '<workbookPr codeName="' + XmlEsc(book.CodeName) + '"/>'
-    else Result := '';
+    Result := book.XlBookPr;
+    if AsMacroFile and (book.CodeName <> '') then Result := Result + ' codeName="' + XmlEsc(book.CodeName) + '"';
+    if Result <> '' then Result := '<workbookPr' + Result + '/>';
+    if book.XlSharing <> '' then Result := '<fileSharing' + book.XlSharing + '/>' + Result;
+    if book.XlProtection <> '' then Result := Result + '<workbookProtection' + book.XlProtection + '/>';
+  end;
+
+  function CalcPr: string;
+  begin
+    if book.XlCalc = '' then Result := '' else Result := '<calcPr' + book.XlCalc + '/>';
   end;
 
   function MacroRel: string;
@@ -1272,7 +1280,7 @@ begin
         end;
     end;
     if linkRefs <> '' then linkRefs := '<externalReferences>' + linkRefs + '</externalReferences>';
-    wb := wb + '</sheets>' + linkRefs + DefinedNamesXml(book) + pcaches + '</workbook>';
+    wb := wb + '</sheets>' + linkRefs + DefinedNamesXml(book) + CalcPr + pcaches + '</workbook>';
     { a drawing for each sheet with charts, and a part for each chart; a sheet with notes has a comments part and the old
       kind of drawing that Excel wants to show them }
     drawings := 0;
@@ -2424,8 +2432,53 @@ begin
   sheets.Free;
 end;
 
+type
+  TDated = record
+    Sheet: TSheet;
+    Cells: TList;
+  end;
+  PDated = ^TDated;
+
+procedure NoteDated(cell: TCell; data: Pointer);
+var
+  code: string;
+  d: Double;
+begin
+  if (cell.Formula <> nil) or not CellNumber(cell, d) then exit;
+  code := LowerCase(PDated(data)^.Sheet.Layout.StyleOf(cell.Row, cell.Col).NumFmt);
+  { dates, not times of day or lengths of time }
+  if IsDateCode(code) and ((Pos('y', code) > 0) or (Pos('d', code) > 0) or
+     ((Pos('m', code) > 0) and (Pos('h', code) = 0) and (Pos('s', code) = 0))) then PDated(data)^.Cells.Add(cell);
+end;
+
+{ a file that counts its dates from 1904: the ones written into cells are moved to the usual count }
+procedure CountFrom1900(sh: TSheet);
+var
+  job: TDated;
+  i: Integer;
+  cell: TCell;
+  d: Double;
+  fs: TFormatSettings;
+begin
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  job.Sheet := sh;
+  job.Cells := TList.Create;
+  try
+    sh.EachCell(@NoteDated, @job);
+    for i := 0 to job.Cells.Count - 1 do
+    begin
+      cell := TCell(job.Cells[i]);
+      if CellNumber(cell, d) then sh.Put(cell.Row, cell.Col, FloatToStrF(d + 1462, ffGeneral, 17, 0, fs));
+    end;
+  finally
+    job.Cells.Free;
+  end;
+end;
+
 procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings);
 var
+  date1904: Boolean;
   k_: Integer;
   runs_: string;
   srels: TRelList;
@@ -2444,6 +2497,26 @@ var
   sh: TSheet;
   unread: Integer = 0;
   states: string = '';
+  { the attributes of an element of the workbook, as they are to be written again }
+  function Carried(const element: string; const without: array of string): string;
+  var
+    n: TDOMNode;
+    k, j: Integer;
+    name: string;
+    skip: Boolean;
+  begin
+    Result := '';
+    n := Child(wdoc.DocumentElement, element);
+    if (n = nil) or (n.Attributes = nil) then exit;
+    for k := 0 to n.Attributes.Length - 1 do
+    begin
+      name := UTF8Encode(n.Attributes[k].NodeName);
+      skip := Pos(':', name) > 0;
+      for j := 0 to High(without) do skip := skip or (name = without[j]);
+      if not skip then Result := Result + ' ' + name + '="' + XmlEsc(UTF8Encode(n.Attributes[k].NodeValue)) + '"';
+    end;
+  end;
+
 begin
   media := TStringList.Create;
   if FormulaDialect <> fdOpen then raise Exception.Create('Excel files need the OpenFormula dialect');
@@ -2516,6 +2589,14 @@ begin
       SetString(book.Macros, PAnsiChar(sink.Get('xl/vbaProject.bin').Memory), sink.Get('xl/vbaProject.bin').Size);
     book.CodeName := '';
     if Child(wdoc.DocumentElement, 'workbookPr') <> nil then book.CodeName := Attr(Child(wdoc.DocumentElement, 'workbookPr'), 'codeName');
+    book.XlSharing := Carried('fileSharing', []);
+    book.XlBookPr := Carried('workbookPr', ['codeName', 'date1904']);
+    book.XlProtection := Carried('workbookProtection', []);
+    { (without calcId Excel works everything out afresh, as it should for a file saved here) }
+    book.XlCalc := Carried('calcPr', ['calcId']);
+    date1904 := False;
+    s := Child(wdoc.DocumentElement, 'workbookPr');
+    if s <> nil then date1904 := (Attr(s, 'date1904') = '1') or (Attr(s, 'date1904') = 'true');
     while book.Count > 1 do book.Delete(book[book.Count - 1]);
     book[0].Clear;
     book[0].Layout.Clear;
@@ -2570,12 +2651,15 @@ begin
         ReadSparks(book, book[i], shdoc);
         ReadPictures(book[i], sink, targets[i], shdoc, srels, media, leftOut);
         ReadComments(book[i], sink, targets[i]);
+        if date1904 then CountFrom1900(book[i]);
         ReadButtons(book[i], sink, targets[i]);
       finally
         shdoc.Free;
       end;
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
+
+    if date1904 and (leftOut <> nil) then leftOut.Add('dates counted from 1904 (changed to the usual count, and saved so)');
 
     if (unread > 0) and (leftOut <> nil) then
       leftOut.Add('formulas that cannot be read (their last results are kept as plain values)=' + IntToStr(unread));

@@ -73,6 +73,9 @@ type
       the workbook by }
     Macros: RawByteString;
     CodeName: string;
+    { settings of an Excel file that are only carried: the attributes of fileSharing, of workbookPr (but the code name
+      and the date system), of workbookProtection and of calcPr }
+    XlSharing, XlBookPr, XlProtection, XlCalc: string;
     { raised on every change of the sheet list, name or order (the calculator rebuilds its index) }
     Version: Cardinal;
     { the styles of all the sheets (a style has the same number on every sheet) }
