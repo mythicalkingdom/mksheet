@@ -749,30 +749,39 @@ function FnBitXor(const a: TNodeArray; s: TCellSource): TValue; begin Result := 
 function FnBitLShift(const a: TNodeArray; s: TCellSource): TValue; begin Result := Bits(a, s, 3); end;
 function FnBitRShift(const a: TNodeArray; s: TCellSource): TValue; begin Result := Bits(a, s, 4); end;
 
-const
-  RomanValues: array[0..12] of Integer = (1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1);
-  RomanSigns: array[0..12] of string = ('M', 'CM', 'D', 'CD', 'C', 'XC', 'L', 'XL', 'X', 'IX', 'V', 'IV', 'I');
-
-{ the classic form; Excel's shortened ones are not done }
+{ the classic form (0, or TRUE) and Excel's ever shorter ones, to 4 (FALSE): each allows more pairs than the last }
 function FnRoman(const a: TNodeArray; s: TCellSource): TValue;
+const
+  { the pairs, largest first, and the form from which each may be used }
+  Values: array[0..24] of Integer = (1000, 999, 995, 990, 950, 900, 500, 499, 495, 490, 450, 400, 100, 99, 95, 90, 50,
+    49, 45, 40, 10, 9, 5, 4, 1);
+  Signs: array[0..24] of string = ('M', 'IM', 'VM', 'XM', 'LM', 'CM', 'D', 'ID', 'VD', 'XD', 'LD', 'CD', 'C', 'IC', 'VC',
+    'XC', 'L', 'IL', 'VL', 'XL', 'X', 'IX', 'V', 'IV', 'I');
+  From: array[0..24] of Integer = (0, 4, 3, 2, 1, 0, 0, 4, 3, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0);
 var
   x, form: Double;
   n, i: Integer;
   t: string;
-  bad: TValue;
+  bad, v: TValue;
 begin
   if not ArgNumber(a[0], s, x, bad) then exit(bad);
   form := 0;
-  if Length(a) > 1 then if not ArgNumber(a[1], s, form, bad) then exit(bad);
-  if (x < 0) or (x > 3999) or (form <> 0) then exit(ErrValue);
+  if Length(a) > 1 then
+  begin
+    v := a[1].Eval(s);
+    if (v.Kind = vkNum) and v.IsBool then form := 4 * Ord(v.Num = 0)
+    else if not ArgNumber(a[1], s, form, bad) then exit(bad);
+  end;
+  if (x < 0) or (x >= 4000) or (form < 0) or (form >= 5) then exit(ErrValue);
   n := Trunc(x);
   t := '';
-  for i := 0 to 12 do
-    while n >= RomanValues[i] do
-    begin
-      t := t + RomanSigns[i];
-      Dec(n, RomanValues[i]);
-    end;
+  for i := 0 to High(Values) do
+    if From[i] <= Trunc(form) then
+      while n >= Values[i] do
+      begin
+        t := t + Signs[i];
+        Dec(n, Values[i]);
+      end;
   Result := StrValue(t);
 end;
 

@@ -23,12 +23,13 @@ begin
 end;
 
 const
-  sums: array[0..17, 0..1] of string = (
+  sums: array[0..21, 0..1] of string = (
     ('=AVERAGE(A1:A4)', '3'), ('=MIN(A1:A4)', '1'), ('=ARRAYFORMULA(MIN(IF(A1:A3="word";9;A1:A3)))', '1'), ('=SUM(INDEX(A1:B3;0;1))', '6'),
     ('=COUNTIF(B1;1)', '1'), ('=ISNUMBER(H1)+ISNUMBER(TRUE())', '0'), ('=("3"+1)', '4'), ('=--(TRUE()=1)', '0'),
     ('=ERROR.TYPE(A7)', '1'), ('=ERROR.TYPE(A6)', '6'), ('=COUNTA(A1;A6;A7)', '3'), ('=COUNTIF(A5:A7;1/0)', '0'),
     ('=HOUR(TIME(27;0;0))', '3'), ('=YEAR(0)', '1900'), ('=IF("tRue";2;3)', '2'), ('=--AND("1";1)', '1'),
-    ('=SUMXMY2(2;4)', '4'), ('=LEN(TEXT(1234567.891;"# ??/??"))', '13'));
+    ('=SUMXMY2(2;4)', '4'), ('=IMABS("3+4i")', '5'),
+    ('=ARABIC(ROMAN(499;4))', '499'), ('=LEN(ROMAN(499;1))', '6'), ('=--(IMSUM("1+i";"2-3i")="3-2i")', '1'), ('=LEN(TEXT(1234567.891;"# ??/??"))', '13'));
   names: array[0..6] of string = ('US Average', 'AKGD', 'AKMS', 'AZNM', 'CAMX', 'ERCT', 'FRCC');
 begin
   FormulaDialect := fdOpen;
