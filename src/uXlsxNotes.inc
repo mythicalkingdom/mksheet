@@ -18,8 +18,11 @@ end;
 { the boxes of the comments, hidden until the mouse is over the cell; drawing is the number of the part, for the shape ids }
 function NotesVml(sh: TSheet; drawing: Integer): string;
 var
-  i: Integer;
+  i, id: Integer;
   n: TNote;
+  buttons: TFormButtonArray;
+  b: TFormButton;
+  macro: string;
 begin
   Result := '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" ' +
     'xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="' + IntToStr(drawing) +
@@ -33,6 +36,27 @@ begin
       '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox/>' +
       '<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:AutoFill>False</x:AutoFill><x:Row>' + IntToStr(n.R - 1) +
       '</x:Row><x:Column>' + IntToStr(n.C - 1) + '</x:Column></x:ClientData></v:shape>';
+  end;
+  { the buttons that run macros }
+  buttons := sh.Layout.ButtonList;
+  if buttons <> nil then
+    Result := Result + '<v:shapetype id="_x0000_t201" coordsize="21600,21600" o:spt="201" path="m,l,21600r21600,l21600,xe">' +
+      '<v:stroke joinstyle="miter"/><v:path shadowok="f" o:extrusionok="f" strokeok="f" fillok="f" o:connecttype="rect"/>' +
+      '<o:lock v:ext="edit" shapetype="t"/></v:shapetype>';
+  for i := 0 to High(buttons) do
+  begin
+    b := buttons[i];
+    id := drawing * 1024 + sh.Layout.NoteCount + i + 1;
+    macro := b.Macro;
+    Result := Result + '<v:shape id="_x0000_s' + IntToStr(id) + '" type="#_x0000_t201" style="position:absolute;width:96pt;height:30pt;z-index:' +
+      IntToStr(sh.Layout.NoteCount + i + 1) + ';mso-wrap-style:tight" o:button="t" fillcolor="buttonFace [67]" strokecolor="windowText [64]" o:insetmode="auto">' +
+      '<v:fill color2="buttonFace [67]" o:detectmouseclick="t"/><o:lock v:ext="edit" rotation="t"/>' +
+      '<v:textbox style="mso-direction-alt:auto" o:singleclick="f"><div style="text-align:center"><font face="Calibri" size="220" color="#000000">' +
+      XmlEsc(b.Caption) + '</font></div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>' +
+      Format('%d, %d, %d, %d, %d, %d, %d, %d', [b.C1 - 1, b.DX1, b.R1 - 1, b.DY1, b.C2 - 1, b.DX2, b.R2 - 1, b.DY2]) +
+      '</x:Anchor><x:PrintObject>False</x:PrintObject><x:AutoFill>False</x:AutoFill>';
+    if macro <> '' then Result := Result + '<x:FmlaMacro>' + XmlEsc(macro) + '</x:FmlaMacro>';
+    Result := Result + '<x:TextHAlign>Center</x:TextHAlign><x:TextVAlign>Center</x:TextVAlign></x:ClientData></v:shape>';
   end;
   Result := Result + '</xml>'#10;
 end;
@@ -77,5 +101,113 @@ begin
     list.Free;
   finally
     doc.Free;
+  end;
+end;
+
+{ a part of a shape's markup as plain words: tags and line breaks taken out, entities read }
+function VmlWords(const s: string): string;
+var
+  i: Integer;
+  inTag, space: Boolean;
+begin
+  Result := '';
+  inTag := False;
+  space := False;
+  for i := 1 to Length(s) do
+    if s[i] = '<' then inTag := True
+    else if s[i] = '>' then inTag := False
+    else if not inTag then
+    begin
+      if s[i] in [' ', #9, #10, #13] then space := Result <> ''
+      else
+      begin
+        if space then Result := Result + ' ';
+        space := False;
+        Result := Result + s[i];
+      end;
+    end;
+  Result := StringReplace(Result, '&lt;', '<', [rfReplaceAll]);
+  Result := StringReplace(Result, '&gt;', '>', [rfReplaceAll]);
+  Result := StringReplace(Result, '&quot;', '"', [rfReplaceAll]);
+  Result := StringReplace(Result, '&apos;', '''', [rfReplaceAll]);
+  Result := StringReplace(Result, '&amp;', '&', [rfReplaceAll]);
+end;
+
+{ the buttons in the sheet's VML drawing.  Excel's VML is not always well formed, so it is searched as text. }
+procedure ReadButtons(sh: TSheet; sink: TZipSink; const part: string);
+var
+  text, shape, anchor: string;
+  k: Integer;
+  vmls: TStringList;
+  relsName: string;
+  rels: TXMLDocument;
+  list: TList;
+  target: string;
+  p, q, i: Integer;
+  b: TFormButton;
+  nums: TStringArray;
+  v: array[0..7] of Integer;
+
+  function Between(const s, open_, close_: string): string;
+  var
+    a, e: Integer;
+  begin
+    Result := '';
+    a := Pos(open_, s);
+    if a = 0 then exit;
+    a := PosEx('>', s, a) + 1;
+    e := PosEx(close_, s, a);
+    if (a > 1) and (e > a) then Result := Copy(s, a, e - a);
+  end;
+
+begin
+  relsName := ExtractFileName(StringReplace(part, '/', PathDelim, [rfReplaceAll]));
+  relsName := Copy(part, 1, Length(part) - Length(relsName)) + '_rels/' + relsName + '.rels';
+  if sink.Get(relsName) = nil then exit;
+  vmls := TStringList.Create;
+  try
+    rels := ParseXml(sink.Get(relsName));
+    try
+      list := NodeChildren(rels.DocumentElement, 'Relationship');
+      for k := 0 to list.Count - 1 do
+        if Attr(TDOMNode(list[k]), 'Type') = RelVml then
+        begin
+          target := Attr(TDOMNode(list[k]), 'Target');
+          if (target <> '') and (target[1] = '/') then Delete(target, 1, 1)
+          else if Copy(target, 1, 3) = '../' then target := 'xl/' + Copy(target, 4, MaxInt)
+          else target := 'xl/worksheets/' + target;
+          vmls.Add(target);
+        end;
+      list.Free;
+    finally
+      rels.Free;
+    end;
+    for k := 0 to vmls.Count - 1 do
+    begin
+  if sink.Get(vmls[k]) = nil then continue;
+  SetString(text, PAnsiChar(sink.Get(vmls[k]).Memory), sink.Get(vmls[k]).Size);
+  p := Pos('<v:shape ', text);
+  while p > 0 do
+  begin
+    q := PosEx('</v:shape>', text, p);
+    if q = 0 then break;
+    shape := Copy(text, p, q - p);
+    p := PosEx('<v:shape ', text, q);
+    if Pos('ObjectType="Button"', shape) = 0 then continue;
+    anchor := Between(shape, '<x:Anchor', '</x:Anchor>');
+    nums := anchor.Split([',']);
+    if Length(nums) <> 8 then continue;
+    for i := 0 to 7 do v[i] := StrToIntDef(Trim(nums[i]), 0);
+    b := Default(TFormButton);
+    b.C1 := v[0] + 1; b.DX1 := v[1]; b.R1 := v[2] + 1; b.DY1 := v[3];
+    b.C2 := v[4] + 1; b.DX2 := v[5]; b.R2 := v[6] + 1; b.DY2 := v[7];
+    if (b.R1 < 1) or (b.C1 < 1) or (b.R2 > MaxRow) or (b.C2 > MaxCol) then continue;
+    b.Macro := VmlWords(Between(shape, '<x:FmlaMacro', '</x:FmlaMacro>'));
+    b.Caption := VmlWords(Between(shape, '<v:textbox', '</v:textbox>'));
+    sh.Layout.AddButton(b);
+  end;
+    end;
+  finally
+    vmls.Free;
   end;
 end;

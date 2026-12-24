@@ -136,6 +136,25 @@ begin
 end;
 
 { the pictures and shapes of the sheet's drawing; charts are read elsewhere.  media collects the files taken along }
+{ whether an element of that name is anywhere below the node }
+function HoldsElement(n: TDOMNode; const local: string): Boolean;
+var
+  c: TDOMNode;
+  s: string;
+begin
+  c := n.FirstChild;
+  while c <> nil do
+  begin
+    if c.NodeType = ELEMENT_NODE then
+    begin
+      s := UTF8Encode(c.NodeName);
+      if (Copy(s, Pos(':', s) + 1, MaxInt) = local) or HoldsElement(c, local) then exit(True);
+    end;
+    c := c.NextSibling;
+  end;
+  Result := False;
+end;
+
 procedure ReadPictures(sh: TSheet; sink: TZipSink; const part: string; doc: TXMLDocument; const rels: TRelList;
   media: TStringList; left: TStrings);
 var
@@ -176,6 +195,8 @@ begin
         ids.Clear;
         ok := (kind = 'twoCellAnchor') or (kind = 'oneCellAnchor');
         chart := False;
+        { the shape that goes with a form button: the button is read from the sheet's other drawing }
+        if (kind = 'AlternateContent') and HoldsElement(anchor, 'compatExt') then chart := True;
         if ok then
         begin
           item.OneCell := kind = 'oneCellAnchor';

@@ -988,7 +988,7 @@ begin
     Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page) +
       BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575);
     if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
-    if lay.NoteCount > 0 then Result := Result + '<legacyDrawing r:id="rId3"/>';
+    if (lay.NoteCount > 0) or (lay.ButtonList <> nil) then Result := Result + '<legacyDrawing r:id="rId3"/>';
     Result := Result + TablePartsXml(lay) + SparkXml(book, sh) + '</worksheet>'#10;
     k := 0;
     if k = 1 then;
@@ -1250,14 +1250,18 @@ begin
       LinksXml(book, book[i], drels);
       drels := drels + prels[i];
       if (book[i].Layout.ChartCount > 0) or HasPictures(book[i]) then drels := drels + RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
-      if book[i].Layout.NoteCount > 0 then
+      { notes and buttons share the old kind of drawing }
+      if (book[i].Layout.NoteCount > 0) or (book[i].Layout.ButtonList <> nil) then
       begin
         Inc(notes);
-        ct := ct + '<Override PartName="/xl/comments' + IntToStr(notes) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>';
-        AddText('xl/comments' + IntToStr(notes) + '.xml', CommentsXml(book[i]));
+        if book[i].Layout.NoteCount > 0 then
+        begin
+          ct := ct + '<Override PartName="/xl/comments' + IntToStr(notes) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>';
+          AddText('xl/comments' + IntToStr(notes) + '.xml', CommentsXml(book[i]));
+          drels := drels + RelXml(2, RelComments, '../comments' + IntToStr(notes) + '.xml');
+        end;
         AddText('xl/drawings/vmlDrawing' + IntToStr(notes) + '.vml', NotesVml(book[i], notes));
-        drels := drels + RelXml(2, RelComments, '../comments' + IntToStr(notes) + '.xml') +
-          RelXml(3, RelVml, '../drawings/vmlDrawing' + IntToStr(notes) + '.vml');
+        drels := drels + RelXml(3, RelVml, '../drawings/vmlDrawing' + IntToStr(notes) + '.vml');
       end;
       if drels <> '' then AddText('xl/worksheets/_rels/sheet' + IntToStr(i + 1) + '.xml.rels', RelsHead + drels + '</Relationships>');
       if (book[i].Layout.ChartCount = 0) and not HasPictures(book[i]) then continue;
@@ -2174,6 +2178,19 @@ end;
 {$I uXlsxPivot.inc}
 
 { what else the file holds that is not read }
+function IsButtonProp(stream: TStream): Boolean;
+var
+  text: string;
+begin
+  Result := False;
+  if (stream = nil) or (stream.Size = 0) or (stream.Size > 100000) then exit;
+  SetLength(text, stream.Size);
+  stream.Position := 0;
+  stream.ReadBuffer(text[1], Length(text));
+  stream.Position := 0;
+  Result := Pos('objectType="Button"', text) > 0;
+end;
+
 procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil);
 var
   n: TDOMNode;
@@ -2190,7 +2207,9 @@ begin
     { pictures other than those taken along: in page headers, backgrounds and the like }
     if (Pos('xl/media/', sink.Names[k]) = 1) and (media.IndexOf(sink.Names[k]) < 0) then LeftOut(left, 'other pictures');
     if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros (run one with Helpers, Run Macro; they are kept when saved as .xlsm)');
-    if Pos('xl/ctrlProps/', sink.Names[k]) = 1 then LeftOut(left, 'buttons and other controls');
+    { buttons are read and kept; other controls are not }
+    if (Pos('xl/ctrlProps/', sink.Names[k]) = 1) and not IsButtonProp(sink.Get(sink.Names[k])) then
+      LeftOut(left, 'check boxes, lists and other controls');
   end;
 end;
 
@@ -2453,6 +2472,7 @@ begin
         ReadSparks(book, book[i], shdoc);
         ReadPictures(book[i], sink, targets[i], shdoc, srels, media, leftOut);
         ReadComments(book[i], sink, targets[i]);
+        ReadButtons(book[i], sink, targets[i]);
       finally
         shdoc.Free;
       end;

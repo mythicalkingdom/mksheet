@@ -277,6 +277,14 @@ type
   end;
   TRichTextArray = array of TRichText;
 
+  { a button of an Excel file that runs a macro when clicked: from (R1, C1) to (R2, C2), the offsets in pixels into
+    those cells }
+  TFormButton = record
+    R1, C1, DY1, DX1, R2, C2, DY2, DX2: Integer;
+    Caption, Macro: string;
+  end;
+  TFormButtonArray = array of TFormButton;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;
@@ -300,10 +308,12 @@ type
     FCharts: array of TChartDef;
     FSparks: TSparklineArray;
     FRich: TRichTextArray;
+    FButtons: TFormButtonArray;
     FOwnTable: Boolean;
     procedure RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapSparks(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapRich(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapButtons(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -429,6 +439,9 @@ type
     function RunAt(r, c: Integer): Integer;
     { charts of this sheet, in drawing order (the last on top); their corner cells move with rows and columns.  Every chart
       given out or taken in is a copy of its own }
+    function ButtonList: TFormButtonArray;
+    procedure SetButtonList(const list: TFormButtonArray);
+    procedure AddButton(const b: TFormButton);
     function RichList: TRichTextArray;
     procedure SetRichList(const list: TRichTextArray);
     procedure AddRich(r, c: Integer; const plain, xml: string);
@@ -672,6 +685,7 @@ begin
   for i := 0 to High(FCharts) do FCharts[i] := CopyChart(src.FCharts[i]);
   FSparks := Copy(src.FSparks);
   FRich := Copy(src.FRich);
+  FButtons := Copy(src.FButtons);
   Kept := Copy(src.Kept);
   Pivots := Copy(src.Pivots);
   FreezeRows := src.FreezeRows;
@@ -724,6 +738,7 @@ begin
   SetLength(FCharts, 0);
   FSparks := nil;
   FRich := nil;
+  FButtons := nil;
   Kept := nil;
   CodeName := '';
   Visibility := svShown;
@@ -1308,6 +1323,53 @@ begin
     else if v >= at then v := at;                          { the chart stays, at the place of what went }
     if isRow then FCharts[i].Row := v else FCharts[i].Col := v;
   end;
+end;
+
+function TSheetLayout.ButtonList: TFormButtonArray;
+begin
+  Result := Copy(FButtons);
+end;
+
+procedure TSheetLayout.SetButtonList(const list: TFormButtonArray);
+begin
+  FButtons := Copy(list);
+end;
+
+procedure TSheetLayout.AddButton(const b: TFormButton);
+begin
+  SetLength(FButtons, Length(FButtons) + 1);
+  FButtons[High(FButtons)] := b;
+end;
+
+{ a button moves with the cells under it and stays when they go }
+procedure TSheetLayout.RemapButtons(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+
+  procedure Move_(var v: Integer);
+  begin
+    if not del then
+    begin
+      if v >= at then Inc(v, count);
+    end
+    else if v > last then Dec(v, count)
+    else if v >= at then v := at;
+  end;
+
+var
+  i: Integer;
+begin
+  if FButtons = nil then exit;
+  FButtons := Copy(FButtons);
+  for i := 0 to High(FButtons) do
+    if isRow then
+    begin
+      Move_(FButtons[i].R1);
+      Move_(FButtons[i].R2);
+    end
+    else
+    begin
+      Move_(FButtons[i].C1);
+      Move_(FButtons[i].C2);
+    end;
 end;
 
 function TSheetLayout.RichList: TRichTextArray;
@@ -2167,6 +2229,7 @@ begin
   RemapRuns(isRow, at, count, False, 0);
   RemapSparks(isRow, at, count, False, 0);
   RemapRich(isRow, at, count, False, 0);
+  RemapButtons(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
   RemapPrint(isRow, at, count, False, 0);
   if isRow then
@@ -2213,6 +2276,7 @@ begin
   RemapRuns(isRow, first, n, True, last);
   RemapSparks(isRow, first, n, True, last);
   RemapRich(isRow, first, n, True, last);
+  RemapButtons(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);
   RemapPrint(isRow, first, n, True, last);
   if isRow then RemapBreaks(RowBreaks, first, last) else RemapBreaks(ColBreaks, first, last);

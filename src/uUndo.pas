@@ -67,6 +67,7 @@ type
     FKept: TKeptItems;
     FSparks: TSparklineArray;
     FRich: TRichTextArray;
+    FButtons: TFormButtonArray;
     FCharts: TChartDefArray;
     FChartsOnly: Boolean;
     FLayoutOnly: Boolean;
@@ -347,6 +348,7 @@ begin
   FKept := Copy(lay.Kept);
   FSparks := lay.SparkList;
   FRich := lay.RichList;
+  FButtons := lay.ButtonList;
   names := TStringList.Create;
   try
     sh.NameList(names);
@@ -416,6 +418,7 @@ begin
   lay.Kept := Copy(FKept);
   lay.SetSparkList(FSparks);
   lay.SetRichList(FRich);
+  lay.SetButtonList(FButtons);
   sh.ClearNames;
   for i := 0 to High(FNames) do sh.SetName(FNames[i].Name, FNames[i].Rng);
 end;
