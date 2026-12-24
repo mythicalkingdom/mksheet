@@ -168,6 +168,9 @@ type
     { numbers the step just kept; the number goes with it between Undo and Redo }
     procedure LinkTop(id: Integer);
     function NextLink(redo: Boolean): Integer;
+    { the steps kept after Mark was asked become one with the first of them }
+    function Mark: Pointer;
+    procedure JoinAfter(amark: Pointer);
     function CanUndo: Boolean;
     function CanRedo: Boolean;
     function UndoText: string;
@@ -793,6 +796,20 @@ begin
   Result.Kind := kind;
   Result.What := what;
   Result.SheetId := sh.SheetId;
+end;
+
+function TUndoStack.Mark: Pointer;
+begin
+  if FUndo.Count = 0 then Result := nil else Result := FUndo[FUndo.Count - 1];
+end;
+
+procedure TUndoStack.JoinAfter(amark: Pointer);
+var
+  i, first: Integer;
+begin
+  first := 0;
+  if amark <> nil then first := FUndo.IndexOf(amark) + 1;
+  for i := first + 1 to FUndo.Count - 1 do TUndoEntry(FUndo[i]).More := True;
 end;
 
 procedure TUndoStack.Keep(const what: string; sh: TSheet; snap: TSheetSnap; more: Boolean);
