@@ -246,7 +246,8 @@ begin
         if ok and (item.Xml <> '') and (item.R1 <= MaxRow) and (item.C1 <= MaxCol) then
         begin
           AddKept(sh, item);
-          LeftOut(left, 'pictures and shapes (not shown; saved back to .xlsx)');
+          { a picture is shown; anything else is only held }
+          if not IsPicture(item) then LeftOut(left, 'shapes (not shown; saved back to .xlsx)');
         end
         else if not chart then LeftOut(left, 'drawings');
       end;

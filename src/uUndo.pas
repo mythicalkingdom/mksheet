@@ -476,6 +476,7 @@ begin
   FChartsOnly := True;
   FArea.R1 := 1; FArea.C1 := 1; FArea.R2 := 0; FArea.C2 := 0;
   FCharts := sh.Layout.ChartList;
+  FKept := Copy(sh.Layout.Kept);          { pictures are changed like charts }
 end;
 
 constructor TSheetSnap.TakeSizes(sh: TSheet);
@@ -559,6 +560,7 @@ begin
   if FChartsOnly then
   begin
     lay.SetChartList(FCharts);
+    lay.Kept := Copy(FKept);
     Exit;
   end;
   if not FSizes then
