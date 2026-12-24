@@ -1304,21 +1304,33 @@ begin
 end;
 
 { a string item: <t> or runs <r><t> }
+var
+  PartlyFormatted: Integer;       { texts whose parts look different from one another, seen since the load began }
+
 function SiText(si: TDOMNode): string;
 var
   c: TDOMNode;
+  runs, looks: Integer;
 begin
   Result := '';
+  runs := 0;
+  looks := 0;
   c := si.FirstChild;
   while c <> nil do
   begin
     if c.NodeType = ELEMENT_NODE then
     begin
       if UTF8Encode(c.NodeName) = 't' then Result := Result + AllText(c)
-      else if UTF8Encode(c.NodeName) = 'r' then Result := Result + AllText(c);
+      else if UTF8Encode(c.NodeName) = 'r' then
+      begin
+        Result := Result + AllText(c);
+        Inc(runs);
+        if Child(c, 'rPr') <> nil then Inc(looks);
+      end;
     end;
     c := c.NextSibling;
   end;
+  if (runs > 1) and (looks > 0) then Inc(PartlyFormatted);
 end;
 
 function BuiltinCode(id: Integer): string;
@@ -2218,6 +2230,7 @@ begin
     SetLength(xf, 0);
   dxfs := nil;
     ResetColors;
+    PartlyFormatted := 0;
     if sink.Get('xl/theme/theme1.xml') <> nil then
     begin
       sdoc := ParseXml(sink.Get('xl/theme/theme1.xml'));
@@ -2257,6 +2270,8 @@ begin
       end;
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
+    if (PartlyFormatted > 0) and (leftOut <> nil) then
+      leftOut.Add('texts formatted in parts, such as one word in bold (kept as plain text)=' + IntToStr(PartlyFormatted));
     if (unread > 0) and (leftOut <> nil) then
       leftOut.Add('formulas that cannot be read (their last results are kept as plain values)=' + IntToStr(unread));
     { after the sheets, as reading one clears its layout }
