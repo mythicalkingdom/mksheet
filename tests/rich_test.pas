@@ -48,7 +48,7 @@ begin
   Again;
   Check(s.Find(1, 1).Raw = '''Very bold', 'the text ' + s.Find(1, 1).Raw);
   Check((Length(list) = 1) and (list[0].Row = 1) and (list[0].Xml = Runs), 'the parts come back, on one cell only');
-  Check(Pos('shown plain; kept in .xlsx', left.Text) > 0, 'and it is said');
+  Check(left.Count = 0, 'nothing is reported lost: ' + left.Text);
   s.Layout.InsertLines(True, 1, 3);
   Check(s.Layout.RichList[0].Row = 4, 'moves with its row');
   s.Layout.DeleteLines(True, 1, 3);
