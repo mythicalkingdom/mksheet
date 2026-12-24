@@ -159,7 +159,19 @@ begin
   if not ArgString(a[1], s, code, bad) then exit(bad);
   if (v.Kind = vkStr) and not IsNumberLiteral(v.Str, d) then exit(StrValue(FormatTextByCode(v.Str, code)));
   if v.Kind = vkStr then v := NumValue(d);
+  { TRUE and FALSE are taken as words, as Excel takes them }
+  if v.IsBool and (FormulaDialect = fdOpen) then
+  begin
+    if v.Num <> 0 then exit(StrValue(FormatTextByCode('TRUE', code)));
+    exit(StrValue(FormatTextByCode('FALSE', code)));
+  end;
+  if (code = '') and (FormulaDialect = fdOpen) then
+  begin
+    if v.Num < 0 then exit(StrValue('-'));
+    exit(StrValue(''));
+  end;
   Result := StrValue(FormatByCode(v.Num, code, colour));
+  if (Result.Str = '#VALUE!') and IsDateCode(code) then Result := ErrValue;
 end;
 
 { VALUE(text): a number written as text, with thousands separators, a currency sign, a percent or as a date }

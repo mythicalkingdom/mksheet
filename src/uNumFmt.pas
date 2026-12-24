@@ -169,10 +169,10 @@ begin
             if Pos('-', w) > 0 then w := Copy(w, 1, Pos('-', w) - 1);
             AddTok(Result, tkLit, w);
           end
-          else if (w <> '') and (UpCase(w[1]) in ['A'..'Z']) and (Length(w) > 1) and not (LowerCase(w[1]) in ['h', 'm', 's']) then
-            color := w
-          else if (w <> '') and (LowerCase(w[1]) in ['h', 'm', 's']) then
-            AddTok(Result, tkDate, LowerCase(w));      { [h] elapsed hours: treated as hours }
+          else if (w <> '') and (w = StringOfChar(w[1], Length(w))) and (LowerCase(w)[1] in ['h', 'm', 's']) then
+            AddTok(Result, tkDate, '[' + LowerCase(w))      { [h] [mm] [s]: elapsed time }
+          else if (w <> '') and (UpCase(w[1]) in ['A'..'Z']) then
+            color := w;                                     { ([<10] and its like are read by SectionCondition) }
           i := j;
         end;
       '0', '#', '?': AddTok(Result, tkDigit, ch);
@@ -199,7 +199,7 @@ begin
       'A', 'a':
         begin
           if SameText(Copy(sec, i, 5), 'AM/PM') then begin AddTok(Result, tkDate, 'ampm'); Inc(i, 4); end
-          else if SameText(Copy(sec, i, 3), 'A/P') then begin AddTok(Result, tkDate, 'ap'); Inc(i, 2); end
+          else if SameText(Copy(sec, i, 3), 'A/P') then begin AddTok(Result, tkDate, 'ap' + sec[i] + sec[i + 2]); Inc(i, 2); end
           else AddTok(Result, tkLit, ch);
         end;
     else
@@ -258,11 +258,14 @@ var
   ip, fp, ex, num, ipat, dpat, out_: string;
   k: Integer;
   inExp: Boolean;
-  groups: string;
+  step, n, idx: Integer;
+  ch: Char;
+  slot, dec_: array of string;
+  lastInt: Integer;
 begin
   intPh := 0; decPh := 0; expPh := 0; pct := 0; scaleCommas := 0;
   seenPoint := False; thousands := False; hasExp := False; plus := False; inExp := False;
-  firstDigit := -1; lastDigit := -1;
+  firstDigit := -1; lastDigit := -1; lastInt := -1;
   ipat := ''; dpat := '';
   for i := 0 to High(t) do
     case t[i].Kind of
@@ -270,6 +273,7 @@ begin
         begin
           if firstDigit < 0 then firstDigit := i;
           lastDigit := i;
+          if not inExp and not seenPoint then lastInt := i;
           if inExp then Inc(expPh)
           else if seenPoint then begin Inc(decPh); dpat := dpat + t[i].S; end
           else begin Inc(intPh); ipat := ipat + t[i].S; end;
@@ -295,76 +299,71 @@ begin
     e := 0;
     if a <> 0 then
     begin
-      e := Floor(Log10(a)) - (Max(intPh, 1) - 1);
+      { with several digits before the point the exponent goes in steps of that many (##0.0E+0: thousands) }
+      step := Max(intPh, 1);
+      e := Floor(Log10(a) / step) * step;
       m := a / IntPower(10, e);
-      { rounding may carry into the next power }
-      if Clean(m) >= IntPower(10, Max(intPh, 1)) - 0.5 / IntPower(10, decPh) then begin Inc(e); end;
+      { rounding may carry into the next step }
+      if Clean(m) >= IntPower(10, step) - 0.5 / IntPower(10, decPh) then Inc(e, step);
     end;
     a := a / IntPower(10, e);
     if e < 0 then ex := '-' else if plus then ex := '+' else ex := '';
     ex := ex + Format('%.*d', [Max(expPh, 1), Abs(e)]);
+    if a = 0 then ipat := StringOfChar('0', intPh);
   end;
   DigitsAfterRound(a, decPh, ip, fp);
-  { the integer part under its placeholders }
   if (ip = '0') then ip := '';
-  num := '';
+  { nothing but zeros left: no minus sign }
+  if (ip = '') and (fp = StringOfChar('0', Length(fp))) then negativeSign := False;
+  if (ip = '') and (intPh = 0) and (decPh = 0) and (firstDigit >= 0) then ip := '0';
+  { each placeholder before the point takes one digit, from the right; the leftmost takes all that are left }
+  SetLength(slot, Length(t));
   k := Length(ip);
-  { leading placeholders: 0 pads, ? pads with a space, # nothing }
-  i := Length(ipat);
-  while Length(ip) < intPh do
+  n := 0;                                   { digits placed, for the thousands separators }
+  idx := intPh - 1;
+  for i := High(t) downto 0 do
   begin
-    i := Length(ipat) - Length(ip);
-    if (i >= 1) and (i <= Length(ipat)) then
-      case ipat[i] of
-        '0': ip := '0' + ip;
-        '?': ip := ' ' + ip;
-      else
-        break;
-      end
-    else
-      break;
-  end;
-  if (ip = '') and (intPh = 0) and (decPh = 0) then ip := '0';
-  if thousands then
-  begin
-    groups := '';
-    k := 0;
-    for i := Length(ip) downto 1 do
-    begin
-      if (ip[i] in ['0'..'9']) then
-      begin
-        if (k > 0) and (k mod 3 = 0) then groups := ',' + groups;
-        Inc(k);
-      end;
-      groups := ip[i] + groups;
-    end;
-    ip := groups;
+    slot[i] := '';
+    if (t[i].Kind <> tkDigit) or (i > lastInt) then continue;
+    repeat
+      if k > 0 then begin ch := ip[k]; Dec(k); end
+      else if ipat[idx + 1] = '0' then ch := '0'
+      else if ipat[idx + 1] = '?' then ch := ' '
+      else break;
+      if thousands and (n > 0) and (n mod 3 = 0) and (ch <> ' ') then slot[i] := ',' + slot[i];
+      slot[i] := ch + slot[i];
+      if ch <> ' ' then Inc(n);
+    until (idx > 0) or (k = 0);
+    Dec(idx);
   end;
   { decimals: # drops trailing zeros, ? makes them spaces }
+  SetLength(dec_, Length(fp));
+  for i := 0 to High(dec_) do dec_[i] := fp[i + 1];
   for i := Length(fp) downto 1 do
     if (i <= Length(dpat)) and (fp[i] = '0') and (dpat[i] <> '0') then
     begin
-      if dpat[i] = '#' then SetLength(fp, i - 1) else fp[i] := ' ';
+      if dpat[i] = '#' then dec_[i - 1] := '' else dec_[i - 1] := ' ';
     end
-    else if i <= Length(dpat) then break
     else break;
   out_ := '';
+  idx := 0;
+  inExp := False;
   for i := 0 to High(t) do
     case t[i].Kind of
       tkLit: out_ := out_ + t[i].S;
       tkPercent: out_ := out_ + '%';
       tkDigit:
-        if i = firstDigit then
-        begin
-          out_ := out_ + ip;
-        end;
+        if inExp then
+        else if (i <= lastInt) then out_ := out_ + slot[i]
+        else if idx < Length(dec_) then begin out_ := out_ + dec_[idx]; Inc(idx); end;
       tkPoint:
-        if (decPh > 0) and not hasExp then out_ := out_ + '.' + fp
-        else if (decPh = 0) and (firstDigit < 0) then out_ := out_ + '.'
-        else if hasExp and (decPh > 0) then out_ := out_ + '.' + fp;
-      tkExp: out_ := out_ + 'E' + ex;
+        begin
+          { a point with no placeholder before it shows the whole part first }
+          if (intPh = 0) and (firstDigit >= 0) then out_ := out_ + ip;
+          out_ := out_ + '.';
+        end;
+      tkExp: begin out_ := out_ + 'E' + ex; inExp := True; end;
     end;
-  if hasExp and (Pos('E', out_) = 0) then out_ := out_ + 'E' + ex;
   if negativeSign then out_ := '-' + out_;
   Result := out_;
 end;
@@ -373,46 +372,78 @@ function IsMinuteAt(const t: TToks; i: Integer): Boolean; forward;
 
 function RenderDate(const t: TToks; v: Double): string;
 var
-  dt: TDateTime;
-  y, mo, d, h, mi, s, ms: Word;
-  i, k: Integer;
-  twelve, isMinute: Boolean;
-  tk, prevDate, nextDate: string;
-  secs: Double;
-  dow: Integer;
+  y, mo, d, h, mi, s: Word;
+  i, places, dow: Integer;
+  k: Int64;
+  twelve: Boolean;
+  tk, frac: string;
+  unitsPerDay, total, day, rest, scale: Int64;
 begin
   if v < 0 then exit('#VALUE!');
-  secs := Int(Clean(v * 86400) + 0.5);               { round to the second }
-  dt := Int(secs / 86400);
-  secs := secs - dt * 86400;
-  if (dt > 0) and (dt < 61) then dt := dt + 1;       { the serial numbers before March 1900 carry the 1900 leap day error }
-  if dt > 2958465 then exit('#VALUE!');
-  DecodeDate(dt, y, mo, d);
-  h := Trunc(secs / 3600);
-  mi := Trunc((secs - h * 3600) / 60);
-  s := Trunc(secs - h * 3600 - mi * 60);
-  ms := 0;
-  dow := DayOfWeek(dt) - 1;
+  if v >= 2958466 then exit('#VALUE!');
+  { rounded to the last place the code shows }
+  places := 0;
+  for i := 0 to High(t) - 1 do
+    if (t[i].Kind = tkDate) and ((t[i].S[1] = 's') or (Copy(t[i].S, 1, 2) = '[s')) and (t[i + 1].Kind = tkPoint) then
+    begin
+      k := i + 2;
+      while (k <= High(t)) and (t[k].Kind = tkDigit) and (t[k].S = '0') and (places < 3) do begin Inc(places); Inc(k); end;
+    end;
+  scale := 1;
+  for i := 1 to places do scale := scale * 10;
+  unitsPerDay := 86400 * scale;
+  total := Trunc(Int(Clean(v * unitsPerDay) + 0.5));
+  day := total div unitsPerDay;
+  rest := total mod unitsPerDay;
+  { the days before March 1900 are those of a calendar that had a 29 February 1900 }
+  if day = 0 then begin y := 1900; mo := 1; d := 0; end
+  else if day = 60 then begin y := 1900; mo := 2; d := 29; end
+  else if day < 60 then DecodeDate(day + 1, y, mo, d)
+  else DecodeDate(day, y, mo, d);
+  dow := (day + 6) mod 7;
+  frac := IntToStr(rest mod scale);
+  while Length(frac) < places do frac := '0' + frac;
+  rest := rest div scale;
+  h := rest div 3600;
+  mi := rest div 60 mod 60;
+  s := rest mod 60;
   twelve := False;
   for i := 0 to High(t) do
-    if (t[i].Kind = tkDate) and ((t[i].S = 'ampm') or (t[i].S = 'ap')) then twelve := True;
+    if (t[i].Kind = tkDate) and ((t[i].S = 'ampm') or (Copy(t[i].S, 1, 2) = 'ap')) then twelve := True;
   Result := '';
-  for i := 0 to High(t) do
+  i := 0;
+  while i <= High(t) do
   begin
     case t[i].Kind of
-      tkLit, tkComma, tkPoint, tkPercent: Result := Result + t[i].S;
+      tkLit, tkComma, tkPercent, tkDigit: Result := Result + t[i].S;
+      tkPoint:
+        begin
+          Result := Result + '.';
+          { .000 after the seconds }
+          if (places > 0) and (i > 0) and (t[i - 1].Kind = tkDate) and (Pos('s', t[i - 1].S) > 0) then
+          begin
+            Result := Result + frac;
+            Inc(i, places);
+          end;
+        end;
       tkDate:
         begin
           tk := t[i].S;
-          if tk[1] = 'y' then
+          if tk[1] = '[' then
+          begin
+            if tk[2] = 'h' then k := day * 24 + h
+            else if tk[2] = 'm' then k := day * 1440 + h * 60 + mi
+            else k := day * 86400 + h * 3600 + mi * 60 + s;
+            Result := Result + Format('%.*d', [Length(tk) - 1, k]);
+          end
+          else if tk[1] = 'y' then
           begin
             if Length(tk) <= 2 then Result := Result + Format('%.2d', [y mod 100]) else Result := Result + Format('%.4d', [y]);
           end
           else if tk[1] = 'm' then
           begin
             { minute when it follows an hour or precedes seconds }
-            isMinute := IsMinuteAt(t, i);
-            if isMinute then
+            if IsMinuteAt(t, i) then
             begin
               if Length(tk) = 1 then Result := Result + IntToStr(mi) else Result := Result + Format('%.2d', [mi]);
             end
@@ -445,36 +476,193 @@ begin
             if Length(tk) = 1 then Result := Result + IntToStr(s) else Result := Result + Format('%.2d', [s]);
           end
           else if tk = 'ampm' then
-            if h < 12 then Result := Result + 'AM' else Result := Result + 'PM'
-          else if tk = 'ap' then
-            if h < 12 then Result := Result + 'A' else Result := Result + 'P';
+          begin
+            if h < 12 then Result := Result + 'AM' else Result := Result + 'PM';
+          end
+          else if Copy(tk, 1, 2) = 'ap' then
+            { a/p is shown in the case it is written in }
+            if h < 12 then Result := Result + tk[3] else Result := Result + tk[4];
         end;
     end;
+    Inc(i);
   end;
-  if ms = 0 then;
+end;
+
+{ [<10], [>=100] ... at the start of a section }
+function SectionCondition(const sec: string; out op: string; out bound: Double): Boolean;
+var
+  i, j: Integer;
+  w: string;
+begin
+  Result := False;
+  op := '';
+  bound := 0;
+  i := 1;
+  while i <= Length(sec) do
+  begin
+    if sec[i] = '"' then
+      repeat Inc(i) until (i > Length(sec)) or (sec[i] = '"')
+    else if sec[i] = '\' then Inc(i)
+    else if sec[i] = '[' then
+    begin
+      j := i + 1;
+      while (j <= Length(sec)) and (sec[j] <> ']') do Inc(j);
+      w := Copy(sec, i + 1, j - i - 1);
+      if (w <> '') and (w[1] in ['<', '>', '=']) then
+      begin
+        op := w[1];
+        Delete(w, 1, 1);
+        if (w <> '') and (w[1] in ['=', '>']) then begin op := op + w[1]; Delete(w, 1, 1); end;
+        exit(TryStrToFloat(w, bound, DefaultFormatSettings));
+      end;
+      i := j;
+    end;
+    Inc(i);
+  end;
+end;
+
+function Holds(v: Double; const op: string; bound: Double): Boolean;
+begin
+  case op of
+    '<': Result := v < bound;
+    '<=': Result := v <= bound;
+    '>': Result := v > bound;
+    '>=': Result := v >= bound;
+    '=': Result := v = bound;
+    '<>': Result := v <> bound;
+  else
+    Result := False;
+  end;
+end;
+
+{ # ?/?   # ??/??   ?/8 : slash is where the "/" stands }
+function RenderFraction(const t: TToks; slash: Integer; v: Double): string;
+var
+  i, numFrom, denWidth, numWidth, bestD, maxD, fixedD: Integer;
+  a, whole, frac, bestN, x, an, p0, p1, p2, q0, q1, q2: Double;
+  hasWhole: Boolean;
+  lead, between_, tail, num, den, ip: string;
+begin
+  { the numerator is the run of placeholders before the /; placeholders further left take the whole part }
+  i := slash - 1;
+  while (i >= 0) and (t[i].Kind = tkDigit) do Dec(i);
+  numFrom := i + 1;
+  numWidth := slash - numFrom;
+  hasWhole := False;
+  for i := 0 to numFrom - 1 do if t[i].Kind = tkDigit then hasWhole := True;
+  den := '';
+  i := slash + 1;
+  while (i <= High(t)) and ((t[i].Kind = tkDigit) or ((t[i].Kind = tkLit) and (Length(t[i].S) = 1) and (t[i].S[1] in ['0'..'9']))) do
+  begin
+    den := den + t[i].S;
+    Inc(i);
+  end;
+  tail := '';
+  while i <= High(t) do begin if t[i].Kind in [tkLit, tkDigit] then tail := tail + t[i].S; Inc(i); end;
+  denWidth := Length(den);
+  fixedD := 0;
+  if (den <> '') and (den[1] in ['1'..'9']) then fixedD := StrToIntDef(den, 0);
+  a := Abs(v);
+  whole := 0;
+  if hasWhole then whole := Int(a);
+  frac := a - whole;
+  if fixedD > 0 then begin bestD := fixedD; bestN := Int(Clean(frac * fixedD) + 0.5); end
+  else
+  begin
+    maxD := 9;
+    if denWidth = 2 then maxD := 99 else if denWidth = 3 then maxD := 999 else if denWidth >= 4 then maxD := 9999;
+    { the closest step of the continued fraction whose denominator still fits, as Excel takes it }
+    x := frac;
+    p0 := 0; q0 := 1; p1 := 1; q1 := 0;
+    bestN := 0; bestD := 1;
+    repeat
+      an := Int(x);
+      p2 := an * p1 + p0;
+      q2 := an * q1 + q0;
+      if q2 > maxD then break;
+      bestN := p2; bestD := Round(q2);
+      p0 := p1; q0 := q1; p1 := p2; q1 := q2;
+      x := x - an;
+      if (x < 1e-12) or (Abs(frac - p2 / q2) < 1e-12) then break;
+      x := 1 / x;
+    until False;
+  end;
+  if hasWhole and (bestN >= bestD) then begin whole := whole + 1; bestN := 0; end;
+  lead := '';
+  between_ := '';
+  for i := 0 to numFrom - 1 do
+    if t[i].Kind <> tkDigit then
+      if hasWhole and (between_ = '') and (i = numFrom - 1) and (t[i].Kind = tkLit) then between_ := t[i].S
+      else lead := lead + t[i].S;
+  ip := '';
+  if hasWhole and ((whole <> 0) or (bestN = 0)) then ip := FloatToStrF(whole, ffFixed, 30, 0, DefaultFormatSettings);
+  num := FloatToStrF(bestN, ffFixed, 30, 0, DefaultFormatSettings);
+  while Length(num) < numWidth do num := ' ' + num;
+  den := IntToStr(bestD);
+  while (fixedD = 0) and (Length(den) < denWidth) do den := den + ' ';
+  if hasWhole and (bestN = 0) then
+    Result := lead + ip + between_ + StringOfChar(' ', Length(num) + 1 + Length(den)) + tail
+  else
+    Result := lead + ip + between_ + num + '/' + den + tail;
+  if (v < 0) and ((whole <> 0) or (bestN <> 0) or hasWhole) then Result := '-' + Result;
 end;
 
 function FormatByCode(value: Double; const code: string; out color: string): string;
 var
   sec: TStringArray;
-  idx: Integer;
+  idx, i, slash: Integer;
   t: TToks;
-  neg, zero: Boolean;
+  neg, zero, has1, has2, minus: Boolean;
+  op1, op2, op: string;
+  b1, b2, bound: Double;
 begin
   color := '';
   if (code = '') or SameText(code, 'General') then exit(GeneralText(value));
+  if Pos('[$-F800]', UpperCase(code)) > 0 then exit(FormatByCode(value, 'dddd, mmmm d, yyyy', color));
+  if Pos('[$-F400]', UpperCase(code)) > 0 then exit(FormatByCode(value, 'h:mm:ss AM/PM', color));
   sec := Sections(code);
   neg := value < 0;
   zero := value = 0;
   idx := 0;
-  if neg and (Length(sec) >= 2) then idx := 1;
-  if zero and (Length(sec) >= 3) then idx := 2;
+  has1 := SectionCondition(sec[0], op1, b1);
+  has2 := (Length(sec) >= 2) and SectionCondition(sec[1], op2, b2);
+  if has1 or has2 then
+  begin
+    if not has1 then begin op1 := '>'; b1 := 0; end;
+    if Holds(value, op1, b1) then idx := 0
+    else if has2 and Holds(value, op2, b2) then idx := 1
+    else if (Length(sec) = 2) and not has2 then idx := 1
+    else if Length(sec) >= 3 then idx := 2
+    else exit(GeneralText(value));
+    { the minus sign is left out where the condition lets only negative numbers in }
+    op := ''; bound := 0;
+    if idx = 0 then begin op := op1; bound := b1; end
+    else if (idx = 1) and has2 then begin op := op2; bound := b2; end;
+    minus := neg and not (((op = '<') or ((idx = 1) and (op = '<='))) and (bound <= 0));
+    { a second section after one for the positive numbers is the negative section }
+    if (idx = 1) and not has2 and ((op1 = '>') or (op1 = '>=')) and (b1 <= 0) then minus := False;
+  end
+  else
+  begin
+    if neg and (Length(sec) >= 2) then idx := 1;
+    if zero and (Length(sec) >= 3) then idx := 2;
+    minus := neg and (idx = 0);
+  end;
   t := Tokenize(sec[idx], color);
   if (Length(sec) = 1) and SameText(Trim(sec[0]), 'General') then exit(GeneralText(value));
   if HasKind(t, tkDate) then exit(RenderDate(t, value));
   if HasKind(t, tkText) and not HasKind(t, tkDigit) then exit(FormatTextByCode(GeneralText(value), sec[idx]));
-  if (Length(t) = 1) and (t[0].Kind = tkLit) and SameText(t[0].S, 'General') then exit(GeneralText(value));
-  Result := RenderNumber(t, value, neg and (idx = 0));
+  if SameText(sec[idx], 'General') or ((Length(t) = 1) and (t[0].Kind = tkLit) and SameText(t[0].S, 'General')) then
+    exit(GeneralText(value));
+  slash := -1;
+  for i := 1 to High(t) - 1 do
+    if (slash < 0) and (t[i].Kind = tkLit) and (t[i].S = '/') and (t[i - 1].Kind = tkDigit) then slash := i;
+  if slash >= 0 then
+  begin
+    if minus then exit(RenderFraction(t, slash, value));
+    exit(RenderFraction(t, slash, Abs(value)));
+  end;
+  Result := RenderNumber(t, value, minus);
 end;
 
 function XmlText(const s: string): string;
@@ -497,7 +685,7 @@ begin
   nextDate := '';
   for k := i - 1 downto 0 do if t[k].Kind = tkDate then begin prevDate := t[k].S; break; end;
   for k := i + 1 to High(t) do if t[k].Kind = tkDate then begin nextDate := t[k].S; break; end;
-  Result := ((prevDate <> '') and (prevDate[1] = 'h')) or ((nextDate <> '') and (nextDate[1] = 's'));
+  Result := ((prevDate <> '') and ((prevDate[1] = 'h') or (Copy(prevDate, 1, 2) = '[h'))) or ((nextDate <> '') and (nextDate[1] = 's'));
 end;
 
 function CodeToOdfXml(const styleName, code: string): string;
@@ -569,6 +757,7 @@ begin
         begin
           FlushLit;
           tk := t[i].S;
+          if tk[1] = '[' then Delete(tk, 1, 1);
           if tk[1] = 'y' then
             body := body + '<number:year' + LongAttr(Length(tk) > 2) + '/>'
           else if tk[1] = 'm' then
@@ -584,7 +773,7 @@ begin
           end
           else if tk[1] = 'h' then body := body + '<number:hours' + LongAttr(Length(tk) = 2) + '/>'
           else if tk[1] = 's' then body := body + '<number:seconds' + LongAttr(Length(tk) = 2) + '/>'
-          else if (tk = 'ampm') or (tk = 'ap') then body := body + '<number:am-pm/>';
+          else if (tk = 'ampm') or (Copy(tk, 1, 2) = 'ap') then body := body + '<number:am-pm/>';
         end;
     end;
   FlushLit;
