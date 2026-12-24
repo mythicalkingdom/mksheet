@@ -428,6 +428,7 @@ begin
       v := VObj(TRangeObj.CreateAreas(Self, Active, Selection(Active).Areas, rsCells));
     'union', 'intersect': v := Combine(Self, name = 'union', args);
     'activechart': Result := BookMore(Self, name, args, v);
+    'workbooks': VbaFail(70, 'A macro here works on its own workbook only: it cannot open or make others');
     'evaluate': v := Evaluated(Active, ToStr(Arg(args, 0)));
   else
     begin

@@ -316,6 +316,7 @@ var
   rows: array of Integer;
   area: TRange;
   k: Integer;
+  style: TCellStyle;
 begin
   src := Clipped(First, True);
   d := dst.First;
@@ -371,19 +372,30 @@ begin
         VbaFail(1004, 'Transpose of formulas is not supported: paste their values');
       tr := d.R1 + r;
       tc := d.C1 + c;
-      if (what = -4104) or (what = -4123) then
+      if what = 8 then
+      begin
+        if r = 0 then dst.Sheet.Layout.SetColWidth(tc, Sheet.Layout.ColWidth(src.C1 + c mod w));
+        continue;
+      end;
+      if (what = -4104) or (what = -4123) or (what = 11) then
       begin
         if cells[i].Raw = '' then dst.Sheet.Remove(tr, tc)
         else if transpose then dst.Sheet.Put(tr, tc, cells[i].Raw)
         else dst.Sheet.Put(tr, tc, OffsetFormula(cells[i].Raw, tr - rows[r mod h], tc - (src.C1 + c mod w)));
       end
-      else if what = -4163 then
+      else if (what = -4163) or (what = 12) then
       begin
         if cells[i].Value.K = vtEmpty then dst.Sheet.Remove(tr, tc)
         else if cells[i].Value.K = vtStr then dst.Sheet.Put(tr, tc, '''' + cells[i].Value.S)
         else dst.WriteAt(tr, tc, cells[i].Value);
       end;
       if (what = -4104) or (what = -4122) then dst.Sheet.Layout.SetStyleIndex(tr, tc, cells[i].Style);
+      if (what = 11) or (what = 12) then
+      begin
+        style := dst.Sheet.Layout.StyleOf(tr, tc);
+        style.NumFmt := Sheet.Layout.StyleOf(rows[r mod h], src.C1 + c mod w).NumFmt;
+        dst.Sheet.Layout.SetStyle(tr, tc, style);
+      end;
     end;
   dst.Sheet.MarkChanged;
   Host.Wrote;
@@ -1388,7 +1400,9 @@ begin
         if Host.ClipSheet = nil then VbaFail(1004, 'PasteSpecial: nothing has been copied');
         i := -4104;
         if Has(args, 0, 'paste') then i := ToLong(Arg(args, 0, 'paste'));
-        if (i <> -4104) and (i <> -4163) and (i <> -4122) and (i <> -4123) then VbaFail(1004, 'This kind of PasteSpecial is not supported');
+        { 8 column widths, 11 and 12 formulas and values with their number formats }
+        if (i <> -4104) and (i <> -4163) and (i <> -4122) and (i <> -4123) and (i <> 8) and (i <> 11) and (i <> 12) then
+          VbaFail(1004, 'This kind of PasteSpecial is not supported');
         if Has(args, 1, 'operation') and (ToLong(Arg(args, 1, 'operation')) <> xlNone) then VbaFail(1004, 'PasteSpecial operations are not supported');
         o := TRangeObj.CreateAreas(Host, Host.ClipSheet, Host.Clip, rsCells);
         o.CopyTo(Self, i, Has(args, 3, 'transpose') and ToBool(Arg(args, 3, 'transpose')));
@@ -1402,6 +1416,11 @@ begin
     'autofilter': AutoFilter_(args);
     'sort': Sort_(args);
     'find': v := Find_(args);
+    'calculate':
+      begin
+        Host.Wrote;
+        Host.Fresh;
+      end;
     'findnext':
       begin
         if Host.LastFind = nil then VbaFail(1004, 'FindNext: there was no Find before it');

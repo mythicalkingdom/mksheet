@@ -571,6 +571,8 @@ begin
     'False;True,2', 'border round, locked, data bar and colour scale');
   Says(Data + 'Set t = ActiveSheet.ListObjects.Add(xlSrcRange, Range("A1:C4"), , xlYes)'#10't.ShowTotals = True'#10'Debug.Print Range("C5").Value & ";" & Application.InchesToPoints(1) & ";" & Application.Version',
     '23;72;16.0', 'table totals and Application settings');
+  Says('Debug.Print Switch(False, 1, True, 2) & IsError(CVErr(2042))'#10 + Data + 'Range("A1:C4").Copy'#10'Range("E1").PasteSpecial 12'#10 +
+    'Range("E1").PasteSpecial 8'#10'Range("E1").Calculate'#10'Debug.Print Range("G4").Value', '2True,11', 'Switch, CVErr and more paste kinds');
   Says('Set re = CreateObject("VBScript.RegExp")'#10're.Pattern = "(\d+)-(\d+)"'#10're.Global = True'#10 +
     'Set m = re.Execute("10-20 and 30-40")'#10'Debug.Print re.Test("x 1-2") & ";" & m.Count & ";" & m(1).SubMatches(0) & ";" & m(0).FirstIndex'#10 +
     'For Each one In m'#10's = s & one.Value & "|"'#10'Next'#10'Debug.Print s & ";" & re.Replace("1-2, 3-4", "$2:$1")'#10're.Global = False'#10'Debug.Print re.Replace("a 1-2 3-4", "x")',

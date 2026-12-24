@@ -519,6 +519,8 @@ begin
   v := VEmpty;
   case name of
     'worksheetfunction': v := VObj(TFunctionsObj.CreateFunctions(Host, True));
+    'ontime', 'onkey':
+      VbaFail(438, 'Macros here run only when you start them: Application.' + name + ' is not supported');
     'calculate', 'calculatefull':
       begin
         Host.Wrote;

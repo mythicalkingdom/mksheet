@@ -453,6 +453,25 @@ begin
         v := VArr(arr);
       end;
     'iif': if ToBool(X(0)) then v := X(1) else v := X(2);
+    'switch':
+      begin
+        v := VNull;
+        i := 0;
+        while i + 1 < Length(a) do
+        begin
+          if ToBool(X(i)) then
+          begin
+            v := X(i + 1);
+            break;
+          end;
+          Inc(i, 2);
+        end;
+      end;
+    'cverr':
+      begin
+        v := VNum(ToNum(X(0)));
+        v.K := vtErr;
+      end;
     'choose':
       begin
         n := ToLong(X(0));
