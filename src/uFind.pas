@@ -73,7 +73,7 @@ type
 
 implementation
 
-uses uCsv, uCellFmt, uLimits, uFormula, uStyles;
+uses uCsv, uCellFmt, uLimits, uFormula, uStyles, uFilter;
 
 function DefaultFindOptions: TFindOptions;
 begin
@@ -129,6 +129,7 @@ begin
   begin
     if O^.UseArea and ((cell.Row < O^.Area.R1) or (cell.Row > O^.Area.R2) or (cell.Col < O^.Area.C1) or (cell.Col > O^.Area.C2)) then Exit;
     if cell.Raw = '' then Exit;
+    if FilteredOut(Sh, cell.Row) then Exit;      { a filtered list is searched as it is shown }
     if not CellMatches(Sh, cell.Row, cell.Col, O^) then Exit;
     New(h);
     h^.Sheet := Sh;
