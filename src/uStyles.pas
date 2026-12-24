@@ -50,6 +50,8 @@ type
     Indent: Integer;
     Borders: array[0..3] of TBorder;     { left, right, top, bottom }
     NumFmt: string;                 { a format code, '' = General }
+    { what counts while the sheet is protected: a cell is locked unless it says otherwise }
+    Unlocked, HideFormula: Boolean;
   end;
 
   TStyleTable = class
@@ -261,6 +263,7 @@ type
     FRows: TSizeMap;
     FColStyle, FRowStyle: TSizeMap;   { the look of a whole column or row: its cells without one of their own take it }
     FHidRows, FHidCols: TSizeMap;     { hidden rows and columns (the value is not used) }
+    FOutRows, FOutCols: TSizeMap;     { rows and columns in groups: the value is how deep, 1 to 7 }
     FMerges: array of TMerge;
     FConds: array of TCondRule;
     FVals: array of TValRule;
@@ -293,6 +296,11 @@ type
     Kept: TKeptItems;               { from an Excel file; only written back }
     Pivots: TPivotDefArray;         { a changed array is a new one (SetLength), as Undo holds the old }
     CodeName: string;               { the name macros know the sheet by }
+    TabColor: Integer;              { $RRGGBB of the sheet's tab, -1: none }
+    TabColorXml: string;            { the attributes as an Excel file had them (a theme colour); '' once changed }
+    Protection: string;             { '' not protected, else the attributes of Excel's sheetProtection }
+    { the line that sums a group stands above or left of it, not below or right }
+    SummaryAbove, SummaryLeft: Boolean;
     Visibility: Integer;            { svShown, svHidden or svVeryHidden }
     { what is printed (none: the whole sheet) and the rows and columns repeated on every page (0 = none).
       Kept for Excel and .ods files }
@@ -328,6 +336,12 @@ type
     procedure SetColWidth(c: Integer; w: Double);        { 0 resets }
     function RowHidden(r: Integer): Boolean;
     procedure SetRowHidden(r: Integer; hide: Boolean);
+    { how deep a row or column is grouped, 0 not at all }
+    function GroupLevel(isRow: Boolean; i: Integer): Integer;
+    procedure SetGroupLevel(isRow: Boolean; i, level: Integer);
+    function Grouped(isRow: Boolean): TIntArray;          { the lines with a level, ascending }
+    procedure ClearLevels;
+    function IsProtected: Boolean;
     function ColHidden(c: Integer): Boolean;
     procedure SetColHidden(c: Integer; hide: Boolean);
     function HiddenRows: TIntArray;                      { ascending }
@@ -445,7 +459,8 @@ var
 begin
   Result := (a.FontName = b.FontName) and (a.FontSize = b.FontSize) and (a.Bold = b.Bold) and (a.Italic = b.Italic) and
     (a.Underline = b.Underline) and (a.Strike = b.Strike) and (a.FontColor = b.FontColor) and (a.BackColor = b.BackColor) and
-    (a.HAlign = b.HAlign) and (a.VAlign = b.VAlign) and (a.Wrap = b.Wrap) and (a.Indent = b.Indent) and (a.NumFmt = b.NumFmt);
+    (a.HAlign = b.HAlign) and (a.VAlign = b.VAlign) and (a.Wrap = b.Wrap) and (a.Indent = b.Indent) and (a.NumFmt = b.NumFmt) and
+    (a.Unlocked = b.Unlocked) and (a.HideFormula = b.HideFormula);
   if not Result then exit;
   for i := 0 to 3 do
     if (a.Borders[i].Kind <> b.Borders[i].Kind) or ((a.Borders[i].Kind <> bkNone) and (a.Borders[i].Color <> b.Borders[i].Color)) then
@@ -518,6 +533,9 @@ begin
   FRowStyle := TSizeMap.Create;
   FRows := TSizeMap.Create;
   FHidRows := TSizeMap.Create;
+  FOutRows := TSizeMap.Create;
+  FOutCols := TSizeMap.Create;
+  TabColor := -1;
   FHidCols := TSizeMap.Create;
   if table = nil then
   begin
@@ -538,6 +556,8 @@ begin
   FRowStyle.Free;
   FRows.Free;
   FHidRows.Free;
+  FOutRows.Free;
+  FOutCols.Free;
   FHidCols.Free;
   if FOwnTable then Styles.Free;
   inherited Destroy;
@@ -573,6 +593,13 @@ begin
   Sizes(src.FRows, FRows);
   Sizes(src.FHidRows, FHidRows);
   Sizes(src.FHidCols, FHidCols);
+  Sizes(src.FOutRows, FOutRows);
+  Sizes(src.FOutCols, FOutCols);
+  TabColor := src.TabColor;
+  TabColorXml := src.TabColorXml;
+  Protection := src.Protection;
+  SummaryAbove := src.SummaryAbove;
+  SummaryLeft := src.SummaryLeft;
   FMerges := Copy(src.FMerges);
   FConds := Copy(src.FConds);
   FVals := Copy(src.FVals);
@@ -607,6 +634,12 @@ begin
   FRowStyle.Clear;
   FHidRows.Clear;
   FHidCols.Clear;
+  ClearLevels;
+  TabColor := -1;
+  TabColorXml := '';
+  Protection := '';
+  SummaryAbove := False;
+  SummaryLeft := False;
   AutoR1 := 0;
   SetLength(AutoCols, 0);
   SetLength(AutoVals, 0);
@@ -1763,7 +1796,63 @@ begin
   end;
 end;
 
+function TSheetLayout.GroupLevel(isRow: Boolean; i: Integer): Integer;
+var
+  v: Double;
+  found: Boolean;
+begin
+  if isRow then found := FOutRows.TryGetValue(i, v) else found := FOutCols.TryGetValue(i, v);
+  if found then Result := Round(v) else Result := 0;
+end;
+
+procedure TSheetLayout.SetGroupLevel(isRow: Boolean; i, level: Integer);
+var
+  map: TSizeMap;
+begin
+  if isRow then map := FOutRows else map := FOutCols;
+  if level > 7 then level := 7;
+  if level <= 0 then map.Remove(i) else map.AddOrSetValue(i, level);
+end;
+
+function TSheetLayout.Grouped(isRow: Boolean): TIntArray;
+var
+  map: TSizeMap;
+  k, n, i, j, x: Integer;
+begin
+  if isRow then map := FOutRows else map := FOutCols;
+  Result := nil;
+  SetLength(Result, map.Count);
+  n := 0;
+  for k in map.Keys do begin Result[n] := k; Inc(n); end;
+  { nearly always in order already; a shell sort does for the rest }
+  x := n div 2;
+  while x > 0 do
+  begin
+    for i := x to n - 1 do
+    begin
+      k := Result[i];
+      j := i;
+      while (j >= x) and (Result[j - x] > k) do begin Result[j] := Result[j - x]; Dec(j, x); end;
+      Result[j] := k;
+    end;
+    x := x div 2;
+  end;
+end;
+
+procedure TSheetLayout.ClearLevels;
+begin
+  FOutRows.Clear;
+  FOutCols.Clear;
+end;
+
+function TSheetLayout.IsProtected: Boolean;
+begin
+  Result := Protection <> '';
+end;
+
 procedure TSheetLayout.InsertLines(isRow: Boolean; at, count: Integer);
+var
+  n: Integer;
 begin
   if count <= 0 then exit;
   RemapCells(isRow, at, count, False, 0);
@@ -1779,6 +1868,10 @@ begin
   RemapAnchors(isRow, at, count, False, 0);
   RemapPrint(isRow, at, count, False, 0);
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
+  if isRow then RemapSizes(FOutRows, at, count, False, 0, MaxRow) else RemapSizes(FOutCols, at, count, False, 0, MaxCol);
+  { a line put inside a group belongs to it }
+  if (at > 1) and (GroupLevel(isRow, at - 1) > 0) and (GroupLevel(isRow, at + count) > 0) then
+    for n := at to at + count - 1 do SetGroupLevel(isRow, n, Min(GroupLevel(isRow, at - 1), GroupLevel(isRow, at + count)));
   if AutoOn then
     if isRow then
     begin
@@ -1815,6 +1908,7 @@ begin
   RemapAnchors(isRow, first, n, True, last);
   RemapPrint(isRow, first, n, True, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
+  if isRow then RemapSizes(FOutRows, first, n, True, last, MaxRow) else RemapSizes(FOutCols, first, n, True, last, MaxCol);
   if AutoOn then
   begin
     if isRow then

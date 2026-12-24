@@ -477,7 +477,7 @@ var
   fonts, fills, borders, codes: TStringList;
   i, id, fi, fl, bi: Integer;
   s: TCellStyle;
-  xfs, al, fillx: string;
+  pr, xfs, al, fillx: string;
 begin
   fonts := TStringList.Create;
   fills := TStringList.Create;
@@ -520,7 +520,14 @@ begin
       if s.Indent > 0 then al := al + ' indent="' + IntToStr(s.Indent) + '"';
       xfs := xfs + '<xf numFmtId="' + IntToStr(id) + '" fontId="' + IntToStr(fi) + '" fillId="' + IntToStr(fl) + '" borderId="' + IntToStr(bi) +
         '" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"';
-      if al <> '' then xfs := xfs + ' applyAlignment="1"><alignment' + al + '/></xf>' else xfs := xfs + '/>';
+      if al <> '' then al := '<alignment' + al + '/>';
+      pr := '';
+      if s.Unlocked then pr := pr + ' locked="0"';
+      if s.HideFormula then pr := pr + ' hidden="1"';
+      if pr <> '' then al := al + '<protection' + pr + '/>';
+      if s.Wrap or (s.Indent > 0) or (s.HAlign <> haGeneral) or (s.VAlign <> vaBottom) then xfs := xfs + ' applyAlignment="1"';
+      if pr <> '' then xfs := xfs + ' applyProtection="1"';
+      if al <> '' then xfs := xfs + '>' + al + '</xf>' else xfs := xfs + '/>';
     end;
     Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<styleSheet xmlns="' + NsMain + '">';
     if codes.Count > 0 then
@@ -597,7 +604,7 @@ var
   m: TMerge;
   cols, rowsSet: TIntArray;
   lastCol: Integer;
-  colsX: string;
+  colsX, props: string;
   keys: TInt64Array;
   body, rowX, cx, ref, t, v, f, sattr: string;
   seen: TStringList;
@@ -607,22 +614,39 @@ var
   rowsOfCells: TStringList;
   rowsOut: TStringStream;        { the rows: one string grown row by row takes minutes for a large sheet }
 
+  { the line that sums a group whose lines are all hidden }
+  function Folded(isRow: Boolean; i: Integer): Boolean;
+  var
+    j: Integer;
+    above: Boolean;
+  begin
+    if isRow then above := lay.SummaryAbove else above := lay.SummaryLeft;
+    if above then j := i + 1 else j := i - 1;
+    if (j < 1) or (lay.GroupLevel(isRow, j) <= lay.GroupLevel(isRow, i)) then exit(False);
+    if isRow then Result := lay.RowHidden(j) else Result := lay.ColHidden(j);
+  end;
+
   function RowAttr(rr: Integer): string;
   begin
     Result := '';
     if lay.RowHeightIsSet(rr) then Result := ' ht="' + PtStr(lay.RowHeight(rr)) + '" customHeight="1"';
     if lay.RowHidden(rr) then Result := Result + ' hidden="1"';
+    if lay.GroupLevel(True, rr) > 0 then Result := Result + ' outlineLevel="' + IntToStr(lay.GroupLevel(True, rr)) + '"';
+    if Folded(True, rr) then Result := Result + ' collapsed="1"';
     if lay.LineStyle(True, rr) <> 0 then Result := Result + ' s="' + IntToStr(lay.LineStyle(True, rr)) + '" customFormat="1"';
   end;
 
   function ColAttr(cc: Integer): string;
   begin
     Result := '';
-    if not (lay.ColWidthIsSet(cc) or lay.ColHidden(cc) or (lay.LineStyle(False, cc) <> 0)) then exit;
+    if not (lay.ColWidthIsSet(cc) or lay.ColHidden(cc) or (lay.LineStyle(False, cc) <> 0) or (lay.GroupLevel(False, cc) > 0) or
+      Folded(False, cc)) then exit;
     Result := ' width="' + PtStr((lay.ColWidth(cc) / 0.75 - 5) / 7) + '"';
     if lay.ColWidthIsSet(cc) then Result := Result + ' customWidth="1"';
     if lay.ColHidden(cc) then Result := Result + ' hidden="1"';
     if lay.LineStyle(False, cc) <> 0 then Result := Result + ' style="' + IntToStr(lay.LineStyle(False, cc)) + '"';
+    if lay.GroupLevel(False, cc) > 0 then Result := Result + ' outlineLevel="' + IntToStr(lay.GroupLevel(False, cc)) + '"';
+    if Folded(False, cc) then Result := Result + ' collapsed="1"';
   end;
 
   function CellXml(cl: TCell; rr, cc: Integer): string;
@@ -704,6 +728,14 @@ begin
     for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
     rowsSet := lay.HiddenRows;
     for i := 0 to High(rowsSet) do seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
+    rowsSet := lay.Grouped(True);
+    for i := 0 to High(rowsSet) do
+    begin
+      seen.Add(IntToHex(Int64(rowsSet[i]) shl 16 or 1, 12));
+      { and the lines that sum them }
+      if Folded(True, rowsSet[i] + 1) then seen.Add(IntToHex(Int64(rowsSet[i] + 1) shl 16 or 1, 12));
+      if (rowsSet[i] > 1) and Folded(True, rowsSet[i] - 1) then seen.Add(IntToHex(Int64(rowsSet[i] - 1) shl 16 or 1, 12));
+    end;
     seen.Sort;                     { once, at the end: keeping it sorted while adding takes minutes too }
     lastRow := -1;
     rowX := '';
@@ -730,13 +762,22 @@ begin
     end;
     body := rowsOut.DataString;
     Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">';
-    if lay.Page.Present and lay.Page.Fit then
+    props := '';
+    if lay.TabColor >= 0 then props := props + '<tabColor rgb="' + ArgbColor(lay.TabColor) + '"/>';
+    if lay.SummaryAbove or lay.SummaryLeft then
     begin
-      if lay.CodeName <> '' then Result := Result + '<sheetPr codeName="' + XmlEsc(lay.CodeName) + '">'
-      else Result := Result + '<sheetPr>';
-      Result := Result + '<pageSetUpPr fitToPage="1"/></sheetPr>';
-    end
-    else if lay.CodeName <> '' then Result := Result + '<sheetPr codeName="' + XmlEsc(lay.CodeName) + '"/>';
+      props := props + '<outlinePr';
+      if lay.SummaryAbove then props := props + ' summaryBelow="0"';
+      if lay.SummaryLeft then props := props + ' summaryRight="0"';
+      props := props + '/>';
+    end;
+    if lay.Page.Present and lay.Page.Fit then props := props + '<pageSetUpPr fitToPage="1"/>';
+    if (props <> '') or (lay.CodeName <> '') then
+    begin
+      Result := Result + '<sheetPr';
+      if lay.CodeName <> '' then Result := Result + ' codeName="' + XmlEsc(lay.CodeName) + '"';
+      if props <> '' then Result := Result + '>' + props + '</sheetPr>' else Result := Result + '/>';
+    end;
     Result := Result + '<sheetViews><sheetView workbookViewId="0"' + sel + '>';
     if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then
     begin
@@ -745,12 +786,23 @@ begin
       if lay.FreezeRows > 0 then Result := Result + ' ySplit="' + IntToStr(lay.FreezeRows) + '"';
       Result := Result + ' topLeftCell="' + ColLetters(lay.FreezeCols + 1) + IntToStr(lay.FreezeRows + 1) + '" state="frozen"/>';
     end;
-    Result := Result + '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>';
+    Result := Result + '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"';
+    k := 0;
+    rowsSet := lay.Grouped(True);
+    for i := 0 to High(rowsSet) do k := Max(k, lay.GroupLevel(True, rowsSet[i]));
+    if k > 0 then Result := Result + ' outlineLevelRow="' + IntToStr(k) + '"';
+    k := 0;
+    rowsSet := lay.Grouped(False);
+    for i := 0 to High(rowsSet) do k := Max(k, lay.GroupLevel(False, rowsSet[i]));
+    if k > 0 then Result := Result + ' outlineLevelCol="' + IntToStr(k) + '"';
+    Result := Result + '/>';
     cols := lay.ColsSet;
     lastCol := lay.LastHiddenCol;
     for i := 0 to High(cols) do lastCol := Max(lastCol, cols[i]);
     cols := lay.StyledLines(False);
     for i := 0 to High(cols) do lastCol := Max(lastCol, cols[i]);
+    cols := lay.Grouped(False);
+    for i := 0 to High(cols) do lastCol := Max(lastCol, Min(MaxCol, cols[i] + 1));
     colsX := '';
     i := 1;
     while i <= lastCol do
@@ -763,7 +815,9 @@ begin
       i := c + 1;
     end;
     if colsX <> '' then Result := Result + '<cols>' + colsX + '</cols>';
-    Result := Result + '<sheetData>' + body + '</sheetData>' + AutoFilterXml(sh);
+    Result := Result + '<sheetData>' + body + '</sheetData>';
+    if lay.Protection <> '' then Result := Result + '<sheetProtection' + lay.Protection + '/>';
+    Result := Result + AutoFilterXml(sh);
     if lay.MergeCount > 0 then
     begin
       Result := Result + '<mergeCells count="' + IntToStr(lay.MergeCount) + '">';
@@ -1285,15 +1339,128 @@ begin
   end;
 end;
 
-function RgbOf(n: TDOMNode): Integer;
+{ the colours of the file being read that are given by number: the theme's and the old palette's }
+const
+  { the Office theme, for a file without one: light 1, dark 1, light 2, dark 2, six accents, the two links }
+  OfficeTheme: array[0..11] of Integer = ($FFFFFF, $000000, $EEECE1, $1F497D, $4F81BD, $C0504D, $9BBB59, $8064A2, $4BACC6, $F79646,
+    $0000FF, $800080);
+  OldPalette: array[0..63] of Integer = ($000000, $FFFFFF, $FF0000, $00FF00, $0000FF, $FFFF00, $FF00FF, $00FFFF,
+    $000000, $FFFFFF, $FF0000, $00FF00, $0000FF, $FFFF00, $FF00FF, $00FFFF, $800000, $008000, $000080, $808000, $800080, $008080,
+    $C0C0C0, $808080, $9999FF, $993366, $FFFFCC, $CCFFFF, $660066, $FF8080, $0066CC, $CCCCFF, $000080, $FF00FF, $FFFF00,
+    $00FFFF, $800080, $800000, $008080, $0000FF, $00CCFF, $CCFFFF, $CCFFCC, $FFFF99, $99CCFF, $FF99CC, $CC99FF, $FFCC99,
+    $3366FF, $33CCCC, $99CC00, $FFCC00, $FF9900, $FF6600, $666699, $969696, $003366, $339966, $003300, $333300, $993300,
+    $993366, $333399, $333333);
+
+var
+  ThemeColors: array[0..11] of Integer;
+  Palette: array[0..63] of Integer;
+
+procedure ResetColors;
+var
+  i: Integer;
+begin
+  for i := 0 to High(OfficeTheme) do ThemeColors[i] := OfficeTheme[i];
+  for i := 0 to High(OldPalette) do Palette[i] := OldPalette[i];
+end;
+
+{ a tint lightens (above 0) or darkens (below 0) a colour by changing its lightness }
+function Tinted(rgb: Integer; tint: Double): Integer;
+var
+  r, g, b, hi, lo, h, s, l, p, q: Double;
+
+  function Channel(x: Double): Integer;
+  var
+    v: Double;
+  begin
+    if x < 0 then x := x + 1;
+    if x > 1 then x := x - 1;
+    if x < 1 / 6 then v := p + (q - p) * 6 * x
+    else if x < 1 / 2 then v := q
+    else if x < 2 / 3 then v := p + (q - p) * (2 / 3 - x) * 6
+    else v := p;
+    Result := EnsureRange(Round(v * 255), 0, 255);
+  end;
+
+begin
+  r := ((rgb shr 16) and $FF) / 255;
+  g := ((rgb shr 8) and $FF) / 255;
+  b := (rgb and $FF) / 255;
+  hi := Max(r, Max(g, b));
+  lo := Min(r, Min(g, b));
+  l := (hi + lo) / 2;
+  h := 0; s := 0;
+  if hi > lo then
+  begin
+    if l > 0.5 then s := (hi - lo) / (2 - hi - lo) else s := (hi - lo) / (hi + lo);
+    if hi = r then h := (g - b) / (hi - lo)
+    else if hi = g then h := (b - r) / (hi - lo) + 2
+    else h := (r - g) / (hi - lo) + 4;
+    h := h / 6;
+    if h < 0 then h := h + 1;
+  end;
+  if tint < 0 then l := l * (1 + tint) else l := l * (1 - tint) + tint;
+  if l < 0.5 then q := l * (1 + s) else q := l + s - l * s;
+  p := 2 * l - q;
+  Result := (Channel(h + 1 / 3) shl 16) or (Channel(h) shl 8) or Channel(h - 1 / 3);
+end;
+
+{ font: the text colour every file names (the theme's dark 1) stays "automatic" }
+function RgbOf(n: TDOMNode; font: Boolean = False): Integer;
 var
   v: string;
+  i: Integer;
+  tint: Double;
 begin
   Result := -1;
   if n = nil then exit;
   v := Attr(n, 'rgb');
   if Length(v) = 8 then Result := StrToIntDef('$' + Copy(v, 3, 6), -1)
-  else if Length(v) = 6 then Result := StrToIntDef('$' + v, -1);
+  else if Length(v) = 6 then Result := StrToIntDef('$' + v, -1)
+  else if Attr(n, 'theme') <> '' then
+  begin
+    i := StrToIntDef(Attr(n, 'theme'), -1);
+    tint := StrToFloatDef(Attr(n, 'tint'), 0, DefaultFormatSettings);
+    if (i < 0) or (i > High(ThemeColors)) or (font and (i = 1) and (tint = 0)) then exit;
+    Result := ThemeColors[i];
+    if tint <> 0 then Result := Tinted(Result, tint);
+  end
+  else if Attr(n, 'indexed') <> '' then
+  begin
+    i := StrToIntDef(Attr(n, 'indexed'), -1);
+    if (i < 0) or (i > High(Palette)) or (font and (i = 8)) then exit;
+    Result := Palette[i];
+  end;
+end;
+
+{ xl/theme/theme1.xml: the colour scheme lists dark 1, light 1, dark 2, light 2 ..., the numbers in a style count
+  light 1, dark 1, light 2, dark 2 ... }
+procedure ReadTheme(doc: TXMLDocument);
+const
+  Names: array[0..11] of string = ('lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6',
+    'hlink', 'folHlink');
+var
+  list: TDOMNodeList;
+  n: TDOMNode;
+  i, v: Integer;
+  s: string;
+begin
+  if doc = nil then exit;
+  for i := 0 to High(Names) do
+  begin
+    list := doc.DocumentElement.GetElementsByTagName(UnicodeString('a:' + Names[i]));
+    try
+      if list.Count = 0 then continue;
+      n := list.Item[0].FirstChild;
+      while (n <> nil) and (n.NodeType <> ELEMENT_NODE) do n := n.NextSibling;
+      if n = nil then continue;
+      s := Attr(n, 'val');
+      if UTF8Encode(n.NodeName) = 'a:sysClr' then s := Attr(n, 'lastClr');
+      v := StrToIntDef('$' + s, -1);
+      if v >= 0 then ThemeColors[i] := v;
+    finally
+      list.Free;
+    end;
+  end;
 end;
 
 function BorderOf(side: TDOMNode): TBorder;
@@ -1372,7 +1539,7 @@ begin
           if Child(f, 'u') <> nil then st.Underline := Attr(Child(f, 'u'), 'val') <> 'none';
           if Child(f, 'sz') <> nil then st.FontSize := StrToFloatDef(Attr(Child(f, 'sz'), 'val'), 0, DefaultFormatSettings);
           if Child(f, 'name') <> nil then st.FontName := Attr(Child(f, 'name'), 'val');
-          st.FontColor := RgbOf(Child(f, 'color'));
+          st.FontColor := RgbOf(Child(f, 'color'), True);
           { the default font of the file is the default look }
           if i = 0 then begin st.FontName := ''; st.FontSize := 0; end;
         end;
@@ -1401,6 +1568,12 @@ begin
           if v = 'center' then st.VAlign := vaMiddle else if v = 'top' then st.VAlign := vaTop;
           st.Wrap := Attr(a, 'wrapText') = '1';
           st.Indent := StrToIntDef(Attr(a, 'indent'), 0);
+        end;
+        a := Child(x, 'protection');
+        if a <> nil then
+        begin
+          st.Unlocked := (Attr(a, 'locked') = '0') or (Attr(a, 'locked') = 'false');
+          st.HideFormula := (Attr(a, 'hidden') = '1') or (Attr(a, 'hidden') = 'true');
         end;
         SetLength(Result, Length(Result) + 1);
         Result[High(Result)] := table.Intern(st);
@@ -1541,6 +1714,19 @@ begin
   root := doc.DocumentElement;
   SetLength(shared, 0);
   SetLength(arrays, 0);
+  n := Child(root, 'sheetPr');
+  if n <> nil then
+  begin
+    sh.Layout.TabColor := RgbOf(Child(n, 'tabColor'));
+    n := Child(n, 'outlinePr');
+    if n <> nil then
+    begin
+      sh.Layout.SummaryAbove := (Attr(n, 'summaryBelow') = '0') or (Attr(n, 'summaryBelow') = 'false');
+      sh.Layout.SummaryLeft := (Attr(n, 'summaryRight') = '0') or (Attr(n, 'summaryRight') = 'false');
+    end;
+  end;
+  n := Child(root, 'sheetProtection');
+  if (n <> nil) and ((Attr(n, 'sheet') = '1') or (Attr(n, 'sheet') = 'true')) then sh.Layout.Protection := OtherAttrs(n, ' ');
   n := Child(root, 'cols');
   if n <> nil then
   begin
@@ -1561,6 +1747,9 @@ begin
           for k := mn to Min(mx, MaxCol) do sh.Layout.SetLineStyle(False, k, xf[st]);
         if ((Attr(cell, 'hidden') = '1') or (Attr(cell, 'hidden') = 'true')) and (mn > 0) then
           for k := mn to Min(Min(mx, MaxCol), mn + 1100) do sh.Layout.SetColHidden(k, True);
+        st := StrToIntDef(Attr(cell, 'outlineLevel'), 0);
+        if (st > 0) and (mn > 0) then
+          for k := mn to Min(Min(mx, MaxCol), mn + 1100) do sh.Layout.SetGroupLevel(False, k, st);
       end;
       cell := cell.NextSibling;
     end;
@@ -1588,6 +1777,8 @@ begin
         if (Attr(row, 'ht') <> '') and (r > 0) and (Attr(row, 'customHeight') <> '0') then
           sh.Layout.SetRowHeight(r, StrToFloatDef(Attr(row, 'ht'), 0, DefaultFormatSettings));
         if ((Attr(row, 'hidden') = '1') or (Attr(row, 'hidden') = 'true')) and (r > 0) and (r <= MaxRow) then sh.Layout.SetRowHidden(r, True);
+        st := StrToIntDef(Attr(row, 'outlineLevel'), 0);
+        if (st > 0) and (r > 0) and (r <= MaxRow) then sh.Layout.SetGroupLevel(True, r, st);
         st := StrToIntDef(Attr(row, 's'), 0);
         if ((Attr(row, 'customFormat') = '1') or (Attr(row, 'customFormat') = 'true')) and (st > 0) and (st < Length(xf)) and
           (r > 0) and (r <= MaxRow) then sh.Layout.SetLineStyle(True, r, xf[st]);
@@ -1970,6 +2161,16 @@ begin
     end;
     SetLength(xf, 0);
   dxfs := nil;
+    ResetColors;
+    if sink.Get('xl/theme/theme1.xml') <> nil then
+    begin
+      sdoc := ParseXml(sink.Get('xl/theme/theme1.xml'));
+      try
+        ReadTheme(sdoc);
+      finally
+        FreeAndNil(sdoc);
+      end;
+    end;
     if sink.Get('xl/styles.xml') <> nil then
     begin
       sdoc := ParseXml(sink.Get('xl/styles.xml'));

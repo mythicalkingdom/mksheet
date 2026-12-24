@@ -48,6 +48,10 @@ type
     FMerges: array of TMerge;
     FNames: array of record Name: string; Rng: TRange; end;
     FFreezeRows, FFreezeCols: Integer;
+    FOutRows, FOutCols: array of record I, Level: Integer; end;
+    FTabColor: Integer;
+    FTabColorXml, FProtection: string;
+    FSummaryAbove, FSummaryLeft: Boolean;
     FVisibility, FTitleRow1, FTitleRow2, FTitleCol1, FTitleCol2: Integer;
     FPrintAreas: array of TMerge;
     FPage: TPageSetup;
@@ -294,9 +298,21 @@ var
   i, n: Integer;
   names: TStringList;
   lay: TSheetLayout;
+  rows: TIntArray;
 begin
   lay := sh.Layout;
   FVisibility := lay.Visibility;
+  FTabColor := lay.TabColor;
+  FTabColorXml := lay.TabColorXml;
+  FProtection := lay.Protection;
+  FSummaryAbove := lay.SummaryAbove;
+  FSummaryLeft := lay.SummaryLeft;
+  rows := lay.Grouped(True);
+  SetLength(FOutRows, Length(rows));
+  for i := 0 to High(rows) do begin FOutRows[i].I := rows[i]; FOutRows[i].Level := lay.GroupLevel(True, rows[i]); end;
+  rows := lay.Grouped(False);
+  SetLength(FOutCols, Length(rows));
+  for i := 0 to High(rows) do begin FOutCols[i].I := rows[i]; FOutCols[i].Level := lay.GroupLevel(False, rows[i]); end;
   FPrintAreas := Copy(lay.PrintAreas);
   FPage := lay.Page;
   FTables := Copy(lay.Tables);
@@ -347,6 +363,14 @@ var
 begin
   lay := sh.Layout;
   lay.PrintAreas := Copy(FPrintAreas);
+  lay.TabColor := FTabColor;
+  lay.TabColorXml := FTabColorXml;
+  lay.Protection := FProtection;
+  lay.SummaryAbove := FSummaryAbove;
+  lay.SummaryLeft := FSummaryLeft;
+  lay.ClearLevels;
+  for i := 0 to High(FOutRows) do lay.SetGroupLevel(True, FOutRows[i].I, FOutRows[i].Level);
+  for i := 0 to High(FOutCols) do lay.SetGroupLevel(False, FOutCols[i].I, FOutCols[i].Level);
   lay.Page := FPage;
   lay.Tables := Copy(FTables);
   Inc(lay.TablesVersion);
