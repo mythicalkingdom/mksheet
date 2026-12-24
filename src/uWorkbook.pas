@@ -76,6 +76,8 @@ type
     { the macro project of an Excel file (never run or looked into), written back to a .xlsm; and the name macros know
       the workbook by }
     Macros: RawByteString;
+    { the password of a protected Excel file: saving as .xlsx or .xlsm protects with it; '' none }
+    FilePassword: string;
     CodeName: string;
     { settings of an Excel file that are only carried: the attributes of fileSharing, of workbookPr (but the code name
       and the date system), of workbookProtection and of calcPr }

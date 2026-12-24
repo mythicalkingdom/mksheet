@@ -25,8 +25,10 @@ interface
 uses Classes, SysUtils, uSheet, uWorkbook;
 
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
-{ leftOut, when given, gets what the file holds and this program does not keep, one "what=how many" line each }
-procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings = nil);
+{ leftOut, when given, gets what the file holds and this program does not keep, one "what=how many" line each.  A
+  password-protected file raises uOfficeCrypt's EPasswordNeeded when no password is given, EWrongPassword when it is
+  not the one }
+procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings = nil; const password: string = '');
 
 { OpenFormula text (without the =) to Excel's: ; becomes , and Sheet.A1 becomes Sheet!A1 }
 function OpenToExcelFormula(const f: string): string;
@@ -38,7 +40,7 @@ function NumbersToSheets(book: TWorkbook; const s: string): string;
 
 implementation
 
-uses uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal;
+uses uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal, uOfficeCrypt;
 
 type
   TRelList = array of TKeptRel;
@@ -1169,6 +1171,31 @@ begin
     for i := 0 to book.Count - 1 do book[i].EachCell(@NoteSpill, @Result);
 end;
 
+{ the workbook made in memory and written encrypted: what it holds is never on disk in the clear }
+procedure SaveProtected(z: TZipper; const fileName, password: string);
+var
+  m: TMemoryStream;
+  f: TFileStream;
+  plain, sealed: RawByteString;
+begin
+  m := TMemoryStream.Create;
+  try
+    z.SaveToStream(m);
+    SetLength(plain, m.Size);
+    m.Position := 0;
+    m.ReadBuffer(plain[1], m.Size);
+  finally
+    m.Free;
+  end;
+  sealed := EncryptPackage(plain, password);
+  f := TFileStream.Create(fileName, fmCreate);
+  try
+    f.WriteBuffer(sealed[1], Length(sealed));
+  finally
+    f.Free;
+  end;
+end;
+
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
   props: string;
@@ -1478,7 +1505,8 @@ begin
     path := SaveTarget(fileName);
     temp := TempBeside(path);
     try
-      z.SaveToFile(temp);
+      if book.FilePassword = '' then z.SaveToFile(temp)
+      else SaveProtected(z, temp, book.FilePassword);
       PutInPlace(temp, path);
     except
       DeleteFile(temp);
@@ -2634,8 +2662,40 @@ begin
   end;
 end;
 
-procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings);
+{ gives the zip reader the workbook taken out of a protected file, which is never written to disk }
+type
+  TFromMemory = class
+    Data: RawByteString;
+    procedure Open(Sender: TObject; var AStream: TStream);
+  end;
+
+procedure TFromMemory.Open(Sender: TObject; var AStream: TStream);
 var
+  m: TMemoryStream;
+begin
+  m := TMemoryStream.Create;
+  m.WriteBuffer(Data[1], Length(Data));
+  m.Position := 0;
+  AStream := m;
+end;
+
+{ the file as it lies on disk }
+function FileBytes(const fileName: string): RawByteString;
+var
+  f: TFileStream;
+begin
+  f := TFileStream.Create(fileName, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, f.Size);
+    if f.Size > 0 then f.ReadBuffer(Result[1], f.Size);
+  finally
+    f.Free;
+  end;
+end;
+
+procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings; const password: string);
+var
+  memory: TFromMemory;
   date1904: Boolean;
   k_: Integer;
   runs_: string;
@@ -2685,11 +2745,20 @@ begin
   targets := TStringList.Create;
   strings := TStringList.Create;
   strings.CaseSensitive := True;
+  memory := nil;
   wdoc := nil; rdoc := nil; sdoc := nil; ssdoc := nil;
   try
     uz.FileName := fileName;
     uz.OnCreateStream := @sink.OnCreate;
     uz.OnDoneStream := @sink.OnDone;
+    book.FilePassword := '';
+    if IsEncryptedFile(fileName) then
+    begin
+      memory := TFromMemory.Create;
+      memory.Data := DecryptPackage(FileBytes(fileName), password);
+      book.FilePassword := password;
+      uz.OnOpenInputStream := @memory.Open;
+    end;
     uz.UnZipAllFiles;
     if sink.Get('xl/workbook.xml') = nil then raise Exception.Create('Not an Excel workbook (no xl/workbook.xml)');
     wdoc := ParseXml(sink.Get('xl/workbook.xml'));
@@ -2850,6 +2919,7 @@ begin
     names.Free;
     rels.Free;
     uz.Free;
+    memory.Free;
     sink.Free;
   end;
   LinkFiles := nil;
