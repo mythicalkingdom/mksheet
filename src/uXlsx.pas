@@ -500,16 +500,27 @@ begin
 end;
 
 function FontXml(const s: TCellStyle): string;
+var
+  more: string;
+  a, b: Integer;
 begin
+  more := s.XlFont;
+  { a double or accounting underline stands for the plain one while the cell is underlined at all }
+  a := Pos('<u ', more);
+  if (a > 0) and not s.Underline then
+  begin
+    b := Pos('/>', Copy(more, a, MaxInt));
+    Delete(more, a, b + 1);
+  end;
   Result := '<font>';
   if s.Bold then Result := Result + '<b/>';
   if s.Italic then Result := Result + '<i/>';
   if s.Strike then Result := Result + '<strike/>';
-  if s.Underline then Result := Result + '<u/>';
+  if s.Underline and (Pos('<u ', more) = 0) then Result := Result + '<u/>';
   if s.FontSize > 0 then Result := Result + '<sz val="' + PtStr(s.FontSize) + '"/>' else Result := Result + '<sz val="11"/>';
   if s.FontColor >= 0 then Result := Result + '<color rgb="' + ArgbColor(s.FontColor) + '"/>';
   if s.FontName <> '' then Result := Result + '<name val="' + XmlEsc(s.FontName) + '"/>' else Result := Result + '<name val="Calibri"/>';
-  Result := Result + '</font>';
+  Result := Result + more + '</font>';
 end;
 
 function BorderSideXml(const tag: string; const b: TBorder): string;
@@ -532,9 +543,20 @@ begin
 end;
 
 function BorderXml(const s: TCellStyle): string;
+var
+  attrs, diag: string;
+  p: Integer;
 begin
-  Result := '<border>' + BorderSideXml('left', s.Borders[0]) + BorderSideXml('right', s.Borders[1]) +
-    BorderSideXml('top', s.Borders[2]) + BorderSideXml('bottom', s.Borders[3]) + '<diagonal/></border>';
+  attrs := '';
+  diag := '<diagonal/>';
+  p := Pos('<', s.XlDiag);
+  if p > 0 then
+  begin
+    attrs := Copy(s.XlDiag, 1, p - 1);
+    diag := Copy(s.XlDiag, p, MaxInt);
+  end;
+  Result := '<border' + attrs + '>' + BorderSideXml('left', s.Borders[0]) + BorderSideXml('right', s.Borders[1]) +
+    BorderSideXml('top', s.Borders[2]) + BorderSideXml('bottom', s.Borders[3]) + diag + '</border>';
 end;
 
 type
@@ -591,7 +613,7 @@ var
   fonts, fills, borders, codes: TStringList;
   i, id, fi, fl, bi: Integer;
   s: TCellStyle;
-  pr, xfs, al, fillx: string;
+  pr, xfs, al, fillx, more: string;
 begin
   fonts := TStringList.Create;
   fills := TStringList.Create;
@@ -609,6 +631,8 @@ begin
       fi := Intern(fonts, FontXml(s));
       if s.BackColor >= 0 then
         fl := Intern(fills, '<fill><patternFill patternType="solid"><fgColor rgb="' + ArgbColor(s.BackColor) + '"/><bgColor indexed="64"/></patternFill></fill>')
+      else if s.XlFill <> '' then
+        fl := Intern(fills, '<fill>' + s.XlFill + '</fill>')
       else
         fl := 0;
       bi := Intern(borders, BorderXml(s));
@@ -632,6 +656,10 @@ begin
       end;
       if s.Wrap then al := al + ' wrapText="1"';
       if s.Indent > 0 then al := al + ' indent="' + IntToStr(s.Indent) + '"';
+      { the carried attributes; an alignment of the file's own gives way to one chosen here }
+      for more in s.XlAlign.Split([#10]) do
+        if (more <> '') and not ((s.HAlign <> haGeneral) and (Pos('horizontal=', more) = 1)) and
+           not ((s.VAlign <> vaBottom) and (Pos('vertical=', more) = 1)) then al := al + ' ' + more;
       xfs := xfs + '<xf numFmtId="' + IntToStr(id) + '" fontId="' + IntToStr(fi) + '" fillId="' + IntToStr(fl) + '" borderId="' + IntToStr(bi) +
         '" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"';
       if al <> '' then al := '<alignment' + al + '/>';
@@ -639,7 +667,7 @@ begin
       if s.Unlocked then pr := pr + ' locked="0"';
       if s.HideFormula then pr := pr + ' hidden="1"';
       if pr <> '' then al := al + '<protection' + pr + '/>';
-      if s.Wrap or (s.Indent > 0) or (s.HAlign <> haGeneral) or (s.VAlign <> vaBottom) then xfs := xfs + ' applyAlignment="1"';
+      if Pos('<alignment', al) > 0 then xfs := xfs + ' applyAlignment="1"';
       if pr <> '' then xfs := xfs + ' applyProtection="1"';
       if al <> '' then xfs := xfs + '>' + al + '</xf>' else xfs := xfs + '/>';
     end;
@@ -1737,8 +1765,13 @@ begin
 end;
 
 { the cell formats (cellXfs) as styles of the workbook's table; xf number -> style number }
+function ElementXml(n: TDOMNode): string; forward;
+
 function ReadStyles(doc: TXMLDocument; table: TStyleTable): TIntArray;
+const
+  FontMore: array[0..4] of string = ('outline', 'shadow', 'condense', 'u', 'vertAlign');
 var
+  tag: string;
   root, n, x, f, a: TDOMNode;
   codes: TStringList;
   fonts, fills, borders: TList;
@@ -1794,6 +1827,12 @@ begin
           if Child(f, 'sz') <> nil then st.FontSize := StrToFloatDef(Attr(Child(f, 'sz'), 'val'), 0, DefaultFormatSettings);
           if Child(f, 'name') <> nil then st.FontName := Attr(Child(f, 'name'), 'val');
           st.FontColor := RgbOf(Child(f, 'color'), True);
+          for tag in FontMore do
+          begin
+            a := Child(f, tag);
+            if (a = nil) or ((tag = 'u') and ((Attr(a, 'val') = '') or (Attr(a, 'val') = 'single') or (Attr(a, 'val') = 'none'))) then continue;
+            st.XlFont := st.XlFont + ElementXml(a);
+          end;
           { the default font of the file is the default look }
           if i = 0 then begin st.FontName := ''; st.FontSize := 0; end;
         end;
@@ -1801,7 +1840,9 @@ begin
         if (i >= 2) and (i < fills.Count) then
         begin
           f := Child(TDOMNode(fills[i]), 'patternFill');
-          if (f <> nil) and (Attr(f, 'patternType') = 'solid') then st.BackColor := RgbOf(Child(f, 'fgColor'));
+          if (f <> nil) and (Attr(f, 'patternType') = 'solid') then st.BackColor := RgbOf(Child(f, 'fgColor'))
+          else if (f <> nil) and (Attr(f, 'patternType') <> '') and (Attr(f, 'patternType') <> 'none') then st.XlFill := ElementXml(f)
+          else if Child(TDOMNode(fills[i]), 'gradientFill') <> nil then st.XlFill := ElementXml(Child(TDOMNode(fills[i]), 'gradientFill'));
         end;
         i := StrToIntDef(Attr(x, 'borderId'), 0);
         if (i >= 0) and (i < borders.Count) then
@@ -1811,6 +1852,12 @@ begin
           st.Borders[1] := BorderOf(Child(f, 'right'));
           st.Borders[2] := BorderOf(Child(f, 'top'));
           st.Borders[3] := BorderOf(Child(f, 'bottom'));
+          if (Attr(f, 'diagonalUp') = '1') or (Attr(f, 'diagonalDown') = '1') then
+          begin
+            if Attr(f, 'diagonalUp') = '1' then st.XlDiag := ' diagonalUp="1"';
+            if Attr(f, 'diagonalDown') = '1' then st.XlDiag := st.XlDiag + ' diagonalDown="1"';
+            if Child(f, 'diagonal') <> nil then st.XlDiag := st.XlDiag + ElementXml(Child(f, 'diagonal'));
+          end;
         end;
         a := Child(x, 'alignment');
         if a <> nil then
@@ -1822,6 +1869,13 @@ begin
           if v = 'center' then st.VAlign := vaMiddle else if v = 'top' then st.VAlign := vaTop;
           st.Wrap := Attr(a, 'wrapText') = '1';
           st.Indent := StrToIntDef(Attr(a, 'indent'), 0);
+          v := Attr(a, 'horizontal');
+          if (v = 'centerContinuous') or (v = 'distributed') or (v = 'fill') then st.XlAlign := 'horizontal="' + v + '"'#10;
+          v := Attr(a, 'vertical');
+          if (v = 'justify') or (v = 'distributed') then st.XlAlign := st.XlAlign + 'vertical="' + v + '"'#10;
+          if StrToIntDef(Attr(a, 'textRotation'), 0) <> 0 then
+            st.XlAlign := st.XlAlign + 'textRotation="' + IntToStr(StrToIntDef(Attr(a, 'textRotation'), 0)) + '"'#10;
+          if (Attr(a, 'shrinkToFit') = '1') or (Attr(a, 'shrinkToFit') = 'true') then st.XlAlign := st.XlAlign + 'shrinkToFit="1"'#10;
         end;
         a := Child(x, 'protection');
         if a <> nil then

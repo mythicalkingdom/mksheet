@@ -52,6 +52,9 @@ type
     NumFmt: string;                 { a format code, '' = General }
     { what counts while the sheet is protected: a cell is locked unless it says otherwise }
     Unlocked, HideFormula: Boolean;
+    { what a file said about the look that is not shown here: written back to .xlsx as long as the matching look is
+      not changed (alignment attributes, font elements, a pattern or gradient fill, a diagonal border) }
+    XlAlign, XlFont, XlFill, XlDiag: string;
   end;
 
   TStyleTable = class
@@ -577,7 +580,8 @@ begin
   Result := (a.FontName = b.FontName) and (a.FontSize = b.FontSize) and (a.Bold = b.Bold) and (a.Italic = b.Italic) and
     (a.Underline = b.Underline) and (a.Strike = b.Strike) and (a.FontColor = b.FontColor) and (a.BackColor = b.BackColor) and
     (a.HAlign = b.HAlign) and (a.VAlign = b.VAlign) and (a.Wrap = b.Wrap) and (a.Indent = b.Indent) and (a.NumFmt = b.NumFmt) and
-    (a.Unlocked = b.Unlocked) and (a.HideFormula = b.HideFormula);
+    (a.Unlocked = b.Unlocked) and (a.HideFormula = b.HideFormula) and (a.XlAlign = b.XlAlign) and (a.XlFont = b.XlFont) and
+    (a.XlFill = b.XlFill) and (a.XlDiag = b.XlDiag);
   if not Result then exit;
   for i := 0 to 3 do
     if (a.Borders[i].Kind <> b.Borders[i].Kind) or ((a.Borders[i].Kind <> bkNone) and (a.Borders[i].Color <> b.Borders[i].Color)) then
