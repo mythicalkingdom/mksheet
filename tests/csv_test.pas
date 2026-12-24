@@ -67,6 +67,21 @@ begin
   for i := 0 to rows.Count - 1 do TObject(rows[i]).Free;
   rows.Free;
 
+  Check((EntryToRaw('1,234.5', True, True, fmt) = '1234.5') and (fmt = '#,##0.00'), 'thousands');
+  Check((EntryToRaw('$1,200', True, True, fmt) = '1200') and (fmt = '$#,##0'), 'money');
+  Check((EntryToRaw('-$5.50', True, True, fmt) = '-5.5') and (fmt = '$#,##0.00'), 'negative money');
+  Check((EntryToRaw('(25)', True, True, fmt) = '-25') and (fmt = ''), 'brackets mean negative');
+  Check((EntryToRaw('3/4/2026', True, True, fmt) = '46085') and (fmt = 'm/d/yyyy'), 'month/day/year');
+  Check((EntryToRaw('3/4/26', True, True, fmt) = '46085') and (fmt = 'm/d/yyyy'), 'two-figure year');
+  Check((EntryToRaw('March 4, 2026', True, True, fmt) = '46085') and (fmt = 'd-mmm-yy'), 'month by name');
+  Check((EntryToRaw('4-Mar-2026', True, True, fmt) = '46085') and (fmt = 'd-mmm-yy'), 'day-month-year');
+  Check((EntryToRaw('Mar-26', True, True, fmt) = '46082') and (fmt = 'mmm-yy'), 'month and year');
+  Check(EntryToRaw('1,23', True, True, fmt) = '''1,23', '1,23 stays text');
+  Check(EntryToRaw('1,2345', True, True, fmt) = '''1,2345', '1,2345 stays text');
+  Check(EntryToRaw('2/30/2026', True, True, fmt) = '''2/30/2026', '2/30/2026 stays text');
+  Check(EntryToRaw('1/2', True, True, fmt) = '''1/2', '1/2 stays text');
+  Check(EntryToRaw('Marble 4', True, True, fmt) = '''Marble 4', 'Marble 4 stays text');
+  Check(EntryToRaw('007', True, True, fmt) = '''007', '007 stays text');
   Check(EntryToRaw('42', True, True, fmt) = '42', 'number');
   Check(EntryToRaw('-3.5', True, True, fmt) = '-3.5', 'negative number');
   Check(EntryToRaw('007', True, True, fmt) = '''007', 'leading zeros stay text');

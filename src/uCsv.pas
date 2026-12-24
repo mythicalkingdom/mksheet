@@ -68,7 +68,7 @@ function CellText(sh: TSheet; r, c: Integer; shown: Boolean): string;
 
 implementation
 
-uses uLimits, uFormula, uStyles, uNumFmt, uDates;
+uses uLimits, uFormula, uStyles, uNumFmt, uDates, uFnTime;
 
 function DefaultCsvOptions: TCsvOptions;
 begin
@@ -301,6 +301,165 @@ begin
   end;
 end;
 
+{ 1,234.5  $1,200  (25)  -$5.50 : the value, and the format that shows it as typed }
+function GroupedNumber(const t: string; out v: Double; out fmt: string): Boolean;
+var
+  s, whole, frac: string;
+  neg, money, parens, grouped: Boolean;
+  i, run: Integer;
+begin
+  Result := False;
+  fmt := '';
+  s := t;
+  parens := (Length(s) > 2) and (s[1] = '(') and (s[Length(s)] = ')');
+  if parens then s := Trim(Copy(s, 2, Length(s) - 2));
+  neg := parens;
+  if not neg and (s <> '') and (s[1] = '-') then begin neg := True; Delete(s, 1, 1); end;
+  money := (s <> '') and (s[1] = '$');
+  if money then
+  begin
+    Delete(s, 1, 1);
+    s := Trim(s);
+    if not neg and (s <> '') and (s[1] = '-') then begin neg := True; Delete(s, 1, 1); end;
+  end;
+  i := Pos('.', s);
+  if i = 0 then i := Length(s) + 1;
+  whole := Copy(s, 1, i - 1);
+  frac := Copy(s, i + 1, MaxInt);
+  if (whole = '') and (frac = '') then exit;
+  for i := 1 to Length(frac) do
+    if not (frac[i] in ['0'..'9']) then exit;
+  { commas only every third digit from the right, after one to three }
+  grouped := Pos(',', whole) > 0;
+  run := 0;
+  for i := 1 to Length(whole) do
+    if whole[i] in ['0'..'9'] then Inc(run)
+    else if (whole[i] = ',') and (run >= 1) and (run <= 3) and ((run = 3) or (Pos(',', whole) = i)) then run := 0
+    else exit;
+  if grouped and (run <> 3) then exit;
+  if not (money or grouped or parens) then exit;
+  whole := StringReplace(whole, ',', '', [rfReplaceAll]);
+  if (Length(whole) > 1) and (whole[1] = '0') and not money then exit;      { a code with leading zeros }
+  if not IsNumberLiteral(whole + Copy(s, Pos('.', s + '.'), MaxInt), v) then exit;
+  if neg then v := -v;
+  if money then fmt := '$#,##0'
+  else if grouped then fmt := '#,##0';
+  if (fmt <> '') and (frac <> '') then fmt := fmt + '.00';
+  Result := True;
+end;
+
+{ 3/4/2026  3/4/26 14:30  4-Mar  4-Mar-2026  Mar-26  March 4, 2026 : as month/day/year are written in the US }
+function WrittenDate(const t: string; out v: Double; out fmt: string): Boolean;
+const
+  Months: array[1..12] of string = ('JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER',
+    'OCTOBER', 'NOVEMBER', 'DECEMBER');
+var
+  s, clock: string;
+  p: array[0..2] of string;
+  n, i, d, m, y: Integer;
+  nowY, nowM, nowD: Word;
+  frac: Double;
+
+  function Num(const x: string; most: Integer; out k: Integer): Boolean;
+  var
+    j: Integer;
+  begin
+    k := 0;
+    Result := (x <> '') and (Length(x) <= most);
+    for j := 1 to Length(x) do Result := Result and (x[j] in ['0'..'9']);
+    if Result then k := StrToInt(x);
+  end;
+
+  function Month(const x: string): Integer;
+  var
+    j: Integer;
+  begin
+    for j := 1 to 12 do
+      if (x = Months[j]) or (x = Copy(Months[j], 1, 3)) or ((j = 9) and (x = 'SEPT')) then exit(j);
+    Result := 0;
+  end;
+
+  function Year(const x: string; out k: Integer): Boolean;
+  begin
+    Result := ((Length(x) = 2) or (Length(x) = 4)) and Num(x, 4, k);
+    if Result and (Length(x) = 2) then
+      if k < 30 then Inc(k, 2000) else Inc(k, 1900);
+  end;
+
+  function Split3(const x: string; sep: Char): Integer;
+  var
+    j: Integer;
+  begin
+    p[0] := ''; p[1] := ''; p[2] := '';
+    Result := 1;
+    for j := 1 to Length(x) do
+      if x[j] = sep then
+      begin
+        Inc(Result);
+        if Result > 3 then exit;
+      end
+      else p[Result - 1] := p[Result - 1] + x[j];
+  end;
+
+begin
+  Result := False;
+  fmt := '';
+  s := UpperCase(Trim(t));
+  if (s = '') or (Length(s) > 30) then exit;
+  DecodeDate(Now, nowY, nowM, nowD);
+  clock := '';
+  d := 0; m := 0; y := 0;
+  if Pos('/', s) > 0 then
+  begin
+    i := Pos(' ', s);
+    if i > 0 then
+    begin
+      clock := Trim(Copy(s, i + 1, MaxInt));
+      SetLength(s, i - 1);
+    end;
+    if (Split3(s, '/') <> 3) or not Num(p[0], 2, m) or not Num(p[1], 2, d) or not Year(p[2], y) then exit;
+    fmt := 'm/d/yyyy';
+  end
+  else if Pos('-', s) > 1 then
+  begin
+    n := Split3(s, '-');
+    if (n >= 2) and Num(p[0], 2, d) and (Month(p[1]) > 0) then
+    begin
+      m := Month(p[1]);
+      if n = 2 then begin y := nowY; fmt := 'd-mmm'; end
+      else if Year(p[2], y) then fmt := 'd-mmm-yy'
+      else exit;
+    end
+    else if (n = 2) and (Month(p[0]) > 0) and Year(p[1], y) then
+    begin
+      m := Month(p[0]);
+      d := 1;
+      fmt := 'mmm-yy';
+    end
+    else exit;
+  end
+  else
+  begin
+    s := StringReplace(s, ',', ' ', [rfReplaceAll]);
+    while Pos('  ', s) > 0 do s := StringReplace(s, '  ', ' ', [rfReplaceAll]);
+    n := Split3(s, ' ');
+    if (n < 2) or (n > 3) or (Month(p[0]) = 0) or not Num(p[1], 2, d) then exit;
+    m := Month(p[0]);
+    if n = 2 then begin y := nowY; fmt := 'd-mmm'; end
+    else if (Length(p[2]) = 4) and Year(p[2], y) then fmt := 'd-mmm-yy'
+    else exit;
+  end;
+  if (y < 1900) or (m < 1) or (m > 12) or (d < 1) or (d > MonthDays[IsLeapYear(y)][m]) then exit;
+  v := DateToSerial(y, m, d);
+  if clock <> '' then
+  begin
+    if not ParseTime(clock, frac) then exit;
+    v := v + frac;
+    fmt := fmt + ' h:mm';
+  end;
+  Result := True;
+end;
+
 function EntryToRaw(const text: string; detect, formulas: Boolean; out numFmt: string): string;
 var
   d, v: Double;
@@ -337,6 +496,8 @@ begin
     else numFmt := 'hh:mm:ss';
     exit(NumToRaw(v));
   end;
+  if (FormulaDialect = fdOpen) and (GroupedNumber(t, v, numFmt) or WrittenDate(t, v, numFmt)) then exit(NumToRaw(v));
+  numFmt := '';
 end;
 
 function PutEntry(sh: TSheet; r, c: Integer; const text: string; const opt: TCsvOptions): Boolean;
