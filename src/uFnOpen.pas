@@ -440,8 +440,22 @@ begin
   else if Copy(rest, 1, 2) = '>=' then begin op := '>='; Delete(rest, 1, 2); end
   else if (rest <> '') and (rest[1] in ['<', '>', '=']) then begin op := rest[1]; Delete(rest, 1, 1); end;
   { nothing to compare with: "" and "=" are the empty cells, "<>" the others }
+  if (rest = '') and (FormulaDialect = fdOpen) and (crit.Str <> '') then
+  begin
+    { "=" is the cells with nothing at all, "<>" all the others; other signs alone match nothing }
+    if op = '=' then exit(v.IsEmpty);
+    exit((op = '<>') and not v.IsEmpty);
+  end;
   if (rest = '') and ((op = '=') or (op = '<>')) then
     exit((v.IsEmpty or ((v.Kind = vkStr) and (v.Str = ''))) = (op = '='));
+  { TRUE and FALSE are asked of truth values only }
+  if (FormulaDialect = fdOpen) and (SameText(rest, 'TRUE') or SameText(rest, 'FALSE')) then
+  begin
+    if (v.Kind <> vkNum) or not v.IsBool then exit(op = '<>');
+    x := Ord(SameText(rest, 'TRUE'));
+    if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
+  end
+  else
   if IsNumberLiteral(rest, x) then
   begin
     if (v.Kind = vkStr) and ((op = '=') or (op = '<>')) and IsNumberLiteral(v.Str, y) then exit((y = x) = (op = '='));
@@ -594,6 +608,7 @@ var
   wasArray, wasBad: Boolean;
   oldRow, oldCol, oldRows, oldCols, row, col: Integer;
   v: TValue;
+  block: TArrayValues;
 begin
   row := 0;
   col := 0;
@@ -601,6 +616,26 @@ begin
   begin
     v := a[3].Eval(s); if v.Kind = vkNum then row := Trunc(v.Num);
     v := a[4].Eval(s); if v.Kind = vkNum then col := Trunc(v.Num);
+  end;
+  if (Length(a) = 5) and GivesBlock(a[0]) then
+  begin
+    wasArray := s.ArrayMode;
+    s.ArrayMode := True;
+    s.Capture := True;
+    s.CapturedOk := False;
+    Result := a[0].Eval(s);
+    s.Capture := False;
+    s.ArrayMode := wasArray;
+    if s.CapturedOk then
+    begin
+      s.CapturedOk := False;
+      block := s.Captured;
+      { a single row or column of a result is repeated down or along the cells it was entered in }
+      if block.Rows = 1 then row := 0;
+      if block.Cols = 1 then col := 0;
+      if (row >= block.Rows) or (col >= block.Cols) then exit(NAValue);
+      exit(block.V[row * block.Cols + col]);
+    end;
   end;
   wasArray := s.ArrayMode; wasBad := s.ArrBad;
   oldRow := s.ArrRow; oldCol := s.ArrCol; oldRows := s.ArrRows; oldCols := s.ArrCols;
@@ -860,7 +895,7 @@ end;
 function Lookup(const a: TNodeArray; s: TCellSource; vertical: Boolean): TValue;
 var
   t: TTable;
-  key: TValue;
+  key, v: TValue;
   idx: Double;
   bad: TValue;
   sorted: Boolean;
@@ -874,9 +909,18 @@ begin
   sorted := True;
   if Length(a) > 3 then
   begin
-    if not ArgNumber(a[3], s, z, bad) then exit(bad);
-    sorted := z <> 0;
+    v := a[3].Eval(s);
+    if (FormulaDialect = fdOpen) and (v.Kind = vkStr) and (SameText(v.Str, 'TRUE') or SameText(v.Str, 'FALSE')) then
+      sorted := SameText(v.Str, 'TRUE')
+    else if (FormulaDialect = fdOpen) and (v.Kind = vkStr) then exit(ErrValue)
+    else
+    begin
+      if not ArgNumber(a[3], s, z, bad) then exit(bad);
+      sorted := z <> 0;
+    end;
   end;
+  { an empty cell looked for exactly is found nowhere }
+  if key.IsEmpty and not sorted and (FormulaDialect = fdOpen) then exit(NAValue);
   k := Trunc(idx);
   if vertical then
   begin
@@ -965,6 +1009,7 @@ var
   t: TTable;
   r, c: Double;
   bad: TValue;
+  r1, c1, r2, c2: Integer;
 begin
   if not ReadTable(a[0], s, t) then exit(ErrValue);
   r := 1; c := 1;
@@ -973,9 +1018,17 @@ begin
   if t.Rows = 1 then
     if Length(a) = 2 then begin c := r; r := 1; end;
   if (r < 0) or (c < 0) or (r >= t.FullRows + 1) or (c >= t.FullCols + 1) then exit(ErrValueOf(ecRef));
-  { all of a row or column, where one value is wanted: only when it is one cell long }
-  if Trunc(r) = 0 then if t.FullRows = 1 then r := 1 else exit(ErrValue);
-  if Trunc(c) = 0 then if t.FullCols = 1 then c := 1 else exit(ErrValue);
+  { one number does not say where in a block of rows and columns }
+  if (FormulaDialect = fdOpen) and (Length(a) = 2) and (t.FullRows > 1) and (t.FullCols > 1) then exit(ErrValueOf(ecRef));
+  { all of a row or column, where one value is wanted: the one in the formula's own column or row, or the only one }
+  if Trunc(r) = 0 then
+    if t.FullRows = 1 then r := 1
+    else if RectOf(a[0], s, r1, c1, r2, c2) and (s.AtRow >= r1) and (s.AtRow <= r2) then r := s.AtRow - r1 + 1
+    else exit(ErrValue);
+  if Trunc(c) = 0 then
+    if t.FullCols = 1 then c := 1
+    else if RectOf(a[0], s, r1, c1, r2, c2) and (s.AtCol >= c1) and (s.AtCol <= c2) then c := s.AtCol - c1 + 1
+    else exit(ErrValue);
   if (Trunc(r) > t.Rows) or (Trunc(c) > t.Cols) then exit(NumValue(0));
   Result := t.V[(Trunc(r) - 1) * t.Cols + Trunc(c) - 1];
   if Result.IsEmpty then Result := NumValue(0);
@@ -983,17 +1036,39 @@ end;
 
 function FnRowO(const a: TNodeArray; s: TCellSource): TValue;
 var
-  r1, c1, r2, c2: Integer;
+  r1, c1, r2, c2, i: Integer;
 begin
   if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
+  { in an array formula, every one of them in turn }
+  if s.ArrayMode and (r2 > r1) then
+  begin
+    i := s.ArrRow;
+    if s.ArrRows <= 1 then
+    begin
+      if r2 - r1 + 1 > s.ArrRows then s.ArrRows := r2 - r1 + 1;
+    end;
+    if i > r2 - r1 then exit(NAValue);
+    exit(NumValue(r1 + i));
+  end;
   Result := NumValue(r1);
 end;
 
 function FnColumnO(const a: TNodeArray; s: TCellSource): TValue;
 var
-  r1, c1, r2, c2: Integer;
+  r1, c1, r2, c2, i: Integer;
 begin
   if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
+  { in an array formula, every one of them in turn }
+  if s.ArrayMode and (c2 > c1) then
+  begin
+    i := s.ArrCol;
+    if s.ArrCols <= 1 then
+    begin
+      if c2 - c1 + 1 > s.ArrCols then s.ArrCols := c2 - c1 + 1;
+    end;
+    if i > c2 - c1 then exit(NAValue);
+    exit(NumValue(c1 + i));
+  end;
   Result := NumValue(c1);
 end;
 

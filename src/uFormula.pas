@@ -1379,6 +1379,18 @@ begin
   keptActive := Active;
   held := Length(Binds);
   try
+    { a list written out, as in a name for {1,2,3} }
+    if f.FRoot is TArrayNode then
+    begin
+      Result := True;
+      with ArrayRange(TArrayNode(f.FRoot), Self) do
+      begin
+        Active := A.Sheet;
+        r1 := A.Row; c1 := A.Col; r2 := B.Row; c2 := B.Col;
+        A.Free; B.Free; Free;
+      end;
+      exit;
+    end;
     ArrayMode := False;
     Active := 0;
     if f.Rect(Self, r1, c1, r2, c2) then exit(True);      { Active says which sheet }

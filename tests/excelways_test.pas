@@ -95,6 +95,18 @@ begin
   for i := 0 to High(sums) do
     Check(Abs(Num(b2[0], 1 + i, 4) - StrToFloat(sums[i, 1])) < 1e-9, sums[i, 0] + ' is ' + sums[i, 1] + ', not ' +
       FloatToStr(Num(b2[0], 1 + i, 4)));
+  { names that hold a list, whole rows through INDIRECT, COUNTIF of blanks, a column or row repeated in an array formula }
+  b2[0].Put(10, 2, '3'); b2[0].Put(10, 3, '4');
+  Check(b2.SetNamedFormula('Flows', '={-100;60;70}', b2[0]) = '', 'a list can be named');
+  b2[0].Put(12, 1, '=ROUND(NPV(0.1;Flows);2)'); b2[0].Put(10, 1, '=INDIRECT("8:8")'); b2[0].Put(8, 2, '9');
+  b2[0].Put(13, 1, '=COUNTIF(C20:C21;"=")*10+COUNTIF(C20:C21;"<>")'); b2[0].Put(20, 3, '''');
+  b2[0].Put(14, 1, '=ARRAYFORMULA(TRANSPOSE(B10:C10);2;2;1;1)');
+  calc.Free;
+  calc := TCalc.CreateBook(b2);
+  calc.Recalc;
+  Check(Abs(Num(b2[0], 12, 1) - 11.27) < 1e-9, 'a name for a list: ' + FloatToStr(Num(b2[0], 12, 1)));
+  Check(Num(b2[0], 13, 1) = 11, 'COUNTIF = and <>: ' + FloatToStr(Num(b2[0], 13, 1)));
+  Check(Num(b2[0], 14, 1) = 4, 'one column of a result goes across');
   { an error typed into a cell is written and read as that error }
   SaveXlsx(b2, 'excelways_err.xlsx');
   back := TWorkbook.Create;

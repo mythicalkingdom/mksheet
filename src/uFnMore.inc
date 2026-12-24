@@ -1102,7 +1102,14 @@ begin
     Result := s.CellValue(r1, c1);
     exit;
   end;
-  if not s.ArrayMode then exit(ErrValue);
+  if not s.ArrayMode then
+  begin
+    { where one value is wanted: the one in the formula's own row or column, as with a range written out }
+    if FormulaDialect <> fdOpen then exit(ErrValue);
+    if (c1 = c2) and (s.AtRow >= r1) and (s.AtRow <= r2) then exit(s.CellValue(s.AtRow, c1));
+    if (r1 = r2) and (s.AtCol >= c1) and (s.AtCol <= c2) then exit(s.CellValue(r1, s.AtCol));
+    exit(ErrValue);
+  end;
   { inside an array formula: element by element, as a range is }
   rows := r2 - r1 + 1;
   cols := c2 - c1 + 1;
