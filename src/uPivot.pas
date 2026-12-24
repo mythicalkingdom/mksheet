@@ -559,6 +559,8 @@ end;
 
 function PivotCompute(book: TWorkbook; const def: TPivotDef; out grid: TPivotGrid): string;
 var
+  before: array of string;       { for running totals and differences: the lines before, of the same group }
+  onItem: Boolean;
   src: TSheet;
   names: TStringArray;
   rowCols, colCols, valCols, filterCols: array of Integer;
@@ -693,10 +695,29 @@ var
   var
     x, whole: Double;
     found: Boolean;
+    k: Integer;
   begin
     grid[r][c].Bold := bold;
-    if not Figure(rowKey, colKey, v, x) then exit;
-    if def.Values[v].Show <> shPlain then
+    if def.Values[v].Show in [shRunning, shDifference] then
+    begin
+      { totals have none: these run down the items of one group }
+      if not onItem then exit;
+      found := Figure(rowKey, colKey, v, x);
+      if def.Values[v].Show = shRunning then
+        for k := 0 to High(before) do
+        begin
+          if Figure(before[k], colKey, v, whole) then begin x := x + whole; found := True; end;
+        end
+      else
+      begin
+        if Length(before) = 0 then exit;
+        if Figure(before[High(before)], colKey, v, whole) then found := True;
+        x := x - whole;
+      end;
+      if not found then exit;
+    end
+    else if not Figure(rowKey, colKey, v, x) then exit;
+    if def.Values[v].Show in [shOfTotal, shOfRow, shOfColumn] then
     begin
       case def.Values[v].Show of
         shOfTotal: found := Figure('', '*', v, whole);
@@ -709,7 +730,7 @@ var
     end;
     grid[r][c].Kind := pcNumber;
     grid[r][c].Num := x;
-    if def.Values[v].Show <> shPlain then grid[r][c].NumFmt := '0.00%'
+    if def.Values[v].Show in [shOfTotal, shOfRow, shOfColumn] then grid[r][c].NumFmt := '0.00%'
     else if def.Values[v].Func <> pfCount then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, valCols[v]).NumFmt;
   end;
 
@@ -790,6 +811,8 @@ var
 begin
   Result := '';
   grid := nil;
+  before := nil;
+  onItem := False;
   src := book.ById(def.SourceSheet);
   if src = nil then exit('The data of this pivot table is gone.');
   if def.SR2 <= def.SR1 then exit('The source needs a row of headings and data below it.');
@@ -934,7 +957,13 @@ begin
       begin
         g := TGroup(rowGroups[i]);
         for at := Min(SameAs(rowGroups, i, nr), nr - 1) to nr - 1 do PutItem(line, at, def.RowFields[at], g.Items[at], rowCols[at], False);
+        { the lines before this one in the same outer group }
+        if (i = 0) or (SameAs(rowGroups, i, nr) < nr - 1) then before := nil;
+        onItem := True;
         FigureRow(line, GroupKey(g.Items, nr), False);
+        onItem := False;
+        SetLength(before, Length(before) + 1);
+        before[High(before)] := GroupKey(g.Items, nr);
         Inc(line);
         level := 0;
         if i < rowGroups.Count - 1 then level := SameAs(rowGroups, i + 1, nr);

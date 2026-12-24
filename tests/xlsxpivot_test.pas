@@ -132,6 +132,15 @@ begin
   d.RowFields := nil; SetLength(d.RowFields, 1); d.RowFields[0] := 'Region';
   d.ColFields := nil; SetLength(d.ColFields, 1); d.ColFields[0] := PivotGrouped('When', ppYear);
   Add(4, 'Years across', 40, 1);
+  { running totals and differences down the inner field }
+  Result.Add('Running');
+  d.Conds := nil; d.Filters := nil; d.ColFields := nil; d.HideZero := False; d.Sort := psLabel;
+  d.SR2 := 7;
+  SetLength(d.RowFields, 2); d.RowFields[0] := 'Region'; d.RowFields[1] := 'Item';
+  d.Values := nil; SetLength(d.Values, 2);
+  d.Values[0].Field := 'Qty'; d.Values[0].Func := pfSum; d.Values[0].Show := shRunning;
+  d.Values[1].Field := 'Qty'; d.Values[1].Func := pfSum; d.Values[1].Show := shDifference; d.Values[1].Title := 'Change';
+  Add(Result.Count - 1, 'Runs', 1, 1);
 end;
 
 { ordered: LibreOffice drops the order by total and the zero-line filter when it saves a .xlsx }
@@ -248,6 +257,8 @@ begin
   for i := 0 to b.Count - 1 do
     if (Length(b[i].Layout.Pivots) > 0) and (b[i].Layout.Pivots[0].Values[0].Show = shOfTotal) then Inc(n);
   Check(n > 0, 'shares of the total are kept');
+  i := b.Count - 1;
+  Check((Length(b[i].Layout.Pivots) = 1) and (b[i].Layout.Pivots[0].Values[1].Show = shDifference), 'running totals and differences are kept');
   b.Free;
   b := Book;
   SaveXlsx(b, dir + 'mkcalc-pivot.xlsx');

@@ -118,7 +118,8 @@ type
     Fields are known by their headings, so that columns may be moved. }
   TPivotFunc = (pfSum, pfCount, pfAverage, pfMin, pfMax);
   { how a value is shown: as it is, or as its share of the grand total, of its row's or of its column's total }
-  TPivotShow = (shPlain, shOfTotal, shOfRow, shOfColumn);
+  TPivotShow = (shPlain, shOfTotal, shOfRow, shOfColumn,
+    shRunning, shDifference);   { both run down the items of the innermost row field }
   TPivotValue = record
     Field: string;
     Func: TPivotFunc;

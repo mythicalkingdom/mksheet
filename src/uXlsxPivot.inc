@@ -148,6 +148,7 @@ end;
 { one pivot table; why it cannot be used, or '' with def filled and home its sheet }
 function ReadPivot(book: TWorkbook; pt, cache: TXMLDocument; const tables: TTableRefs; out def: TPivotDef): string;
 var
+  bases: array of Integer;
   cond: TPivotCond;
   home, holder: TSheet;
   root, e, src, pf, items, it: TDOMNode;
@@ -281,6 +282,7 @@ begin
     dataCount := list.Count;
     if dataCount = 0 then exit('no values');
     SetLength(def.Values, dataCount);
+    bases := nil;
     for i := 0 to list.Count - 1 do
     begin
       e := TDOMNode(list[i]);
@@ -290,7 +292,13 @@ begin
       if s = 'percentOfTotal' then def.Values[i].Show := shOfTotal
       else if s = 'percentOfRow' then def.Values[i].Show := shOfRow
       else if s = 'percentOfCol' then def.Values[i].Show := shOfColumn
-      else if (s <> '') and (s <> 'normal') then exit('values shown as differences, running totals or ranks');
+      else if (s = 'runTotal') or ((s = 'difference') and (Attr(e, 'baseItem') = '1048828')) then
+      begin
+        if s = 'runTotal' then def.Values[i].Show := shRunning else def.Values[i].Show := shDifference;
+        SetLength(bases, Length(bases) + 1);
+        bases[High(bases)] := StrToIntDef(Attr(e, 'baseField'), -1);
+      end
+      else if (s <> '') and (s <> 'normal') then exit('values shown as differences from a chosen item, or ranks');
       sub := Attr(e, 'subtotal');
       if sub = '' then sub := 'sum';
       func := pfSum;
@@ -311,6 +319,10 @@ begin
     Result := Axis('colFields', def.ColFields, n, True);
     SetLength(def.ColFields, n);
     if Result <> '' then exit;
+    { running totals and differences are worked down the innermost row field only }
+    for n := 0 to High(bases) do
+      if (Length(def.RowFields) = 0) or (bases[n] < 0) or (bases[n] > High(ours)) or
+        (ours[bases[n]] <> def.RowFields[High(def.RowFields)]) then exit('running totals along another field');
     if (dataCount > 1) and (Attr(root, 'dataOnRows') = '1') then exit('several values as rows');
 
     { the filters on labels and on values; "not zero" on the innermost row field is a setting of the table }
@@ -520,6 +532,7 @@ end;
 { the cache (which fields there are, and the items of those the table is arranged by) and the table itself }
 procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string);
 var
+  k: Integer;
   src: TSheet;
   names: TStringArray;
   keys: array of string;          { the fields of the cache as ours are named: the data's, then further date parts }
@@ -980,8 +993,15 @@ begin
         shOfTotal: o.WriteString(' showDataAs="percentOfTotal" numFmtId="10"');
         shOfRow: o.WriteString(' showDataAs="percentOfRow" numFmtId="10"');
         shOfColumn: o.WriteString(' showDataAs="percentOfCol" numFmtId="10"');
+        shRunning: o.WriteString(' showDataAs="runTotal"');
+        shDifference: o.WriteString(' showDataAs="difference"');
       end;
-      o.WriteString(' baseField="0" baseItem="0"/>');
+      { the field a running total or a difference runs along; 1048828: the item before }
+      k := 0;
+      if (def.Values[j].Show in [shRunning, shDifference]) and (Length(def.RowFields) > 0) then
+        k := Max(0, FieldAt(def.RowFields[High(def.RowFields)]));
+      o.WriteString(' baseField="' + IntToStr(k) + '" baseItem="');
+      if def.Values[j].Show = shDifference then o.WriteString('1048828"/>') else o.WriteString('0"/>');
     end;
     o.WriteString('</dataFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showLastColumn="1"/>');
     o.WriteString(FiltersXml);
