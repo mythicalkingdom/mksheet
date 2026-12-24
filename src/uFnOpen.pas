@@ -368,7 +368,37 @@ begin
       t.V[r * t.Cols + c] := s.CellValue(r1 + r, c1 + c);
 end;
 
-{ criteria for SUMIF and COUNTIF: 5, ">5", "<>x", "=abc" }
+{ Excel's wildcards, ignoring case: * any run of characters, ? any one, ~ takes the next one as it is }
+function HasWild(const s: string): Boolean;
+begin
+  Result := (Pos('*', s) > 0) or (Pos('?', s) > 0) or (Pos('~', s) > 0);
+end;
+
+function ExcelWild(const pat, s: UnicodeString): Boolean;
+var
+  p, i, star, mark: Integer;
+  literal: Boolean;
+begin
+  p := 1; i := 1; star := 0; mark := 0;
+  while i <= Length(s) do
+  begin
+    literal := (p < Length(pat)) and (pat[p] = '~');
+    if literal and (pat[p + 1] = s[i]) then begin Inc(p, 2); Inc(i); end
+    else if not literal and (p <= Length(pat)) and (pat[p] = '*') then begin star := p; mark := i; Inc(p); end
+    else if not literal and (p <= Length(pat)) and ((pat[p] = '?') or (pat[p] = s[i])) then begin Inc(p); Inc(i); end
+    else if star > 0 then begin p := star + 1; Inc(mark); i := mark; end
+    else exit(False);
+  end;
+  while (p <= Length(pat)) and (pat[p] = '*') do Inc(p);
+  Result := p > Length(pat);
+end;
+
+function WildText(const pattern, text: string): Boolean;
+begin
+  Result := ExcelWild(UTF8Decode(AnsiLowerCase(pattern)), UTF8Decode(AnsiLowerCase(text)));
+end;
+
+{ criteria for SUMIF and COUNTIF: 5, ">5", "<>x", "=abc", "ab*" }
 function Matches(const v: TValue; const crit: TValue): Boolean;
 var
   op, rest: string;
@@ -396,6 +426,7 @@ begin
   else
   begin
     if v.Kind <> vkStr then exit(op = '<>');
+    if HasWild(rest) and ((op = '=') or (op = '<>')) then exit(WildText(rest, v.Str) = (op = '='));
     cmp := CompareText(v.Str, rest);
   end;
   if op = '=' then Result := cmp = 0
@@ -712,7 +743,12 @@ begin
   end
   else
     for i := 0 to n - 1 do
-      if SameValue(v[first + i * step], key) then exit(i);
+      if (key.Kind = vkStr) and HasWild(key.Str) then
+      begin
+        { MATCH, VLOOKUP and HLOOKUP looking for an exact match take wildcards }
+        if (v[first + i * step].Kind = vkStr) and not v[first + i * step].IsEmpty and WildText(key.Str, v[first + i * step].Str) then exit(i);
+      end
+      else if SameValue(v[first + i * step], key) then exit(i);
 end;
 
 function Lookup(const a: TNodeArray; s: TCellSource; vertical: Boolean): TValue;
@@ -957,7 +993,7 @@ begin
     if not ArgNumber(a[5], s, d, bad) then exit(bad);
     if d < 0 then dir := -1;
   end;
-  if (match < -1) or (match > 1) or ((look.Rows <> 1) and (look.Cols <> 1)) then exit(ErrValue);
+  if (match < -1) or (match > 2) or ((look.Rows <> 1) and (look.Cols <> 1)) then exit(ErrValue);
   n := Length(look.V);
   if look.Cols = 1 then
   begin
@@ -969,8 +1005,13 @@ begin
   for k := 0 to n - 1 do
   begin
     if dir > 0 then i := k else i := n - 1 - k;
+    if (match = 2) and (key.Kind = vkStr) then
+    begin
+      if (look.V[i].Kind = vkStr) and not look.V[i].IsEmpty and WildText(key.Str, look.V[i].Str) then begin p := i; break; end;
+      continue;
+    end;
     if SameValue(look.V[i], key) then begin p := i; break; end;
-    if (match = 0) or look.V[i].IsEmpty or (look.V[i].Kind <> key.Kind) then continue;
+    if (match = 0) or (match = 2) or look.V[i].IsEmpty or (look.V[i].Kind <> key.Kind) then continue;
     if (match < 0) and Less(look.V[i], key) and ((best < 0) or Less(look.V[best], look.V[i])) then best := i;
     if (match > 0) and Less(key, look.V[i]) and ((best < 0) or Less(look.V[i], look.V[best])) then best := i;
   end;
@@ -1245,9 +1286,14 @@ begin
   begin
     if dir < 0 then i := n - 1 - k else i := k;
     if t.V[i].IsEmpty or (t.V[i].Kind <> key.Kind) then Continue;
+    if (mode = 2) and (key.Kind = vkStr) then
+    begin
+      if WildText(key.Str, t.V[i].Str) then exit(NumValue(i + 1));
+      Continue;
+    end;
     if not Less(t.V[i], key) and not Less(key, t.V[i]) then exit(NumValue(i + 1));
     if (mode < 0) and Less(t.V[i], key) and ((best < 0) or Less(t.V[best], t.V[i])) then best := i;
-    if (mode > 0) and Less(key, t.V[i]) and ((best < 0) or Less(t.V[i], t.V[best])) then best := i;
+    if (mode = 1) and Less(key, t.V[i]) and ((best < 0) or Less(t.V[i], t.V[best])) then best := i;
   end;
   if best < 0 then exit(NAValue);
   Result := NumValue(best + 1);
@@ -1824,8 +1870,11 @@ begin
   Result := NumValue(Power(back / -out_, 1 / (n - 1)) - 1);
 end;
 
+{$I uFnNew.inc}
+
 procedure RegisterExtras;
 begin
+  RegisterNewer;
   RegisterOFFunc('AVERAGEIF', 2, 3, @FnAverageIf);
   RegisterOFFunc('LOOKUP', 2, 3, @FnLookup);
   RegisterOFFunc('XMATCH', 2, 4, @FnXMatch);
