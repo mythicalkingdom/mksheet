@@ -480,11 +480,91 @@ begin
   Check(True, 'damaged projects do no harm');
 end;
 
+{ tables, charts, pivot tables, links, protection, tab colours and groups }
+procedure TestObjects;
+const
+  Data = 'Range("A1:C1").Value = Array("Region", "Item", "Amount")'#10 +
+    'Range("A2:C2").Value = Array("East", "Pen", 5)'#10 +
+    'Range("A3:C3").Value = Array("West", "Pad", 7)'#10 +
+    'Range("A4:C4").Value = Array("East", "Pad", 11)'#10;
+
+  procedure Says(const source, want, what: string; const extra: string = '');
+  var
+    e: string;
+  begin
+    e := Go(source, extra);
+    if e = '' then e := host.Output.CommaText;
+    Same(e, want, what);
+  end;
+
+begin
+  Says(Data + 'ActiveSheet.ListObjects.Add(xlSrcRange, Range("A1:C4"), , xlYes).Name = "Sales"'#10 +
+    'Set lo = ActiveSheet.ListObjects("Sales")'#10 +
+    'lo.ListRows.Add'#10 +
+    'lo.ListRows(4).Range.Cells(1, 3).Value = 100'#10 +
+    'Debug.Print lo.ListRows.Count & ";" & lo.ListColumns("Amount").DataBodyRange.Address & ";" & WorksheetFunction.Sum(Range("Sales[Amount]"))'#10 +
+    'lo.Unlist'#10 +
+    'Debug.Print ActiveSheet.ListObjects.Count', '4;$C$2:$C$5;123,0', 'a table made, grown and unmade');
+  Says(Data + 'Set ch = ActiveSheet.ChartObjects.Add(Left:=200, Top:=30, Width:=300, Height:=200)'#10 +
+    'ch.Chart.SetSourceData Source:=Range("B1:C4")'#10 +
+    'ch.Chart.ChartType = xlColumnStacked'#10 +
+    'ch.Chart.HasTitle = True'#10 +
+    'ch.Chart.ChartTitle.Text = "Amounts"'#10 +
+    'ch.Chart.Axes(xlValue).HasTitle = True'#10 +
+    'ch.Chart.Axes(xlValue).AxisTitle.Text = "Money"'#10 +
+    'Debug.Print ch.Chart.SeriesCollection.Count & ";" & ch.Chart.ChartType & ";" & ch.Left & ";" & ch.Width'#10 +
+    'With ch.Chart.SeriesCollection.NewSeries'#10 +
+    '.Name = "More"'#10 +
+    '.Values = Range("C2:C4")'#10 +
+    'End With'#10 +
+    'Debug.Print ch.Chart.SeriesCollection(2).Values.Address'#10 +
+    'ch.Delete'#10 +
+    'Debug.Print ActiveSheet.ChartObjects.Count', '1;52;200;300,$C$2:$C$4,0', 'a chart built, changed and deleted');
+  Says(Data + 'Set pc = ActiveWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:="Data!R1C1:R4C3")'#10 +
+    'Set pt = pc.CreatePivotTable(TableDestination:="Data!R1C6", TableName:="P1")'#10 +
+    'With pt.PivotFields("Region")'#10 +
+    '.Orientation = xlRowField'#10 +
+    '.Position = 1'#10 +
+    'End With'#10 +
+    'pt.AddDataField pt.PivotFields("Amount"), "Total", xlSum'#10 +
+    'Debug.Print Range("F2").Value & ";" & Range("G2").Value & ";" & pt.TableRange1.Address'#10 +
+    'Range("C2").Value = 6'#10 +
+    'ActiveWorkbook.RefreshAll'#10 +
+    'Debug.Print Range("G2").Value & ";" & Range("G4").Value'#10 +
+    'pt.PivotFields("Region").PivotItems("West").Visible = False'#10 +
+    'Debug.Print Range("G3").Value', 'East;16;$F$1:$G$4,17;24,17', 'a pivot table built, refreshed and filtered');
+  Says(Data + 'ActiveSheet.Protect "pw"'#10 +
+    'Debug.Print ActiveSheet.ProtectContents'#10 +
+    'ActiveSheet.Unprotect "pw"'#10 +
+    'Debug.Print ActiveSheet.ProtectContents'#10 +
+    'ActiveSheet.Tab.Color = RGB(0, 255, 0)'#10 +
+    'Rows("2:3").Group'#10 +
+    'ActiveSheet.Outline.ShowLevels RowLevels:=1'#10 +
+    'Debug.Print Rows(2).Hidden & ";" & Rows(2).OutlineLevel & ";" & ActiveSheet.Tab.Color'#10 +
+    'Rows("2:3").Ungroup'#10 +
+    'ActiveSheet.Hyperlinks.Add Anchor:=Range("A10"), Address:="http://example.com", TextToDisplay:="ex"'#10 +
+    'Debug.Print ActiveSheet.Hyperlinks.Count & ";" & Range("A10").Value',
+    'True,False,True;2;65280,1;ex', 'protection, tab colour, groups and links');
+  Says('Set d = CreateObject("Scripting.Dictionary")'#10 +
+    'd.Add "a", 1'#10 +
+    'd("b") = 2'#10 +
+    'Debug.Print Join(d.Keys, "+") & d.Items()(1) & ";" & VarType("s") & ";" & VarType(1.5) & ";" & UBound(d.Keys)',
+    'a+b2;8;5;1', 'dictionary keys and VarType');
+  Says('Range("A1:A3").Value = Application.WorksheetFunction.Transpose(Array(1, 2, 3))'#10 +
+    'Range("C1:E1").FormulaArray = "=TRANSPOSE(A1:A3)*2"'#10 +
+    'Range("A1:A3").Copy'#10 +
+    'Range("C3").PasteSpecial Paste:=xlPasteValues, Transpose:=True'#10 +
+    'Debug.Print Range("E1").Value & ";" & Range("E3").Value', '6;3', 'array formula and transposed paste');
+  Says('Application.Run "Main2", 5'#10'Debug.Print Application.Run("Twice", 4)', '5,8', 'Application.Run',
+    'Sub Main2(x)'#10'Debug.Print x'#10'End Sub'#10'Function Twice(x)'#10'Twice = x * 2'#10'End Function');
+end;
+
 begin
   FormulaDialect := fdOpen;
   Language;
   Cells_;
   Project;
+  TestObjects;
   run.Free;
   host.Free;
   calc.Free;

@@ -53,6 +53,8 @@ type
     function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; virtual;
     { what For Each goes through }
     function Items(out list: TVals): Boolean; virtual;
+    { True for a property that is given an object (a range) without Set }
+    function TakesObject(const name: string): Boolean; virtual;
   end;
 
   TVbaArray = class
@@ -141,6 +143,11 @@ begin
 end;
 
 function TVbaObject.Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean;
+begin
+  Result := False;
+end;
+
+function TVbaObject.TakesObject(const name: string): Boolean;
 begin
   Result := False;
 end;

@@ -360,7 +360,7 @@ begin
     'evaluate': v := VObj(Host.RangeFromText(Sheet, ToStr(Arg(args, 0))));
     'parent': v := VObj(TBookObj.CreateBook_(Host));
   else
-    Result := False;
+    Result := SheetMore(Host, Sheet, name, args, v);
   end;
 end;
 
@@ -493,7 +493,7 @@ begin
     'save', 'saveas', 'close', 'savecopyas':
       VbaFail(70, 'Macros here cannot save or close files: save the workbook yourself when it has run');
   else
-    Result := False;
+    Result := BookMore(Host, name, args, v);
   end;
 end;
 

@@ -348,6 +348,23 @@ begin
         v := X(0);
         v := VBool((v.K = vtDate) or ((v.K = vtStr) and TryTextToDate(v.S, d)));
       end;
+    'vartype':
+      begin
+        v := Arg(a, 0);
+        case v.K of
+          vtEmpty: k := 0;
+          vtNull: k := 1;
+          vtBool: k := 11;
+          vtNum: if (Frac(v.N) = 0) and (Abs(v.N) < 2147483647) then k := 3 else k := 5;
+          vtStr: k := 8;
+          vtDate: k := 7;
+          vtObj, vtNothing: k := 9;
+          vtArray: k := 8204;
+        else
+          k := 10;
+        end;
+        v := VNum(k);
+      end;
     'typename':
       begin
         v := Arg(a, 0);

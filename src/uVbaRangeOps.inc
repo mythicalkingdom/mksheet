@@ -301,7 +301,7 @@ begin
 end;
 
 { what: xlPasteAll, xlPasteValues, xlPasteFormats or xlPasteFormulas }
-procedure TRangeObj.CopyTo(dst: TRangeObj; what: Integer);
+procedure TRangeObj.CopyTo(dst: TRangeObj; what: Integer; transpose: Boolean);
 type
   TOne = record
     Raw: string;
@@ -340,8 +340,16 @@ begin
   { a destination that is a whole number of the source's size is filled with copies }
   th := d.R2 - d.R1 + 1;
   tw := d.C2 - d.C1 + 1;
-  if (th mod h <> 0) or (th > MaxRow - 1) then th := h;
-  if (tw mod w <> 0) or (tw > MaxCol - 1) then tw := w;
+  if transpose then
+  begin
+    th := w;
+    tw := h;
+  end
+  else
+  begin
+    if (th mod h <> 0) or (th > MaxRow - 1) then th := h;
+    if (tw mod w <> 0) or (tw > MaxCol - 1) then tw := w;
+  end;
   if (d.R1 + th - 1 > MaxRow) or (d.C1 + tw - 1 > MaxCol) then VbaFail(1004, 'The paste does not fit on the sheet');
   if Int64(th) * tw > MaxCells then VbaFail(7, 'Too many cells to paste at once');
   { read everything first: the two may overlap }
@@ -358,12 +366,15 @@ begin
   for r := 0 to th - 1 do
     for c := 0 to tw - 1 do
     begin
-      i := (r mod h) * w + (c mod w);
+      if transpose then i := c * w + r else i := (r mod h) * w + (c mod w);
+      if transpose and ((what = -4104) or (what = -4123)) and (Copy(cells[i].Raw, 1, 1) = '=') then
+        VbaFail(1004, 'Transpose of formulas is not supported: paste their values');
       tr := d.R1 + r;
       tc := d.C1 + c;
       if (what = -4104) or (what = -4123) then
       begin
         if cells[i].Raw = '' then dst.Sheet.Remove(tr, tc)
+        else if transpose then dst.Sheet.Put(tr, tc, cells[i].Raw)
         else dst.Sheet.Put(tr, tc, OffsetFormula(cells[i].Raw, tr - rows[r mod h], tc - (src.C1 + c mod w)));
       end
       else if what = -4163 then
@@ -1377,9 +1388,8 @@ begin
         if Has(args, 0, 'paste') then i := ToLong(Arg(args, 0, 'paste'));
         if (i <> -4104) and (i <> -4163) and (i <> -4122) and (i <> -4123) then VbaFail(1004, 'This kind of PasteSpecial is not supported');
         if Has(args, 1, 'operation') and (ToLong(Arg(args, 1, 'operation')) <> xlNone) then VbaFail(1004, 'PasteSpecial operations are not supported');
-        if Has(args, 3, 'transpose') and ToBool(Arg(args, 3, 'transpose')) then VbaFail(1004, 'PasteSpecial with Transpose is not supported');
         o := TRangeObj.CreateAreas(Host, Host.ClipSheet, Host.Clip, rsCells);
-        o.CopyTo(Self, i);
+        o.CopyTo(Self, i, Has(args, 3, 'transpose') and ToBool(Arg(args, 3, 'transpose')));
       end;
     'autofill':
       begin
@@ -1426,8 +1436,32 @@ begin
       else
         v := VObj(Self);
   else
-    Result := False;
+    Result := RangeMore(Self, name, args, v);
   end;
+end;
+
+{ .FormulaArray = "=...": one formula over the whole block, as Ctrl+Shift+Enter enters it }
+procedure TRangeObj.ArrayFormula_(const text: string);
+var
+  a: TRange;
+  f: TFormula;
+  pos: Integer;
+  expr: string;
+begin
+  a := First;
+  if Int64(a.R2 - a.R1 + 1) * (a.C2 - a.C1 + 1) > 100000 then VbaFail(7, 'Too many cells for one array formula');
+  if Copy(text, 1, 1) <> '=' then
+  begin
+    SetValues(VStr(text), True, False);
+    exit;
+  end;
+  { written with R1C1 references or the usual ones, and with Excel's commas }
+  expr := ExcelToOpenFormula(Copy(FromR1C1(text, a.R1, a.C1), 2, MaxInt));
+  if not CompileFormula('=ARRAYFORMULA(' + expr + ')', f, pos) then VbaFail(1004, 'The array formula is not one that can be read');
+  f.Free;
+  PutArray(Sheet, a.R1, a.C1, a.R2 - a.R1 + 1, a.C2 - a.C1 + 1, expr);
+  Sheet.MarkChanged;
+  Host.Wrote;
 end;
 
 function TRangeObj.Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean;
@@ -1458,6 +1492,7 @@ begin
   end;
   case name of
     '', 'value', 'value2', 'formula', 'formulalocal', 'formula2': SetValues(v, True, False);
+    'formulaarray': ArrayFormula_(ToStr(v));
     'formular1c1': SetValues(v, True, True);
     'numberformat', 'horizontalalignment', 'verticalalignment', 'wraptext', 'indentlevel': Restyle(name, v);
     'style':

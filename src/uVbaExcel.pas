@@ -32,6 +32,8 @@ type
     Output: TStringList;            { Debug.Print }
     Ignored: TStringList;           { settings that were accepted and have no effect here }
     FileName: string;               { of the workbook; '' when it has not been saved }
+    ActiveChartSheet: TSheet;       { the chart a macro selected, for ActiveChart }
+    ActiveChartName: string;
     constructor Create(book_: TWorkbook; calc_: TCalc; active_: TSheet);
     destructor Destroy; override;
     { the cells a macro changed are worked out again before the next read }
@@ -51,6 +53,7 @@ type
     procedure MoveSheet(from, to_: Integer); virtual;
     procedure RenameSheet(sh: TSheet; const name: string); virtual;
     function WorksheetFunction_(const name: string; const args: TVbaArgs; raise_: Boolean): TVal;
+    function Transposed(const v: TVal): TVal;
     function Global(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
     function SetGlobal(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
     procedure DebugPrint(const s: string); override;
@@ -59,11 +62,13 @@ type
 
 implementation
 
-uses StrUtils, DateUtils, uNumFmt, uCellFmt, uEditOps, uFill, uFilter, uSort, uXlsx, uVbaLib, uUndo, uCondFmt;
+uses StrUtils, DateUtils, uNumFmt, uCellFmt, uEditOps, uFill, uFilter, uSort, uXlsx, uVbaLib, uUndo, uCondFmt,
+  uTable, uChart, uPivot, uProtect, uArray;
 
 {$I uVbaRange.inc}
 {$I uVbaSheets.inc}
 {$I uVbaExtras.inc}
+{$I uVbaObjects.inc}
 
 { Union keeps every area; Intersect the cells that all have }
 function Combine(h: TExcelHost; union_: Boolean; const args: TVbaArgs): TVal;
@@ -221,6 +226,44 @@ begin
 end;
 
 { WorksheetFunction.X: the formula function of the same name, worked out by the engine }
+{ rows for columns; a plain list becomes a column }
+function TExcelHost.Transposed(const v: TVal): TVal;
+var
+  from: TVal;
+  a, b: TVbaArray;
+  r, c, h, w: Integer;
+begin
+  from := v;
+  if (from.K = vtObj) and (from.O is TRangeObj) then from := TRangeObj(from.O).Values(False);
+  if from.K <> vtArray then exit(from);
+  a := from.A;
+  if Length(a.Len) > 2 then VbaFail(13, 'Transpose takes a list or a table');
+  h := a.Len[0];
+  if Length(a.Len) = 2 then w := a.Len[1] else w := 1;
+  b := TVbaArray.Create(Pool);
+  SetLength(b.Lo, 2);
+  SetLength(b.Len, 2);
+  b.Lo[0] := 1;
+  b.Lo[1] := 1;
+  if Length(a.Len) = 1 then
+  begin
+    b.Len[0] := h;
+    b.Len[1] := 1;
+  end
+  else
+  begin
+    b.Len[0] := w;
+    b.Len[1] := h;
+  end;
+  SetLength(b.Data, Length(a.Data));
+  if Length(a.Len) = 1 then
+    for r := 0 to h - 1 do b.Data[r] := a.Data[r]
+  else
+    for r := 0 to h - 1 do
+      for c := 0 to w - 1 do b.Data[c * h + r] := a.Data[r * w + c];
+  Result := VArr(b);
+end;
+
 function TExcelHost.WorksheetFunction_(const name: string; const args: TVbaArgs; raise_: Boolean): TVal;
 var
   text: string;
@@ -270,6 +313,8 @@ var
   end;
 
 begin
+  { the one that gives a whole block back }
+  if (name = 'transpose') and (Length(args) = 1) then exit(Transposed(args[0].V));
   text := '';
   for i := 0 to High(args) do
   begin
@@ -342,6 +387,7 @@ begin
     'selection':
       v := VObj(TRangeObj.CreateAreas(Self, Active, Selection(Active).Areas, rsCells));
     'union', 'intersect': v := Combine(Self, name = 'union', args);
+    'activechart': Result := BookMore(Self, name, args, v);
     'evaluate':
       v := VObj(RangeFromText(Active, ToStr(Arg(args, 0))));
   else

@@ -75,6 +75,8 @@ type
     function Index(const v: TVal; const args: TVbaArgs): TVal;
     procedure Assign(f: TFrame; s: TStmt);
     function CallProc(pr: TProc; caller: TFrame; call: TExpr; const given: array of TVal): TVal;
+    { Application.Run "name", arguments }
+    function RunNamed(f: TFrame; const args: TVbaArgs): TVal;
     function Run(f: TFrame; const b: TBlock; from: Integer = 0): TSignal;
     function Exec(f: TFrame; s: TStmt): TSignal;
     procedure Step;
@@ -470,6 +472,24 @@ begin
     Result := FindProc(e.Obj.Obj.Name + '.' + e.Obj.Name, -1);
 end;
 
+function TVbaRunner.RunNamed(f: TFrame; const args: TVbaArgs): TVal;
+var
+  name: string;
+  pr: TProc;
+  vals: array of TVal;
+  i: Integer;
+begin
+  if Length(args) = 0 then VbaFail(449, 'Application.Run needs the name of a macro');
+  name := ToStr(args[0].V);
+  { 'Book.xlsm'!Module1.Name }
+  name := Copy(name, LastDelimiter('!', name) + 1, MaxInt);
+  pr := FindProc(name, -1);
+  if pr = nil then VbaFail(1004, 'There is no macro called ' + name);
+  SetLength(vals, Length(args) - 1);
+  for i := 1 to High(args) do vals[i - 1] := args[i].V;
+  Result := CallProc(pr, f, nil, vals);
+end;
+
 function TVbaRunner.Eval(f: TFrame; e: TExpr): TVal;
 var
   v: TVal;
@@ -495,7 +515,10 @@ begin
       begin
         name := e.Obj.Name;
         if (e.Obj.Obj <> nil) and (e.Obj.Obj.Kind = ekName) and (e.Obj.Obj.Name = 'vba') then exit(EvalName(f, name, EvalArgs(f, e), True));
-        Result := Member(MemberOf(f, e.Obj), name, EvalArgs(f, e));
+        if (name = 'run') and (e.Obj.Obj <> nil) and (e.Obj.Obj.Kind = ekName) and (e.Obj.Obj.Name = 'application') then
+          Result := RunNamed(f, EvalArgs(f, e))
+        else
+          Result := Member(MemberOf(f, e.Obj), name, EvalArgs(f, e));
       end
       else
         Result := Index(Eval(f, e.Obj), EvalArgs(f, e));
@@ -666,6 +689,7 @@ var
   var
     r: TVal;
   begin
+    if o.TakesObject(member_) and (v.K = vtObj) and o.Put(member_, a, v) then exit;
     if o.Put(member_, a, Plain(v)) then exit;
     { Cells(1, 2).Font(…) = : the member is an object whose value is set }
     if (member_ <> '') and o.Get(member_, a, r) and (r.K = vtObj) and r.O.Put('', nil, Plain(v)) then exit;

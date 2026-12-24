@@ -22,6 +22,7 @@ type
   TCollectionObject = class(TVbaObject)
   private
     FKeys: TStringList;         { in step with FItems; '' for none }
+    FPool: TVbaPool;
     FItems: TVals;
     FCount: Integer;
     FNoCase: Boolean;
@@ -108,6 +109,7 @@ end;
 
 constructor TCollectionObject.CreateKind(pool: TVbaPool; dict: Boolean);
 begin
+  FPool := pool;
   inherited Create(pool);
   Dictionary := dict;
   FKeys := TStringList.Create;
@@ -176,12 +178,32 @@ var
   i: Integer;
   a: TVbaArray;
   key: string;
-  pool: TVbaPool;
 begin
   Result := True;
   v := VEmpty;
   case name of
     'count': v := VNum(FCount);
+    'keys', 'items':
+      if not Dictionary then Result := False
+      else
+      begin
+        a := TVbaArray.Create(FPool);
+        SetLength(a.Lo, 1);
+        SetLength(a.Len, 1);
+        a.Lo[0] := 0;
+        a.Len[0] := FCount;
+        SetLength(a.Data, FCount);
+        for i := 0 to FCount - 1 do
+          if name = 'keys' then a.Data[i] := VStr(FKeys[i]) else a.Data[i] := FItems[i];
+        v := VArr(a);
+        { d.Keys()(0) }
+        if Length(args) > 0 then
+        begin
+          i := ToLong(args[0].V);
+          if (i < 0) or (i >= FCount) then VbaFail(9, 'Subscript out of range');
+          v := a.Data[i];
+        end;
+      end;
     '', 'item':
       begin
         i := Position(Arg(args, 0));

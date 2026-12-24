@@ -23,7 +23,22 @@ function ExcelConstant(const name: string; out v: TVal): Boolean;
 type
   TC = record N: string; V: Integer; end;
 const
-  Names: array[0..107] of TC = (
+  Names: array[0..181] of TC = (
+    (N: 'xlcolumnclustered'; V: 51), (N: 'xlcolumnstacked'; V: 52), (N: 'xlcolumnstacked100'; V: 53), (N: 'xlbarclustered'; V: 57), (N: 'xlbarstacked'; V: 58), 
+    (N: 'xlbarstacked100'; V: 59), (N: 'xlline'; V: 4), (N: 'xllinemarkers'; V: 65), (N: 'xllinestacked'; V: 63), (N: 'xllinemarkersstacked'; V: 66), 
+    (N: 'xlpie'; V: 5), (N: 'xlpieexploded'; V: 69), (N: 'xlarea'; V: 1), (N: 'xlareastacked'; V: 76), (N: 'xlareastacked100'; V: 77), 
+    (N: 'xlxyscatter'; V: -4169), (N: 'xlxyscatterlines'; V: 74), (N: 'xlxyscatterlinesnomarkers'; V: 75), (N: 'xlxyscattersmooth'; V: 72), (N: 'xlxyscattersmoothnomarkers'; V: 73), 
+    (N: 'xldoughnut'; V: -4120), (N: 'xlradar'; V: -4151), (N: 'xlradarfilled'; V: 81), (N: 'xlbubble'; V: 15), (N: 'xlstockhlc'; V: 88), 
+    (N: 'xlstockohlc'; V: 89), (N: 'xl3dcolumn'; V: -4100), (N: 'xl3dcolumnclustered'; V: 54), (N: 'xl3dcolumnstacked'; V: 55), (N: 'xl3dcolumnstacked100'; V: 56), 
+    (N: 'xl3dbarclustered'; V: 60), (N: 'xl3dline'; V: -4101), (N: 'xl3dpie'; V: -4102), (N: 'xl3darea'; V: -4098), (N: 'xlcategory'; V: 1), 
+    (N: 'xlprimary'; V: 1), (N: 'xlsecondary'; V: 2), (N: 'xllegendpositionbottom'; V: -4107), (N: 'xllegendpositionright'; V: -4152), (N: 'xllegendpositiontop'; V: -4160), 
+    (N: 'xllegendpositionleft'; V: -4131), (N: 'xllocationasobject'; V: 2), (N: 'xldatabase'; V: 1), (N: 'xlrowfield'; V: 1), (N: 'xlcolumnfield'; V: 2), 
+    (N: 'xlpagefield'; V: 3), (N: 'xldatafield'; V: 4), (N: 'xlhidden'; V: 0), (N: 'xlsum'; V: -4157), (N: 'xlcount'; V: -4112), 
+    (N: 'xlcountnums'; V: -4113), (N: 'xlaverage'; V: -4106), (N: 'xlmax'; V: -4136), (N: 'xlmin'; V: -4139), (N: 'xlpivottableversion10'; V: 1), 
+    (N: 'xlpivottableversion12'; V: 3), (N: 'xlpivottableversion14'; V: 4), (N: 'xlpivottableversion15'; V: 5), (N: 'xltabularrow'; V: 1), (N: 'xloutlinerow'; V: 2), 
+    (N: 'xlcompactrow'; V: 0), (N: 'xlsrcrange'; V: 1), (N: 'xltotalscalculationsum'; V: 1), (N: 'xltotalscalculationaverage'; V: 2), (N: 'xltotalscalculationcount'; V: 3), 
+    (N: 'xltotalscalculationmin'; V: 5), (N: 'xltotalscalculationmax'; V: 6), (N: 'xlsummaryabove'; V: 0), (N: 'xlsummarybelow'; V: 1), (N: 'xlsummaryonleft'; V: -4131), 
+    (N: 'xlsummaryonright'; V: -4152), (N: 'xlrows'; V: 1), (N: 'xlcolumns'; V: 2), (N: 'xlvalue'; V: 2), 
     (N: 'xledgeleft'; V: 7), (N: 'xledgetop'; V: 8), (N: 'xledgebottom'; V: 9), (N: 'xledgeright'; V: 10), (N: 'xlinsidevertical'; V: 11),
     (N: 'xlinsidehorizontal'; V: 12), (N: 'xlfilldefault'; V: 0), (N: 'xlcelltypevisible'; V: 12), (N: 'xlshiftdown'; V: -4121), (N: 'xlshiftup'; V: -4162),
     (N: 'xlshifttoright'; V: -4161), (N: 'xlshifttoleft'; V: -4159), (N: 'xlup'; V: xlUp), (N: 'xldown'; V: xlDown), (N: 'xltoleft'; V: xlToLeft), (N: 'xltoright'; V: xlToRight),
@@ -104,7 +119,7 @@ type
     procedure MoveHere(from: TSheet; const g: TRange);
     function EndOf(dir: Integer): TRangeObj;
     function CurrentRegion: TRangeObj;
-    procedure CopyTo(dst: TRangeObj; what: Integer);
+    procedure CopyTo(dst: TRangeObj; what: Integer; transpose: Boolean = False);
     function VisibleCells: TVal;
     procedure AutoFill_(dst: TRangeObj);
     procedure AutoFilter_(const args: TVbaArgs);
@@ -119,6 +134,7 @@ type
     procedure Merge_(across: Boolean);
     procedure UnMerge_;
     procedure AutoFit_;
+    procedure ArrayFormula_(const text: string);
   end;
 
   { Font, Interior and Borders of a range }
@@ -131,6 +147,8 @@ type
     function Get(const name: string; const args: TVbaArgs; out v: TVal): Boolean; override;
     function Put(const name: string; const args: TVbaArgs; const v: TVal): Boolean; override;
   end;
+
+function RangeMore(r: TRangeObj; const name: string; const args: TVbaArgs; out v: TVal): Boolean; forward;
 
 type
   TCommentObj = class(TVbaObject)
@@ -212,6 +230,9 @@ procedure DeleteSheet_(h: TExcelHost; sh: TSheet); forward;
 procedure MoveSheet_(h: TExcelHost; sh: TSheet; const args: TVbaArgs); forward;
 procedure CopySheet_(h: TExcelHost; sh: TSheet; const args: TVbaArgs); forward;
 function TSheetObj_(h: TExcelHost; sh: TSheet): TVbaObject; forward;
+{ the members uVbaObjects adds }
+function SheetMore(h: TExcelHost; sh: TSheet; const name: string; const args: TVbaArgs; out v: TVal): Boolean; forward;
+function BookMore(h: TExcelHost; const name: string; const args: TVbaArgs; out v: TVal): Boolean; forward;
 procedure UsedEnd(sh: TSheet; var r, c: Integer); forward;
 function ColumnArg(const v: TVal): Integer; forward;
 procedure ClearCut(sh: TSheet; const g: TRange; dst: TRangeObj); forward;
@@ -291,6 +312,9 @@ begin
   parts := t.Split([',']);
   areas := nil;
   shape := rsCells;
+  { Table1[Amount] }
+  if (Pos('[', s) > 0) and Book.ResolveTable(sh, 1, 1, Trim(s), named, a) then
+    exit(TRangeObj.CreateAreas(Self, named, [a], rsCells));
   for i := 0 to High(parts) do
   begin
     if not ParseArea(Trim(parts[i]), a) then
