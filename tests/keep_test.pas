@@ -1,7 +1,7 @@
 program keep_test;
 { tab colours, grouped rows and columns, sheet protection: kept through a save and a load, and moved with their lines }
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, uSheet, uWorkbook, uCalc, uFormula, uStyles, uXlsx, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib, uProtect;
+uses SysUtils, Classes, uSheet, uWorkbook, uCalc, uFormula, uStyles, uXlsx, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib, uProtect, uPageSetup;
 
 var
   total, bad: Integer;
@@ -34,6 +34,9 @@ begin
   lay.Protection := ' sheet="1" formatCells="0"';
   lay.HideGrid := True;
   lay.HideZeros := True;
+  lay.HideHeadings := True;
+  lay.Page := ExcelPageSetup;
+  lay.Page.Headings := True;
   lay.Zoom := 85;
   lay.DefaultColWidth := 77.25;
   lay.SetBreak(True, 10, True);
@@ -58,6 +61,8 @@ begin
   Check(lay.IsProtected and (Pos('formatCells="0"', lay.Protection) > 0), 'the protection');
   Check(lay.StyleOf(2, 1).Unlocked and not lay.StyleOf(1, 1).Unlocked, 'unlocked cells');
   Check(lay.HideGrid and lay.HideZeros and (lay.Zoom = 85), 'gridlines, zeros and zoom');
+  Check(lay.HideHeadings, 'hidden headings');
+  Check(lay.Page.Headings, 'headings on the printed page');
   Check(Abs(lay.DefaultColWidth - 77.25) < 0.5, 'the usual column width');
   Check((Length(lay.RowBreaks) = 2) and (lay.RowBreaks[0] = 4) and (lay.RowBreaks[1] = 10) and lay.HasBreak(False, 3), 'page breaks');
   lay.DeleteLines(True, 2, 2);

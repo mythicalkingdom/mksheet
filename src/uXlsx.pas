@@ -101,7 +101,7 @@ var
 begin
   Result := '';
   if not p.Present then exit;
-  opts := Flag(p.CentreH, 'horizontalCentered') + Flag(p.CentreV, 'verticalCentered') + Flag(p.Gridlines, 'gridLines');
+  opts := Flag(p.CentreH, 'horizontalCentered') + Flag(p.CentreV, 'verticalCentered') + Flag(p.Gridlines, 'gridLines') + Flag(p.Headings, 'headings');
   if opts <> '' then Result := '<printOptions' + opts + '/>';
   Result := Result + '<pageMargins left="' + Num(p.Left) + '" right="' + Num(p.Right) + '" top="' + Num(p.Top) +
     '" bottom="' + Num(p.Bottom) + '" header="' + Num(p.HeadAt) + '" footer="' + Num(p.FootAt) + '"/>';
@@ -996,6 +996,7 @@ begin
     props := '';
     if lay.HideGrid then props := props + ' showGridLines="0"';
     if lay.HideZeros then props := props + ' showZeros="0"';
+    if lay.HideHeadings then props := props + ' showRowColHeaders="0"';
     if lay.Zoom > 0 then props := props + ' zoomScale="' + IntToStr(lay.Zoom) + '" zoomScaleNormal="' + IntToStr(lay.Zoom) + '"';
     Result := Result + '<sheetViews><sheetView' + props + ' workbookViewId="0"' + sel + '>';
     if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then
@@ -2015,6 +2016,7 @@ begin
   p.CentreH := Set_(opts, 'horizontalCentered');
   p.CentreV := Set_(opts, 'verticalCentered');
   p.Gridlines := Set_(opts, 'gridLines');
+  p.Headings := Set_(opts, 'headings');
   if marg <> nil then
   begin
     p.Left := Inches('left', p.Left);
@@ -2145,6 +2147,7 @@ begin
   begin
     sh.Layout.HideGrid := (Attr(n, 'showGridLines') = '0') or (Attr(n, 'showGridLines') = 'false');
     sh.Layout.HideZeros := (Attr(n, 'showZeros') = '0') or (Attr(n, 'showZeros') = 'false');
+    sh.Layout.HideHeadings := (Attr(n, 'showRowColHeaders') = '0') or (Attr(n, 'showRowColHeaders') = 'false');
     st := StrToIntDef(Attr(n, 'zoomScale'), 0);
     if (st >= 10) and (st <= 400) and (st <> 100) then sh.Layout.Zoom := st;
   end;

@@ -382,6 +382,7 @@ type
     { the line that sums a group stands above or left of it, not below or right }
     SummaryAbove, SummaryLeft: Boolean;
     HideGrid, HideZeros: Boolean;   { how the sheet is shown }
+    HideHeadings: Boolean;          { an Excel file hid the row and column headings; only kept }
     Zoom: Integer;                  { percent the file asked for, 0: none; only kept }
     ActiveTab: Boolean;             { the sheet the file opens on }
     { a new printed page starts with these rows and columns (page breaks set by hand) }
@@ -723,6 +724,7 @@ begin
   SummaryLeft := src.SummaryLeft;
   HideGrid := src.HideGrid;
   HideZeros := src.HideZeros;
+  HideHeadings := src.HideHeadings;
   Zoom := src.Zoom;
   ActiveTab := src.ActiveTab;
   RowBreaks := Copy(src.RowBreaks);
@@ -776,6 +778,7 @@ begin
   SummaryLeft := False;
   HideGrid := False;
   HideZeros := False;
+  HideHeadings := False;
   Zoom := 0;
   ActiveTab := False;
   RowBreaks := nil;

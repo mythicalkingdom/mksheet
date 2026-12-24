@@ -32,6 +32,7 @@ type
     Fit: Boolean;                     { as many pages as this, whatever the scale; 0 as many as it takes }
     FitWide, FitTall: Integer;
     Gridlines, CentreH, CentreV: Boolean;
+    Headings: Boolean;                { the row and column headings are printed; only kept }
     Header, Footer: string;
     { what an Excel file said besides, written back as it was }
     MoreAttrs, HeaderAttrs, MoreHeaders: string;
@@ -107,7 +108,7 @@ begin
     (Abs(a.Left - b.Left) < 1E-4) and (Abs(a.Right - b.Right) < 1E-4) and (Abs(a.Top - b.Top) < 1E-4) and
     (Abs(a.Bottom - b.Bottom) < 1E-4) and (Abs(a.HeadAt - b.HeadAt) < 1E-4) and (Abs(a.FootAt - b.FootAt) < 1E-4) and
     (a.Scale = b.Scale) and (a.Fit = b.Fit) and (a.FitWide = b.FitWide) and (a.FitTall = b.FitTall) and
-    (a.Gridlines = b.Gridlines) and (a.CentreH = b.CentreH) and (a.CentreV = b.CentreV) and (a.Header = b.Header) and
+    (a.Gridlines = b.Gridlines) and (a.Headings = b.Headings) and (a.CentreH = b.CentreH) and (a.CentreV = b.CentreV) and (a.Header = b.Header) and
     (a.Footer = b.Footer) and (a.MoreAttrs = b.MoreAttrs) and (a.HeaderAttrs = b.HeaderAttrs) and (a.MoreHeaders = b.MoreHeaders);
 end;
 
