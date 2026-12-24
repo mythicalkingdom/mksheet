@@ -32,6 +32,14 @@ function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
 { the different items of a field, in the order a pivot table shows them }
 { the heading of a value }
 function PivotValueTitle(const v: TPivotValue): string;
+{ which calculated field is named so, or -1 }
+function PivotCalcIndex(const def: TPivotDef; const name: string): Integer;
+{ the formula of a calculated field with each name in it replaced by what value says; names: what may be named }
+function PivotSubstitute(const formula: string; names, values: TStrings): string;
+{ '' when the formula of a calculated field can be used with columns of these names, or what is wrong with it }
+function PivotCalcCheck(book: TWorkbook; const def: TPivotDef; const names: TStringArray; const formula: string): string;
+{ whether one of the values is a calculated field }
+function PivotUsesCalcs(const def: TPivotDef): Boolean;
 { how many filters are on fields the table is not arranged by (Excel puts a line above the table for each) }
 function PivotPageCount(const def: TPivotDef): Integer;
 { takes into the data the rows added directly below it, as far as the first empty one; a line of totals and a pivot
@@ -72,7 +80,7 @@ procedure PivotClear(sh: TSheet; const def: TPivotDef);
 
 implementation
 
-uses Math, uLimits, uFilter, uCellFmt, uFormula, uDates, uNumFmt, uCsv;
+uses Math, uLimits, uFilter, uCellFmt, uFormula, uDates, uNumFmt, uCsv, uCalc;
 
 function PivotFieldNames(sh: TSheet; r1, c1, r2, c2: Integer): TStringArray;
 var
@@ -100,6 +108,157 @@ end;
 function PivotValueTitle(const v: TPivotValue): string;
 begin
   if v.Title <> '' then Result := v.Title else Result := PivotFuncNames[v.Func] + ' of ' + v.Field;
+end;
+
+function PivotCalcIndex(const def: TPivotDef; const name: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(def.Calcs) do
+    if SameText(def.Calcs[i].Name, name) then exit(i);
+  Result := -1;
+end;
+
+function PivotUsesCalcs(const def: TPivotDef): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to High(def.Values) do
+    if PivotCalcIndex(def, def.Values[i].Field) >= 0 then exit(True);
+end;
+
+function PivotSubstitute(const formula: string; names, values: TStrings): string;
+var
+  i, j, n: Integer;
+  word: string;
+
+  procedure Named(const name, asWritten: string);
+  var
+    k: Integer;
+  begin
+    for k := 0 to names.Count - 1 do
+      if SameText(names[k], name) then
+      begin
+        Result := Result + values[k];
+        exit;
+      end;
+    Result := Result + asWritten;
+  end;
+
+begin
+  Result := '';
+  n := Length(formula);
+  i := 1;
+  while i <= n do
+  begin
+    if formula[i] = '"' then
+    begin
+      j := i + 1;
+      while (j <= n) and (formula[j] <> '"') do Inc(j);
+      Result := Result + Copy(formula, i, j - i + 1);
+      i := j + 1;
+    end
+    else if formula[i] = '''' then
+    begin
+      { a name with spaces or signs in it; two quotes stand for one }
+      j := i + 1;
+      word := '';
+      while j <= n do
+      begin
+        if formula[j] = '''' then
+          if (j < n) and (formula[j + 1] = '''') then Inc(j) else break;
+        word := word + formula[j];
+        Inc(j);
+      end;
+      Named(word, Copy(formula, i, j - i + 1));
+      i := j + 1;
+    end
+    else if formula[i] in ['A'..'Z', 'a'..'z', '_', #128..#255] then
+    begin
+      j := i;
+      while (j <= n) and (formula[j] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', #128..#255]) do Inc(j);
+      word := Copy(formula, i, j - i);
+      { a function's name is no column }
+      if (j <= n) and (formula[j] = '(') then Result := Result + word
+      else Named(word, word);
+      i := j;
+    end
+    else if formula[i] in ['0'..'9'] then
+    begin
+      { (1E5 is a number, not the name E5) }
+      j := i;
+      while (j <= n) and (formula[j] in ['0'..'9', '.', 'e', 'E']) do Inc(j);
+      Result := Result + Copy(formula, i, j - i);
+      i := j;
+    end
+    else
+    begin
+      Result := Result + formula[i];
+      Inc(i);
+    end;
+  end;
+end;
+
+{ works out a formula in which the columns have been replaced by numbers }
+function CalcValue(calc: TCalc; const formula: string; out v: TValue): Boolean;
+var
+  was: TFormulaDialect;
+begin
+  was := FormulaDialect;
+  FormulaDialect := fdOpen;
+  try
+    Result := calc.EvalText(formula, v);
+  finally
+    FormulaDialect := was;
+  end;
+end;
+
+{ does the formula of a calculated field name this one? }
+function Names_(const formula, name: string): Boolean;
+var
+  one, mark: TStringList;
+begin
+  one := TStringList.Create;
+  mark := TStringList.Create;
+  try
+    one.Add(name);
+    mark.Add(#1);
+    Result := Pos(#1, PivotSubstitute(formula, one, mark)) > 0;
+  finally
+    one.Free;
+    mark.Free;
+  end;
+end;
+
+function PivotCalcCheck(book: TWorkbook; const def: TPivotDef; const names: TStringArray; const formula: string): string;
+var
+  all, ones: TStringList;
+  i: Integer;
+  calc: TCalc;
+  scratch: TWorkbook;
+  v: TValue;
+  text: string;
+begin
+  Result := '';
+  if Trim(formula) = '' then exit('Give the field a formula, such as Amount*1.1.');
+  all := TStringList.Create;
+  ones := TStringList.Create;
+  scratch := TWorkbook.Create;
+  scratch.Add('x');
+  calc := TCalc.CreateBook(scratch);
+  try
+    for i := 0 to High(names) do begin all.Add(names[i]); ones.Add('(1)'); end;
+    for i := 0 to High(def.Calcs) do begin all.Add(def.Calcs[i].Name); ones.Add('(1)'); end;
+    text := PivotSubstitute(formula, all, ones);
+    if (not CalcValue(calc, text, v)) or ((v.Kind = vkErr) and ((v.ErrCode = ecName) or (v.ErrCode = ecRef))) then
+      Result := 'The formula is not understood. Name columns as they are headed, in quotes if a name has spaces: ''Unit Price''*Qty';
+  finally
+    calc.Free;
+    scratch.Free;
+    all.Free;
+    ones.Free;
+  end;
 end;
 
 function PivotPageCount(const def: TPivotDef): Integer;
@@ -666,6 +825,10 @@ var
   src: TSheet;
   names: TStringArray;
   rowCols, colCols, valCols, filterCols: array of Integer;
+  refCols: array of Integer;     { the columns the calculated fields name, totalled after the values }
+  refNames: TStringList;
+  calc: TCalc;
+  scratch: TWorkbook;
   hidden: array of TStringList;
   rowGroups, colGroups: TList;
   rowSeen, colSeen, sums, spelt: TStringList;
@@ -717,13 +880,13 @@ var
   end;
 
   { the figures of the rows of a group (the first rowLevels of the row items) in a column group ('*' all of them) }
-  procedure Add(const rowKey, colKey: string; v: Integer; cell: TCell);
+  procedure Add(const rowKey, colKey: string; v: Integer; cell: TCell; always: Boolean = False);
   var
     key: string;
     p, at: Integer;
     d: Double;
   begin
-    if (cell = nil) or (cell.Raw = '') then exit;
+    if ((cell = nil) or (cell.Raw = '')) and not always then exit;
     key := rowKey + #2 + colKey + #2 + IntToStr(v);
     if sums.Find(key, p) then at := PtrInt(sums.Objects[p])
     else
@@ -734,7 +897,7 @@ var
       sums.AddObject(key, TObject(PtrInt(at)));
     end;
     Inc(figures[at].Filled);
-    if not CellNumber(cell, d) then exit;
+    if (cell = nil) or not CellNumber(cell, d) then exit;
     if (figures[at].Numbers = 0) or (d < figures[at].Low) then figures[at].Low := d;
     if (figures[at].Numbers = 0) or (d > figures[at].High) then figures[at].High := d;
     figures[at].Sum := figures[at].Sum + d;
@@ -769,16 +932,68 @@ var
     else PutText(r, c, s, bold);
   end;
 
+  { a calculated field over the rows of rowKey in the column colKey: its formula on the totals of the columns it
+    names; False when its result is no number }
+  function Worked(const rowKey, colKey: string; which, depth: Integer; out x: Double; out err: string): Boolean;
+  var
+    used, values: TStringList;
+    i, p: Integer;
+    total: Double;
+    text: string;
+    v: TValue;
+    fs: TFormatSettings;
+  begin
+    x := 0;
+    err := '';
+    Result := False;
+    if depth > 8 then begin err := '#REF!'; exit; end;
+    fs := DefaultFormatSettings;
+    fs.DecimalSeparator := '.';
+    used := TStringList.Create;
+    values := TStringList.Create;
+    try
+      for i := 0 to refNames.Count - 1 do
+      begin
+        total := 0;
+        if sums.Find(rowKey + #2 + colKey + #2 + IntToStr(nv + i), p) then total := figures[PtrInt(sums.Objects[p])].Sum;
+        used.Add(refNames[i]);
+        values.Add('(' + FloatToStr(total, fs) + ')');
+      end;
+      { another calculated field named in it }
+      for i := 0 to High(def.Calcs) do
+        if (i <> which) and Names_(def.Calcs[which].Formula, def.Calcs[i].Name) then
+        begin
+          if not Worked(rowKey, colKey, i, depth + 1, total, err) then exit;
+          used.Add(def.Calcs[i].Name);
+          values.Add('(' + FloatToStr(total, fs) + ')');
+        end;
+      text := PivotSubstitute(def.Calcs[which].Formula, used, values);
+      if not CalcValue(calc, text, v) then err := '#NAME?'
+      else if v.Kind in [vkErr, vkNA] then err := ErrText(v)
+      else if v.Kind = vkNum then
+      begin
+        x := v.Num;
+        Result := True;
+      end;
+    finally
+      used.Free;
+      values.Free;
+    end;
+  end;
+
   { value v over the rows of rowKey in the column colKey; False when there is nothing }
   function Figure(const rowKey, colKey: string; v: Integer; out x: Double): Boolean;
   var
     p: Integer;
     f: TFigures;
     func: TPivotFunc;
+    err: string;
   begin
     x := 0;
     Result := False;
     if not sums.Find(rowKey + #2 + colKey + #2 + IntToStr(v), p) then exit;
+    if PivotCalcIndex(def, def.Values[v].Field) >= 0 then
+      exit(Worked(rowKey, colKey, PivotCalcIndex(def, def.Values[v].Field), 0, x, err));
     f := figures[PtrInt(sums.Objects[p])];
     func := def.Values[v].Func;
     if (func in [pfAverage, pfMin, pfMax]) and (f.Numbers = 0) then exit;
@@ -798,6 +1013,7 @@ var
     x, whole: Double;
     found: Boolean;
     k: Integer;
+    err: string;
   begin
     grid[r][c].Bold := bold;
     if def.Values[v].Show in [shRunning, shDifference] then
@@ -818,7 +1034,15 @@ var
       end;
       if not found then exit;
     end
-    else if not Figure(rowKey, colKey, v, x) then exit;
+    else if not Figure(rowKey, colKey, v, x) then
+    begin
+      { a division by nothing is shown for what it is }
+      k := PivotCalcIndex(def, def.Values[v].Field);
+      if (k >= 0) and sums.Find(rowKey + #2 + colKey + #2 + IntToStr(v), k) then
+        if not Worked(rowKey, colKey, PivotCalcIndex(def, def.Values[v].Field), 0, x, err) and (err <> '') then
+          PutText(r, c, err, bold);
+      exit;
+    end;
     if def.Values[v].Show in [shOfTotal, shOfRow, shOfColumn] then
     begin
       case def.Values[v].Show of
@@ -833,7 +1057,7 @@ var
     grid[r][c].Kind := pcNumber;
     grid[r][c].Num := x;
     if def.Values[v].Show in [shOfTotal, shOfRow, shOfColumn] then grid[r][c].NumFmt := '0.00%'
-    else if def.Values[v].Func <> pfCount then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, valCols[v]).NumFmt;
+    else if (def.Values[v].Func <> pfCount) and (valCols[v] > 0) then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, valCols[v]).NumFmt;
   end;
 
   { the first value over the rows of a group }
@@ -845,6 +1069,7 @@ var
     x := 0;
     Result := sums.Find(rowKey + #2 + '*' + #2 + '0', p);
     if not Result then exit;
+    if PivotCalcIndex(def, def.Values[0].Field) >= 0 then exit(Figure(rowKey, '*', 0, x));
     f := figures[PtrInt(sums.Objects[p])];
     case def.Values[0].Func of
       pfSum: x := f.Sum;
@@ -929,9 +1154,35 @@ begin
   SetLength(filterCols, Length(def.Filters));
   for i := 0 to nr - 1 do Column(rowCols, i, def.RowFields[i]);
   for i := 0 to nc - 1 do Column(colCols, i, def.ColFields[i]);
-  for i := 0 to nv - 1 do Column(valCols, i, def.Values[i].Field);
+  refNames := TStringList.Create;
+  refCols := nil;
+  { (a calculated value has no column of its own) }
+  for i := 0 to nv - 1 do
+    if PivotCalcIndex(def, def.Values[i].Field) < 0 then Column(valCols, i, def.Values[i].Field)
+    else valCols[i] := 0;
+  for i := 0 to High(def.Calcs) do
+    for j := 0 to High(names) do
+      if Names_(def.Calcs[i].Formula, names[j]) and (refNames.IndexOf(names[j]) < 0) then
+      begin
+        refNames.Add(names[j]);
+        SetLength(refCols, Length(refCols) + 1);
+        refCols[High(refCols)] := def.SC1 + j;
+      end;
+  for i := 0 to High(def.Conds) do
+    if def.Conds[i].ByValue and (def.Conds[i].Value >= 0) and (def.Conds[i].Value < nv) and
+       (valCols[def.Conds[i].Value] = 0) and (Result = '') then Result := 'A filter by value cannot use a calculated field.';
   for i := 0 to High(def.Filters) do Column(filterCols, i, def.Filters[i].Field);
-  if Result <> '' then exit;
+  if Result <> '' then begin refNames.Free; exit; end;
+  { the formulas of calculated fields are worked on a workbook of their own: a second calculator on the user's
+    would stop the first from following changes when it is thrown away }
+  calc := nil;
+  scratch := nil;
+  if PivotUsesCalcs(def) then
+  begin
+    scratch := TWorkbook.Create;
+    scratch.Add('x');
+    calc := TCalc.CreateBook(scratch);
+  end;
   figures := nil;
   rowGroups := TList.Create;
   colGroups := TList.Create;
@@ -996,12 +1247,22 @@ begin
       if nc > 0 then Group(colCols, def.ColFields, r, colSeen, colGroups, g);
       for i := 0 to nv - 1 do
       begin
-        cell := src.Find(r, valCols[i]);
+        keep := valCols[i] = 0;          { a calculated value is there wherever there are rows }
+        if keep then cell := nil else cell := src.Find(r, valCols[i]);
         for level := 0 to nr do
         begin
           { the grand total (level 0), each subtotal and the row itself }
-          if nc > 0 then Add(GroupKey(items, level), GroupKey(g.Items, nc), i, cell);
-          Add(GroupKey(items, level), '*', i, cell);
+          if nc > 0 then Add(GroupKey(items, level), GroupKey(g.Items, nc), i, cell, keep);
+          Add(GroupKey(items, level), '*', i, cell, keep);
+        end;
+      end;
+      for i := 0 to High(refCols) do
+      begin
+        cell := src.Find(r, refCols[i]);
+        for level := 0 to nr do
+        begin
+          if nc > 0 then Add(GroupKey(items, level), GroupKey(g.Items, nc), nv + i, cell);
+          Add(GroupKey(items, level), '*', nv + i, cell);
         end;
       end;
       if Int64(Max(1, rowGroups.Count)) * Max(1, colGroups.Count) * nv > MaxPivotCells then
@@ -1093,6 +1354,9 @@ begin
     colSeen.Free;
     sums.Free;
     spelt.Free;
+    refNames.Free;
+    calc.Free;
+    scratch.Free;
   end;
 end;
 

@@ -977,6 +977,8 @@ begin
     for k := 0 to High(book[i].Layout.Pivots) do
     begin
       d := book[i].Layout.Pivots[k];
+      { ODF has no calculated fields: such a table is left as its cells }
+      if PivotUsesCalcs(d) then Continue;
       src := book.ById(d.SourceSheet);
       if src = nil then Continue;
       Inc(n);

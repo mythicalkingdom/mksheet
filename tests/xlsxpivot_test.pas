@@ -234,6 +234,89 @@ var
 var
   i, n: Integer;
   pd: TPivotDef;
+{ calculated fields: a formula on the totals of other columns }
+procedure Calculated;
+var
+  book, back: TWorkbook;
+  live: TCalc;
+  data, out_: TSheet;
+  d, e: TPivotDef;
+  g, h: TPivotGrid;
+  names: TStringArray;
+
+  procedure Row(r: Integer; const region: string; qty, price: Double);
+  begin
+    data.Put(r, 1, '''' + region);
+    data.Put(r, 2, NumToRaw(qty));
+    data.Put(r, 3, NumToRaw(price));
+  end;
+
+  function Near(const c: TPivotCell; x: Double): Boolean;
+  begin
+    Result := (c.Kind = pcNumber) and (Abs(c.Num - x) < 1e-9);
+  end;
+
+begin
+  book := TWorkbook.Create;
+  data := book.Add('Data');
+  out_ := book.Add('Out');
+  data.Put(1, 1, '''Region'); data.Put(1, 2, '''Qty'); data.Put(1, 3, '''Unit Price');
+  Row(2, 'North', 2, 10); Row(3, 'North', 3, 20); Row(4, 'South', 4, 5); Row(5, 'East', 0, 7);
+  d := Default(TPivotDef);
+  d.Name := 'Calc'; d.SourceSheet := data.SheetId; d.SR1 := 1; d.SC1 := 1; d.SR2 := 5; d.SC2 := 3; d.R := 1; d.C := 1;
+  SetLength(d.RowFields, 1); d.RowFields[0] := 'Region';
+  SetLength(d.Calcs, 3);
+  d.Calcs[0].Name := 'Value'; d.Calcs[0].Formula := 'Qty*''Unit Price''';
+  d.Calcs[1].Name := 'Each'; d.Calcs[1].Formula := '''Unit Price''/Qty';
+  d.Calcs[2].Name := 'Taxed'; d.Calcs[2].Formula := 'Value*1.5';
+  SetLength(d.Values, 4);
+  d.Values[0].Field := 'Qty'; d.Values[1].Field := 'Value'; d.Values[2].Field := 'Each'; d.Values[3].Field := 'Taxed';
+  names := PivotFieldNames(data, 1, 1, 5, 3);
+  Check(PivotCalcCheck(book, d, names, 'Qty*2+Value') = '', 'a formula that names columns is taken');
+  Check(PivotCalcCheck(book, d, names, 'Nothing*2') <> '', 'and one that names something else is not');
+  Check(PivotCalcCheck(book, d, names, 'IF(Qty>1,Qty,0)') = '', 'functions are not taken for columns');
+  Check(PivotCompute(book, d, g) = '', 'calculated fields compute');
+  { East, North, South, then the grand total; the totals are of the columns first, then the formula }
+  Check(Near(g[1][1], 0) and Near(g[1][2], 0), 'nothing sold');
+  Check((g[1][3].Kind = pcText) and (g[1][3].Text = '#DIV/0!'), 'a division by nothing is said: ' + g[1][3].Text);
+  Check(Near(g[2][2], 5 * 30) and Near(g[2][3], 6) and Near(g[2][4], 225), 'the formula on the totals of a group');
+  Check(Near(g[4][2], 9 * 42), 'and on the grand totals, not the sum of the lines');
+  d.Sort := psLargest;
+  SetLength(d.Values, 1); d.Values[0].Field := 'Value';
+  Check((PivotCompute(book, d, h) = '') and (h[1][0].Text = 'North') and Near(h[1][1], 150), 'ordered by a calculated value');
+  d.Sort := psLabel;
+  SetLength(d.Values, 4);
+  d.Values[0].Field := 'Qty'; d.Values[1].Field := 'Value'; d.Values[2].Field := 'Each'; d.Values[3].Field := 'Taxed';
+  Check(PivotWrite(out_, d, g) = '', 'written to the sheet');
+  SetLength(out_.Layout.Pivots, 1); out_.Layout.Pivots[0] := d;
+  { working one out leaves the workbook's own calculator following changes }
+  live := TCalc.CreateBook(book);
+  data.Put(2, 10, '=B2*2');
+  live.RecalcChanged;
+  PivotCompute(book, d, h);
+  PivotCalcCheck(book, d, names, 'Qty*2');
+  data.Put(2, 2, '7');
+  live.RecalcChanged;
+  Check(data.Find(2, 10).Val.Num = 14, 'formulas still follow their cells');
+  data.Put(2, 2, '2');
+  live.RecalcChanged;
+  data.Put(2, 10, '');
+  live.Free;
+  SaveXlsx(book, dir + 'mkcalc-calcs.xlsx');
+  back := TWorkbook.Create;
+  back.Add('x');
+  LoadXlsx(back, dir + 'mkcalc-calcs.xlsx');
+  Check(Length(back[1].Layout.Pivots) = 1, 'read back as a pivot table');
+  if Length(back[1].Layout.Pivots) = 1 then
+  begin
+    e := back[1].Layout.Pivots[0];
+    Check((Length(e.Calcs) = 3) and (Length(e.Values) = 4), 'with its calculated fields');
+    Check((PivotCompute(back, e, h) = '') and Near(h[2][2], 150) and Near(h[2][4], 225), 'that give the same figures');
+  end;
+  back.Free;
+  book.Free;
+end;
+
 begin
   MaxCol := HardMaxCol; MaxRow := HardMaxRow; FormulaDialect := fdOpen;
   if ParamCount > 0 then dir := IncludeTrailingPathDelimiter(ParamStr(1))
@@ -271,6 +354,7 @@ begin
     Check(RunCommand('/usr/bin/soffice', ['--headless', '--convert-to', 'xlsx', '--outdir', lo, dir + 'mkcalc-pivot.xlsx'], o), 'LibreOffice opens it');
     Compare(lo + 'mkcalc-pivot.xlsx', 'LibreOffice', False);
   end;
+  Calculated;
   WriteLn(total - fails, '/', total, ' checks passed');
   if fails > 0 then Halt(1);
 end.

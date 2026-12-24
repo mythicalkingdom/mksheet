@@ -157,12 +157,17 @@ type
     Op: TPivotOp;
     A, B: string;                           { B: the upper end of between }
   end;
+  { a value worked out from the totals of other columns: its name and formula, the columns named in it }
+  TPivotCalc = record
+    Name, Formula: string;
+  end;
   TPivotDef = record
     Name: string;
     SourceSheet, SR1, SC1, SR2, SC2: Integer;   { SourceSheet 0: the block is gone }
     R, C, Rows, Cols: Integer;
     RowFields, ColFields: array of string;
     Values: array of TPivotValue;
+    Calcs: array of TPivotCalc;             { a value whose Field is one of these is worked out }
     Filters: array of TPivotFilter;
     Conds: array of TPivotCond;
     Sort: TPivotSort;

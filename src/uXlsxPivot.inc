@@ -337,6 +337,7 @@ end;
 { the cache (which fields there are, and the items of those the table is arranged by) and the table itself }
 procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string);
 var
+  calcFrom: Integer;
   k: Integer;
   src: TSheet;
   names: TStringArray;
@@ -671,6 +672,10 @@ begin
       if lastDay[i] < firstDay[i] then firstDay[i] := lastDay[i];
     end;
   end;
+  { the calculated fields come last }
+  calcFrom := Length(keys);
+  SetLength(keys, calcFrom + Length(def.Calcs));
+  for i := 0 to High(def.Calcs) do keys[calcFrom + i] := def.Calcs[i].Name;
   SetLength(items, Length(names));
   o := TStringStream.Create('');
   titles := TStringList.Create;
@@ -692,7 +697,7 @@ begin
       begin
         { dates that are grouped }
         parent := -1;
-        for n := High(names) + 1 to High(keys) do
+        for n := High(names) + 1 to calcFrom - 1 do
           if (baseOf[n] = i) and (parent < 0) then parent := n;
         { a column with empty cells says so, or Excel drops the grouping }
         blank := False;
@@ -737,7 +742,7 @@ begin
       else o.WriteString('<sharedItems/>');
       o.WriteString('</cacheField>');
     end;
-    for i := High(names) + 1 to High(keys) do
+    for i := High(names) + 1 to calcFrom - 1 do
     begin
       if PivotPart(keys[i]) = ppYear then derived := 'Years' else derived := 'Quarters';
       for j := 0 to High(names) do
@@ -748,6 +753,9 @@ begin
       o.WriteString('<cacheField name="' + XmlEsc(derived) + '" numFmtId="0" databaseField="0">' +
         GroupXml(baseOf[i], PivotPart(keys[i]), -1) + '</cacheField>');
     end;
+    for i := 0 to High(def.Calcs) do
+      o.WriteString('<cacheField name="' + XmlEsc(def.Calcs[i].Name) + '" numFmtId="0" formula="' +
+        XmlEsc(OpenToExcelFormula(def.Calcs[i].Formula)) + '" databaseField="0"/>');
     o.WriteString('</cacheFields></pivotCacheDefinition>');
     cacheXml := o.DataString;
     o.Size := 0;
@@ -775,9 +783,15 @@ begin
       else if InList(def.ColFields, keys[i]) then axis := 'axisCol'
       else if (i <= High(names)) and (keys[i] = names[i]) and (FilterOf(names[i]) >= 0) then axis := 'axisPage';
       isData := False;
-      if i <= High(names) then
-        for j := 0 to nv - 1 do isData := isData or SameText(def.Values[j].Field, names[i]);
+      if (i <= High(names)) or (i >= calcFrom) then
+        for j := 0 to nv - 1 do isData := isData or SameText(def.Values[j].Field, keys[i]) or ((i <= High(names)) and SameText(def.Values[j].Field, names[i]));
       o.WriteString('<pivotField');
+      if i >= calcFrom then
+      begin
+        if isData then o.WriteString(' dataField="1"');
+        o.WriteString(' compact="0" outline="0" showAll="0" dragToRow="0" dragToCol="0" dragToPage="0" defaultSubtotal="0"/>');
+        Continue;
+      end;
       if axis <> '' then o.WriteString(' axis="' + axis + '"');
       if isData then o.WriteString(' dataField="1"');
       o.WriteString(' compact="0" outline="0" showAll="0"');
@@ -962,6 +976,7 @@ begin
   root := pt.DocumentElement;
   src := Child(cache.DocumentElement, 'cacheSource');
   if (src = nil) or (Attr(src, 'type') <> 'worksheet') then exit('data from outside the workbook');
+  if Child(cache.DocumentElement, 'calculatedItems') <> nil then exit('calculated items');
   e := Child(src, 'worksheetSource');
   if (e = nil) or (Attr(e, 'r:id') <> '') then exit('data from another file');
   sname := Attr(e, 'sheet');
@@ -1014,7 +1029,15 @@ begin
     for i := 0 to fields.Count - 1 do
     begin
       e := TDOMNode(fields[i]);
-      if i < ncols then
+      if Attr(e, 'formula') <> '' then
+      begin
+        { a calculated field: a value only }
+        ours[i] := Attr(e, 'name');
+        SetLength(def.Calcs, Length(def.Calcs) + 1);
+        def.Calcs[High(def.Calcs)].Name := ours[i];
+        def.Calcs[High(def.Calcs)].Formula := ExcelToOpenFormula(Attr(e, 'formula'));
+      end
+      else if i < ncols then
       begin
         if CachePart(e) in [ppDays, ppRange] then ours[i] := SpannedField(ours[i], e)
         else if CachePart(e) <> ppNone then ours[i] := PivotGrouped(ours[i], CachePart(e));
@@ -1036,7 +1059,7 @@ begin
     begin
       e := TDOMNode(list[i]);
       x := StrToIntDef(Attr(e, 'fld'), -1);
-      if (x < 0) or (x >= ncols) then exit('a calculated field');
+      if (x < 0) or (x > High(ours)) or ((x >= ncols) and (PivotCalcIndex(def, ours[x]) < 0)) then exit('a value of an unknown field');
       s := Attr(e, 'showDataAs');
       if s = 'percentOfTotal' then def.Values[i].Show := shOfTotal
       else if s = 'percentOfRow' then def.Values[i].Show := shOfRow
