@@ -341,6 +341,11 @@ type
     procedure SetGroupLevel(isRow: Boolean; i, level: Integer);
     function Grouped(isRow: Boolean): TIntArray;          { the lines with a level, ascending }
     procedure ClearLevels;
+    { a grouped line that line "at" is, or sums; 0 when there is none }
+    function GroupAt(isRow: Boolean; at: Integer): Integer;
+    { the first and last line of the group of a grouped line (those around it at its depth or deeper) }
+    procedure GroupSpan(isRow: Boolean; at: Integer; out first, last: Integer);
+    procedure SetFolded(isRow: Boolean; at: Integer; fold: Boolean);
     function IsProtected: Boolean;
     function ColHidden(c: Integer): Boolean;
     procedure SetColHidden(c: Integer; hide: Boolean);
@@ -1843,6 +1848,41 @@ procedure TSheetLayout.ClearLevels;
 begin
   FOutRows.Clear;
   FOutCols.Clear;
+end;
+
+function TSheetLayout.GroupAt(isRow: Boolean; at: Integer): Integer;
+var
+  above: Boolean;
+  j: Integer;
+begin
+  if isRow then above := SummaryAbove else above := SummaryLeft;
+  if above then j := at + 1 else j := at - 1;
+  if (j >= 1) and (GroupLevel(isRow, j) > GroupLevel(isRow, at)) then exit(j);
+  if GroupLevel(isRow, at) > 0 then exit(at);
+  Result := 0;
+end;
+
+procedure TSheetLayout.GroupSpan(isRow: Boolean; at: Integer; out first, last: Integer);
+var
+  d, limit: Integer;
+begin
+  d := GroupLevel(isRow, at);
+  first := at;
+  last := at;
+  if d = 0 then exit;
+  if isRow then limit := MaxRow else limit := MaxCol;
+  while (first > 1) and (GroupLevel(isRow, first - 1) >= d) do Dec(first);
+  while (last < limit) and (GroupLevel(isRow, last + 1) >= d) do Inc(last);
+end;
+
+procedure TSheetLayout.SetFolded(isRow: Boolean; at: Integer; fold: Boolean);
+var
+  i, a, b: Integer;
+begin
+  if GroupLevel(isRow, at) = 0 then exit;
+  GroupSpan(isRow, at, a, b);
+  for i := a to b do
+    if isRow then SetRowHidden(i, fold) else SetColHidden(i, fold);
 end;
 
 function TSheetLayout.IsProtected: Boolean;

@@ -1,7 +1,7 @@
 program keep_test;
 { tab colours, grouped rows and columns, sheet protection: kept through a save and a load, and moved with their lines }
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, uSheet, uWorkbook, uCalc, uFormula, uStyles, uXlsx, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib;
+uses SysUtils, Classes, uSheet, uWorkbook, uCalc, uFormula, uStyles, uXlsx, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib, uProtect;
 
 var
   total, bad: Integer;
@@ -54,6 +54,15 @@ begin
   Check((lay.GroupLevel(True, 4) = 1) and (lay.GroupLevel(True, 5) = 2), 'a row put inside a group joins it');
   lay.DeleteLines(True, 3, 5);
   Check((lay.GroupLevel(True, 3) = 1) and (lay.GroupLevel(True, 4) = 0), 'deleted rows take their groups with them');
+  { a password: as Excel keeps it, both ways }
+  fn := MakeProtection('secret');
+  Check(HasPassword(fn) and CheckPassword(fn, 'secret') and not CheckPassword(fn, 'Secret'), 'a password');
+  Check(CheckPassword(' password="83AF" sheet="1"', 'password') and not CheckPassword(' password="83AF"', 'x'), 'the old kind');
+  Check(not HasPassword(MakeProtection('')), 'none');
+  { made with Python's hashlib the way the file format describes it }
+  Check(CheckPassword(' algorithmName="SHA-512" hashValue="'
+    + 'OWeITFrS5ccaErQTIJlLhxru1noZM+E6S8z7gsxMN3MNBqkhUErXSRwN688kzYUESWwGqvy3vHFQm/kw4ydKnw==" saltValue="AAECAwQFBgcICQoLDA0ODw==" spinCount="100" sheet="1"',
+    'pass'), 'a hash made elsewhere');
   WriteLn(total - bad, '/', total, ' checks passed');
   if bad > 0 then Halt(1);
 end.
