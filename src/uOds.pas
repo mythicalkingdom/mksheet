@@ -346,6 +346,9 @@ end;
 
 function OdsSheetRef(const sheet: string): string; forward;
 function OdsAddr(const sheet: string; r, c: Integer): string; forward;
+function ParseOdsRange(book: TWorkbook; host: TSheet; const s: string): TChartRef; forward;
+function Attr(n: TDOMNode; const name: string): string; forward;
+function SparkOdsXml(book: TWorkbook; sh: TSheet): string; forward;
 
 { ---- conditional formats (as LibreOffice writes them: a style for the look and a condition text) ---- }
 
@@ -1682,6 +1685,7 @@ begin
 end;
 
 {$I uOdsChart.inc}
+{$I uOdsSpark.inc}
 
 { objects gets the content of each chart's object, in the order of their numbers }
 { table:print-ranges: the areas, divided by spaces }
@@ -2075,6 +2079,7 @@ begin
     { a column's style reaches only the cells that are listed, so list them to the foot of the sheet }
     if (Length(lay.StyledLines(False)) > 0) and (lastRow < MaxRow) then PutString(m, EmptyRows(MaxRow - lastRow));
     PutString(m, CondFormatsXml(sh, name));
+    PutString(m, SparkOdsXml(book, sh));
     PutString(m, Wrapped(NamesXml(book, sh, name, True)));
     PutString(m, '</table:table>'#10);
   finally
@@ -4469,6 +4474,7 @@ begin
       ReadNames(book, book[i], TDOMNode(tables[i]).FindNode('table:named-expressions'));
     for i := 0 to tables.Count - 1 do begin
         ReadConds(book[i], TDOMNode(tables[i]));
+        ReadOdsSparks(book, book[i], TDOMNode(tables[i]));
         ReadHelperRuns(book[i], Attr(TDOMNode(tables[i]), 'mk:helpers'));
         ReadValidationsJson(book[i], Attr(TDOMNode(tables[i]), 'mk:validations'));
       end;

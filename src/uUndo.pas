@@ -65,6 +65,7 @@ type
     FVals: array of TValRule;
     FNotes: array of TNote;
     FKept: TKeptItems;
+    FSparks: TSparklineArray;
     FCharts: TChartDefArray;
     FChartsOnly: Boolean;
     FLayoutOnly: Boolean;
@@ -343,6 +344,7 @@ begin
   SetLength(FNotes, lay.NoteCount);
   for i := 0 to lay.NoteCount - 1 do FNotes[i] := lay.NoteItem(i);
   FKept := Copy(lay.Kept);
+  FSparks := lay.SparkList;
   names := TStringList.Create;
   try
     sh.NameList(names);
@@ -410,6 +412,7 @@ begin
   end;
   for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
   lay.Kept := Copy(FKept);
+  lay.SetSparkList(FSparks);
   sh.ClearNames;
   for i := 0 to High(FNames) do sh.SetName(FNames[i].Name, FNames[i].Rng);
 end;

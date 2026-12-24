@@ -697,6 +697,8 @@ function AutoFilterXml(sh: TSheet): string; forward;
 function CommentsXml(sh: TSheet): string; forward;
 function LinksXml(book: TWorkbook; sh: TSheet; var rels: string): string; forward;
 function TableXml(book: TWorkbook; sh: TSheet; const d: TTableDef; id: Integer): string; forward;
+function SparkXml(book: TWorkbook; sh: TSheet): string; forward;
+procedure ReadSparks(book: TWorkbook; sh: TSheet; doc: TXMLDocument); forward;
 function TablePartsXml(lay: TSheetLayout): string; forward;
 function FilterColumnXml(colId: Integer; const value: string): string; forward;
 function ReadFilterColumn(node: TDOMNode; out value: string): Boolean; forward;
@@ -969,7 +971,7 @@ begin
       BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575);
     if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
     if lay.NoteCount > 0 then Result := Result + '<legacyDrawing r:id="rId3"/>';
-    Result := Result + TablePartsXml(lay) + '</worksheet>'#10;
+    Result := Result + TablePartsXml(lay) + SparkXml(book, sh) + '</worksheet>'#10;
     k := 0;
     if k = 1 then;
   finally
@@ -2105,6 +2107,7 @@ end;
 
 {$I uXlsxKept.inc}
 {$I uXlsxTables.inc}
+{$I uXlsxSpark.inc}
 {$I uXlsxPivot.inc}
 
 { what else the file holds that is not read }
@@ -2377,6 +2380,7 @@ begin
         srels := PartRels(sink, targets[i]);
         ReadLinks(book, book[i], shdoc, srels, leftOut);
         ReadTables(book[i], sink, srels, leftOut);
+        ReadSparks(book, book[i], shdoc);
         ReadPictures(book[i], sink, targets[i], shdoc, srels, media, leftOut);
         ReadComments(book[i], sink, targets[i]);
       finally

@@ -256,6 +256,19 @@ type
   end;
   TChartDefArray = array of TChartDef;
 
+  { a sparkline: a tiny chart of a row or column of numbers, drawn in a cell behind what the cell holds }
+  TSparkMark = (smMarkers, smHigh, smLow, smFirst, smLast, smNegative);
+  TSparkMarks = set of TSparkMark;
+  TSparkKind = (spLine, spColumn, spWinLoss);
+  TSparkline = record
+    Row, Col: Integer;
+    Data: TChartRef;
+    Kind: TSparkKind;
+    Color, MarkColor: Integer;   { $RRGGBB; MarkColor: of the marked and the negative points }
+    Marks: TSparkMarks;
+  end;
+  TSparklineArray = array of TSparkline;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;
@@ -277,8 +290,10 @@ type
     FQueries: array of TQueryDef;
     FRuns: THelperRunArray;
     FCharts: array of TChartDef;
+    FSparks: TSparklineArray;
     FOwnTable: Boolean;
     procedure RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapSparks(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -404,6 +419,16 @@ type
     function RunAt(r, c: Integer): Integer;
     { charts of this sheet, in drawing order (the last on top); their corner cells move with rows and columns.  Every chart
       given out or taken in is a copy of its own }
+    function SparkList: TSparklineArray;
+    procedure SetSparkList(const list: TSparklineArray);
+    function SparkCount: Integer;
+    function Spark(i: Integer): TSparkline;
+    { the sparkline of a cell, or -1 }
+    function SparkAt(r, c: Integer): Integer;
+    { takes the place of one already in the cell }
+    procedure AddSpark(const d: TSparkline);
+    { those of the block go; how many went }
+    function RemoveSparks(r1, c1, r2, c2: Integer): Integer;
     function ChartCount: Integer;
     function Chart(i: Integer): TChartDef;
     function ChartList: TChartDefArray;
@@ -632,6 +657,7 @@ begin
   FRuns := Copy(src.FRuns);
   SetLength(FCharts, Length(src.FCharts));
   for i := 0 to High(FCharts) do FCharts[i] := CopyChart(src.FCharts[i]);
+  FSparks := Copy(src.FSparks);
   Kept := Copy(src.Kept);
   Pivots := Copy(src.Pivots);
   FreezeRows := src.FreezeRows;
@@ -682,6 +708,7 @@ begin
   SetLength(FQueries, 0);
   SetLength(FRuns, 0);
   SetLength(FCharts, 0);
+  FSparks := nil;
   Kept := nil;
   CodeName := '';
   Visibility := svShown;
@@ -1268,6 +1295,91 @@ begin
   end;
 end;
 
+function TSheetLayout.SparkList: TSparklineArray;
+begin
+  Result := Copy(FSparks);
+end;
+
+procedure TSheetLayout.SetSparkList(const list: TSparklineArray);
+begin
+  FSparks := Copy(list);
+end;
+
+function TSheetLayout.SparkCount: Integer;
+begin
+  Result := Length(FSparks);
+end;
+
+function TSheetLayout.Spark(i: Integer): TSparkline;
+begin
+  Result := FSparks[i];
+end;
+
+function TSheetLayout.SparkAt(r, c: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FSparks) do
+    if (FSparks[i].Row = r) and (FSparks[i].Col = c) then exit(i);
+  Result := -1;
+end;
+
+procedure TSheetLayout.AddSpark(const d: TSparkline);
+var
+  i: Integer;
+begin
+  i := SparkAt(d.Row, d.Col);
+  if i < 0 then
+  begin
+    i := Length(FSparks);
+    SetLength(FSparks, i + 1);
+  end;
+  FSparks[i] := d;
+end;
+
+function TSheetLayout.RemoveSparks(r1, c1, r2, c2: Integer): Integer;
+var
+  i, n: Integer;
+begin
+  n := 0;
+  for i := 0 to High(FSparks) do
+    if (FSparks[i].Row < r1) or (FSparks[i].Row > r2) or (FSparks[i].Col < c1) or (FSparks[i].Col > c2) then
+    begin
+      FSparks[n] := FSparks[i];
+      Inc(n);
+    end;
+  Result := Length(FSparks) - n;
+  SetLength(FSparks, n);
+end;
+
+{ a sparkline moves with its cell, and goes with it }
+procedure TSheetLayout.RemapSparks(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, n, v: Integer;
+  moved: TSparklineArray;
+begin
+  moved := Copy(FSparks);
+  n := 0;
+  for i := 0 to High(moved) do
+  begin
+    if isRow then v := moved[i].Row else v := moved[i].Col;
+    if not del then
+    begin
+      if v >= at then Inc(v, count);
+    end
+    else
+    begin
+      if (v >= at) and (v <= last) then continue;
+      if v > last then Dec(v, count);
+    end;
+    if isRow then moved[i].Row := v else moved[i].Col := v;
+    moved[n] := moved[i];
+    Inc(n);
+  end;
+  SetLength(moved, n);
+  FSparks := moved;
+end;
+
 function TSheetLayout.ChartCount: Integer;
 begin
   Result := Length(FCharts);
@@ -1379,6 +1491,11 @@ begin
       Shift(FCharts[i].Series[j].XValues);
       Shift(FCharts[i].Series[j].Sizes);
     end;
+  end;
+  if FSparks <> nil then
+  begin
+    FSparks := Copy(FSparks);
+    for i := 0 to High(FSparks) do Shift(FSparks[i].Data);
   end;
 end;
 
@@ -1983,6 +2100,7 @@ begin
   RemapPivots(isRow, at, count, False, 0);
   RemapQueries(isRow, at, count, False, 0);
   RemapRuns(isRow, at, count, False, 0);
+  RemapSparks(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
   RemapPrint(isRow, at, count, False, 0);
   if isRow then
@@ -2027,6 +2145,7 @@ begin
   RemapPivots(isRow, first, n, True, last);
   RemapQueries(isRow, first, n, True, last);
   RemapRuns(isRow, first, n, True, last);
+  RemapSparks(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);
   RemapPrint(isRow, first, n, True, last);
   if isRow then RemapBreaks(RowBreaks, first, last) else RemapBreaks(ColBreaks, first, last);
