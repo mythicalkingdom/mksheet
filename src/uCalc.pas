@@ -53,6 +53,7 @@ type
     function ResolveName(sheet, row, col: Integer; const name: string; out onSheet, r1, c1, r2, c2: Integer): Boolean;
     function NamedOf(sheet: Integer; const name: string): TFormula;
     procedure RunNatural(full: Boolean);
+    function CalcSetting(const name: string): string;
     procedure RunData;
     procedure RunSweeps;
   public
@@ -731,12 +732,34 @@ begin
   Result := (Int64(sheet) shl 40) or (Int64(r) shl 16) or c;
 end;
 
+{ an attribute of the calculation settings an Excel workbook came with, '' when it has none }
+function TCalc.CalcSetting(const name: string): string;
+var
+  i, j: Integer;
+  s: string;
+begin
+  Result := '';
+  s := FBook.XlCalc;
+  i := Pos(' ' + name + '="', s);
+  if i = 0 then exit;
+  Inc(i, Length(name) + 3);
+  j := i;
+  while (j <= Length(s)) and (s[j] <> '"') do Inc(j);
+  Result := Copy(s, i, j - i);
+end;
+
 { Natural order: only the cells that can be affected are calculated, in the order of their
   dependencies, without recursion (a chain a million cells long is fine).  Cells that are part of
   a circle, or depend on one, are calculated afterwards the old way (on demand, noticing the
   circle), as often as the iteration count says.  full: every formula, not only what changed. }
 procedure TCalc.RunNatural(full: Boolean);
 var
+  turns: Integer;
+  dots: TFormatSettings;
+  enough: Double;
+  moved: Boolean;
+  before: array of TValue;
+  order: TStringList;
   all, cellList, sheetList, rest: TList;
   col: TCollect;
   keys, work, deps, changed: TKeyList;
@@ -955,13 +978,68 @@ begin
       if not done[i] then rest.Add(Pointer(PtrInt(i)));
     if rest.Count > 0 then
     begin
-      for it := 1 to FSheet.Iterations do
+      turns := FSheet.Iterations;
+      enough := -1;                     { a count of our own: all of them are made }
+      { a workbook from Excel that allows circles goes round until nothing moves by more than it says }
+      if (FBook <> nil) and ((CalcSetting('iterate') = '1') or (CalcSetting('iterate') = 'true')) then
       begin
-        if it > 1 then
-          for i := 0 to rest.Count - 1 do TCell(cellList[PtrInt(rest[i])]).Dirty := True;
-        for i := 0 to rest.Count - 1 do
-          Evaluate(TSheet(sheetList[PtrInt(rest[i])]), TCell(cellList[PtrInt(rest[i])]));
+        turns := StrToIntDef(CalcSetting('iterateCount'), 100);
+        dots := DefaultFormatSettings;
+        dots.DecimalSeparator := '.';
+        if not TryStrToFloat(CalcSetting('iterateDelta'), enough, dots) then enough := 0.001;
       end;
+      SetLength(before, rest.Count);
+      if enough >= 0 then
+      begin
+        { as Excel goes round: sheet by sheet, row by row, each from what the others hold now.  Working them out as they
+          are asked for would let a division by nothing on the first turn stay in the circle for good }
+        order := TStringList.Create;
+        for i := 0 to rest.Count - 1 do
+          with TCell(cellList[PtrInt(rest[i])]) do
+          begin
+            order.AddObject(Format('%.5d %.8d %.6d', [FBook.IndexOf(TSheet(sheetList[PtrInt(rest[i])])), Row, Col]),
+              TObject(rest[i]));
+            Dirty := False;
+          end;
+        order.Sort;
+        for i := 0 to rest.Count - 1 do rest[i] := Pointer(order.Objects[i]);
+        order.Free;
+      end;
+      for it := 1 to turns do
+      begin
+        for i := 0 to rest.Count - 1 do before[i] := TCell(cellList[PtrInt(rest[i])]).Val;
+        if enough >= 0 then
+          for i := 0 to rest.Count - 1 do
+          begin
+            src.Home := TSheet(sheetList[PtrInt(rest[i])]);
+            src.Active := 0;
+            src.AtRow := TCell(cellList[PtrInt(rest[i])]).Row;
+            src.AtCol := TCell(cellList[PtrInt(rest[i])]).Col;
+            TCell(cellList[PtrInt(rest[i])]).Val := TCell(cellList[PtrInt(rest[i])]).Formula.Eval(src);
+          end
+        else
+        begin
+          if it > 1 then
+            for i := 0 to rest.Count - 1 do TCell(cellList[PtrInt(rest[i])]).Dirty := True;
+          for i := 0 to rest.Count - 1 do
+            Evaluate(TSheet(sheetList[PtrInt(rest[i])]), TCell(cellList[PtrInt(rest[i])]));
+        end;
+        if (enough >= 0) and (it > 1) then
+        begin
+          moved := False;
+          for i := 0 to rest.Count - 1 do
+            with TCell(cellList[PtrInt(rest[i])]).Val do
+              if (Kind <> before[i].Kind) or ((Kind = vkNum) and (Abs(Num - before[i].Num) > enough)) or
+                ((Kind = vkStr) and (Str <> before[i].Str)) then
+              begin
+                moved := True;
+                break;
+              end;
+          if not moved then break;
+        end;
+      end;
+      src.Home := FSheet;
+      src.Active := 0;
     end;
     for i := 0 to m - 1 do TCell(cellList[i]).Dirty := False;
   finally

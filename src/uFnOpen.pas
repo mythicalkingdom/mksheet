@@ -779,15 +779,42 @@ end;
 { the position (0-based) of key in a list of values; sorted: the last one that is not greater }
 function FindIn(const v: array of TValue; first, step, n: Integer; const key: TValue; sorted: Boolean): Integer;
 var
-  i: Integer;
+  i, lo, hi, mid, count: Integer;
+  alike: array of Integer;
 begin
   Result := -1;
   if sorted then
   begin
+    { by halving, as Excel does: a list with something out of place near an end (a total above the names, say) is then
+      still searched as its maker saw it.  Only entries of the key's own kind take part }
+    SetLength(alike, n);
+    count := 0;
     for i := 0 to n - 1 do
-      if v[first + i * step].IsEmpty then continue
-      else if Less(key, v[first + i * step]) then break
-      else if (v[first + i * step].Kind = key.Kind) then Result := i;
+      if not v[first + i * step].IsEmpty and (v[first + i * step].Kind = key.Kind) then
+      begin
+        alike[count] := i;
+        Inc(count);
+      end;
+    lo := 0;
+    hi := count - 1;
+    while lo <= hi do
+    begin
+      mid := (lo + hi) div 2;
+      if Less(key, v[first + alike[mid] * step]) then hi := mid - 1
+      else if not Less(v[first + alike[mid] * step], key) then
+      begin
+        { met it: the last of the run of equals, and no more halving (whatever lies further on) }
+        while (mid + 1 < count) and not Less(key, v[first + alike[mid + 1] * step]) and
+          not Less(v[first + alike[mid + 1] * step], key) do Inc(mid);
+        Result := alike[mid];
+        break;
+      end
+      else
+      begin
+        Result := alike[mid];
+        lo := mid + 1;
+      end;
+    end;
   end
   else
     for i := 0 to n - 1 do

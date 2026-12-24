@@ -69,7 +69,7 @@ end;
 
 procedure TOParser.SkipWs;
 begin
-  while (P <= Length(S)) and (S[P] = ' ') do Inc(P);
+  while (P <= Length(S)) and (S[P] in [' ', #9, #10, #13]) do Inc(P);
 end;
 
 function TOParser.Peek: Char;
@@ -397,7 +397,7 @@ begin
   q := P;
   while (q <= Length(S)) and (UpCase(S[q]) in ['A'..'Z', '0'..'9', '_', '.']) do Inc(q);
   id := UpperCase(Copy(S, P, q - P));
-  while (q <= Length(S)) and (S[q] = ' ') do Inc(q);
+  while (q <= Length(S)) and (S[q] in [' ', #9, #10, #13]) do Inc(q);
   if (id <> '') and (q <= Length(S)) and (S[q] = '(') and (S[start] <> '$') then
   begin
     P := q;

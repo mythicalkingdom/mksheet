@@ -2208,8 +2208,11 @@ begin
   sh.Layout.SetScenarioList(list);
 end;
 
-procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray; var unread: Integer);
+procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray; var unread: Integer; goRound: Boolean);
 var
+  was: string;
+  worth: Double;
+  dots: TFormatSettings;
   dt: TDataTable;
   root, sd, row, cell, f, v, n, pane: TDOMNode;
   ref, t, ftext, vtext, fType, si, raw, cached: string;
@@ -2441,6 +2444,24 @@ begin
                   { not a formula we can read: keep what the file says it is worth }
                   Inc(unread);
                   if cached <> '' then sh.Put(rr, cc, cached);
+                end
+                { where circles are allowed, they go on from what the file says they were worth: there can be more
+                  than one set of values that satisfies them }
+                else if goRound and (Child(cell, 'v') <> nil) then
+                begin
+                  was := UTF8Encode(Child(cell, 'v').TextContent);
+                  dots := DefaultFormatSettings;
+                  dots.DecimalSeparator := '.';
+                  with sh.Find(rr, cc) do
+                    if Attr(cell, 't') = 'str' then
+                    begin
+                      Val := Default(TValue); Val.Kind := vkStr; Val.Str := was;
+                    end
+                    else if ((Attr(cell, 't') = '') or (Attr(cell, 't') = 'n') or (Attr(cell, 't') = 'b')) and
+                      TryStrToFloat(was, worth, dots) then
+                    begin
+                      Val := Default(TValue); Val.Kind := vkNum; Val.Num := worth; Val.IsBool := Attr(cell, 't') = 'b';
+                    end;
                 end;
               end
               else if cached <> '' then
@@ -2913,7 +2934,8 @@ begin
       shdoc := ParseXml(sink.Get(targets[i]));
       try
         book[i].Layout.Clear;
-        ReadSheet(book[i], shdoc, strings, xf, unread);
+        ReadSheet(book[i], shdoc, strings, xf, unread,
+          (Pos(' iterate="1"', book.XlCalc) > 0) or (Pos(' iterate="true"', book.XlCalc) > 0));
         if Child(shdoc.DocumentElement, 'sheetPr') <> nil then
           book[i].Layout.CodeName := Attr(Child(shdoc.DocumentElement, 'sheetPr'), 'codeName');
         ReadSheetConds(book[i], shdoc, dxfs, leftOut);

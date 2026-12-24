@@ -924,11 +924,19 @@ begin
     { text compares with text; an empty cell counts as "" }
     if a.Kind = vkStr then s := a.Str
     else if a.IsEmpty then s := ''
-    else exit(False);
+    else s := #0;
     if b.Kind = vkStr then t := b.Str
     else if b.IsEmpty then t := ''
-    else exit(False);
-    cmp := CompareText(s, t);
+    else t := #0;
+    if (s <> #0) and (t <> #0) then cmp := CompareText(s, t)
+    else
+    begin
+      { one of them is a number.  As Excel and OpenFormula have it, a number comes before any text (and a truth
+        value after); the older way of writing formulas refuses to compare them }
+      if FormulaDialect <> fdOpen then exit(False);
+      if s = #0 then begin if a.IsBool then cmp := 1 else cmp := -1; end
+      else if b.IsBool then cmp := -1 else cmp := 1;
+    end;
   end
   else
   begin
@@ -2098,7 +2106,7 @@ end;
 
 procedure TParser.SkipWs;
 begin
-  while (P <= Length(S)) and (S[P] = ' ') do Inc(P);
+  while (P <= Length(S)) and (S[P] in [' ', #9, #10, #13]) do Inc(P);
 end;
 
 function TParser.Peek: Char;
