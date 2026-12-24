@@ -222,11 +222,33 @@ end;
 var
   b: TWorkbook;
   o, lo: string;
+var
+  i, n: Integer;
+  pd: TPivotDef;
 begin
   MaxCol := HardMaxCol; MaxRow := HardMaxRow; FormulaDialect := fdOpen;
   if ParamCount > 0 then dir := IncludeTrailingPathDelimiter(ParamStr(1))
   else dir := GetTempDir + 'xlsxpivot' + IntToStr(GetProcessID) + PathDelim;
   ForceDirectories(dir);
+  { values shown as shares come back that way }
+  b := Book;
+  for i := 0 to b.Count - 1 do
+    if Length(b[i].Layout.Pivots) > 0 then
+    begin
+      pd := b[i].Layout.Pivots[0];
+      pd.Values[0].Show := shOfTotal;
+      b[i].Layout.Pivots[0] := pd;
+    end;
+  SaveXlsx(b, dir + 'shares.xlsx');
+  b.Free;
+  b := TWorkbook.Create;
+  b.Add('x');
+  LoadXlsx(b, dir + 'shares.xlsx');
+  n := 0;
+  for i := 0 to b.Count - 1 do
+    if (Length(b[i].Layout.Pivots) > 0) and (b[i].Layout.Pivots[0].Values[0].Show = shOfTotal) then Inc(n);
+  Check(n > 0, 'shares of the total are kept');
+  b.Free;
   b := Book;
   SaveXlsx(b, dir + 'mkcalc-pivot.xlsx');
   b.Free;

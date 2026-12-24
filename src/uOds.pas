@@ -937,10 +937,25 @@ var
     if title = '' then Result := '' else Result := ' mk:title="' + XmlEsc(title) + '"';
   end;
 
-  function Field(const name, orientation, extra: string): string;
+  function Field(const name, orientation, extra: string; const inner: string = ''): string;
   begin
     Result := '<table:data-pilot-field table:source-field-name="' + XmlEsc(name) + '" table:orientation="' + orientation +
-      '" table:used-hierarchy="0"' + extra + '/>';
+      '" table:used-hierarchy="0"' + extra;
+    if inner = '' then Result := Result + '/>' else Result := Result + '>' + inner + '</table:data-pilot-field>';
+  end;
+
+  { a value shown as a share of a total }
+  function ShownAs(show: TPivotShow): string;
+  begin
+    case show of
+      shOfTotal: Result := 'total-percentage';
+      shOfRow: Result := 'row-percentage';
+      shOfColumn: Result := 'column-percentage';
+    else
+      exit('');
+    end;
+    Result := '<table:data-pilot-field-reference table:field-name="" table:member-type="named" table:member-name="" table:type="' +
+      Result + '"/>';
   end;
 
 begin
@@ -976,7 +991,8 @@ begin
       for j := 0 to High(d.RowFields) do Result := Result + Field(PivotBase(d.RowFields[j]), 'row', GroupAttr(d, d.RowFields[j]));
       for j := 0 to High(d.ColFields) do Result := Result + Field(PivotBase(d.ColFields[j]), 'column', GroupAttr(d, d.ColFields[j]));
       for j := 0 to High(d.Values) do
-        Result := Result + Field(d.Values[j].Field, 'data', ' table:function="' + OdsPivotFuncs[d.Values[j].Func] + '"' + TitleAttr(d.Values[j].Title));
+        Result := Result + Field(d.Values[j].Field, 'data', ' table:function="' + OdsPivotFuncs[d.Values[j].Func] + '"' + TitleAttr(d.Values[j].Title),
+          ShownAs(d.Values[j].Show));
       if Length(d.Values) > 1 then Result := Result + Field('', 'column', ' table:is-data-layout-field="true"');
       Result := Result + '</table:data-pilot-table>';
     end;
@@ -3267,6 +3283,7 @@ end;
 { the AutoFilter ranges of the workbook }
 procedure ReadPivotTables(book: TWorkbook; ss: TDOMNode);
 var
+  member: TDOMNode;
   cond: TPivotCond;
   op: TPivotOp;
   list, t, src, f, filt: TDOMNode;
@@ -3412,6 +3429,16 @@ begin
                 d.Values[n].Title := Attr(f, 'mk:title');
                 for func := Low(TPivotFunc) to High(TPivotFunc) do
                   if Attr(f, 'table:function') = OdsPivotFuncs[func] then d.Values[n].Func := func;
+                d.Values[n].Show := shPlain;
+                member := f.FirstChild;
+                while member <> nil do
+                begin
+                  if member.NodeName = 'table:data-pilot-field-reference' then
+                    if Attr(member, 'table:type') = 'total-percentage' then d.Values[n].Show := shOfTotal
+                    else if Attr(member, 'table:type') = 'row-percentage' then d.Values[n].Show := shOfRow
+                    else if Attr(member, 'table:type') = 'column-percentage' then d.Values[n].Show := shOfColumn;
+                  member := member.NextSibling;
+                end;
               end;
               Members(f, fn);
             end;

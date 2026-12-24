@@ -123,6 +123,20 @@ begin
   Check(s = '|Sum of Qty/Grand total|25/', 'no row field: ' + s);
   Make('Region', '', pfSum, '');
 
+  { shown as shares of a total }
+  Make('Region', 'Item', pfSum, '');
+  d.Values[0].Show := shOfTotal;
+  err := PivotCompute(b, d, g);
+  Check((err = '') and (Abs(g[2][1].Num - 6 / 25) < 1e-9) and (g[2][1].NumFmt = '0.00%') and (Abs(g[5][4].Num - 1) < 1e-9), 'of the grand total');
+  d.Values[0].Show := shOfRow;
+  err := PivotCompute(b, d, g);
+  Check((err = '') and (Abs(g[2][1].Num - 6 / 9) < 1e-9) and (Abs(g[2][4].Num - 1) < 1e-9), 'of the row');
+  d.Values[0].Show := shOfColumn;
+  err := PivotCompute(b, d, g);
+  Check((err = '') and (Abs(g[2][1].Num - 6 / 8) < 1e-9) and (Abs(g[5][1].Num - 1) < 1e-9), 'of the column');
+  d.Values[0].Show := shPlain;
+  Make('Region', '', pfSum, '');
+
   { order by total, and lines that come to nothing }
   Row(8, 'East', 'apple', 7); Row(9, 'East', 'pear', -7);
   d.SR2 := 9;
@@ -228,10 +242,14 @@ begin
   InsertRows(out_, 1, 2);
   Check((out_.Layout.Pivots[0].R = 3) and (out_.Layout.PivotAt(3, 1) = 0), 'the table moves with rows');
 
+  d := out_.Layout.Pivots[0];
+  d.Values[0].Show := shOfColumn;
+  out_.Layout.Pivots[0] := d;
   SaveOds(b, dir + 'p.ods');
   w := TWorkbook.Create; w.Add('x');
   LoadOds(w, dir + 'p.ods');
   Check(Length(w[1].Layout.Pivots) = 1, 'kept in .ods');
+  Check(w[1].Layout.Pivots[0].Values[0].Show = shOfColumn, 'with how its values are shown');
   if Length(w[1].Layout.Pivots) = 1 then
   begin
     left := w[1].Layout.Pivots[0];

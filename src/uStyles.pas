@@ -117,10 +117,13 @@ type
     and column fields.  The result is ordinary cells from (R, C); Rows and Cols are the block filled last (0: not yet).
     Fields are known by their headings, so that columns may be moved. }
   TPivotFunc = (pfSum, pfCount, pfAverage, pfMin, pfMax);
+  { how a value is shown: as it is, or as its share of the grand total, of its row's or of its column's total }
+  TPivotShow = (shPlain, shOfTotal, shOfRow, shOfColumn);
   TPivotValue = record
     Field: string;
     Func: TPivotFunc;
     Title: string;                          { a heading of one's own; '' for "Sum of ..." }
+    Show: TPivotShow;
   end;
   TPivotFilter = record
     Field: string;

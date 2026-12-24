@@ -665,18 +665,20 @@ var
     else PutText(r, c, s, bold);
   end;
 
-  procedure PutFigure(r, c: Integer; const rowKey, colKey: string; v: Integer; bold: Boolean);
+  { value v over the rows of rowKey in the column colKey; False when there is nothing }
+  function Figure(const rowKey, colKey: string; v: Integer; out x: Double): Boolean;
   var
     p: Integer;
     f: TFigures;
     func: TPivotFunc;
-    x: Double;
   begin
-    grid[r][c].Bold := bold;
+    x := 0;
+    Result := False;
     if not sums.Find(rowKey + #2 + colKey + #2 + IntToStr(v), p) then exit;
     f := figures[PtrInt(sums.Objects[p])];
     func := def.Values[v].Func;
     if (func in [pfAverage, pfMin, pfMax]) and (f.Numbers = 0) then exit;
+    Result := True;
     case func of
       pfSum: x := f.Sum;
       pfCount: x := f.Filled;
@@ -685,9 +687,30 @@ var
     else
       x := f.High;
     end;
+  end;
+
+  procedure PutFigure(r, c: Integer; const rowKey, colKey: string; v: Integer; bold: Boolean);
+  var
+    x, whole: Double;
+    found: Boolean;
+  begin
+    grid[r][c].Bold := bold;
+    if not Figure(rowKey, colKey, v, x) then exit;
+    if def.Values[v].Show <> shPlain then
+    begin
+      case def.Values[v].Show of
+        shOfTotal: found := Figure('', '*', v, whole);
+        shOfRow: found := Figure(rowKey, '*', v, whole);
+      else
+        found := Figure('', colKey, v, whole);
+      end;
+      if (not found) or (whole = 0) then exit;
+      x := x / whole;
+    end;
     grid[r][c].Kind := pcNumber;
     grid[r][c].Num := x;
-    if func <> pfCount then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, valCols[v]).NumFmt;
+    if def.Values[v].Show <> shPlain then grid[r][c].NumFmt := '0.00%'
+    else if def.Values[v].Func <> pfCount then grid[r][c].NumFmt := src.Layout.StyleOf(def.SR1 + 1, valCols[v]).NumFmt;
   end;
 
   { the first value over the rows of a group }

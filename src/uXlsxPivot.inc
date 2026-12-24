@@ -287,7 +287,10 @@ begin
       x := StrToIntDef(Attr(e, 'fld'), -1);
       if (x < 0) or (x >= ncols) then exit('a calculated field');
       s := Attr(e, 'showDataAs');
-      if (s <> '') and (s <> 'normal') then exit('values shown as percentages or differences');
+      if s = 'percentOfTotal' then def.Values[i].Show := shOfTotal
+      else if s = 'percentOfRow' then def.Values[i].Show := shOfRow
+      else if s = 'percentOfCol' then def.Values[i].Show := shOfColumn
+      else if (s <> '') and (s <> 'normal') then exit('values shown as differences, running totals or ranks');
       sub := Attr(e, 'subtotal');
       if sub = '' then sub := 'sum';
       func := pfSum;
@@ -973,6 +976,11 @@ begin
       titles.Add(s);
       o.WriteString('<dataField name="' + XmlEsc(s) + '" fld="' + IntToStr(Max(0, FieldAt(def.Values[j].Field))) + '"');
       if def.Values[j].Func <> pfSum then o.WriteString(' subtotal="' + PivotSubtotals[def.Values[j].Func] + '"');
+      case def.Values[j].Show of
+        shOfTotal: o.WriteString(' showDataAs="percentOfTotal" numFmtId="10"');
+        shOfRow: o.WriteString(' showDataAs="percentOfRow" numFmtId="10"');
+        shOfColumn: o.WriteString(' showDataAs="percentOfCol" numFmtId="10"');
+      end;
       o.WriteString(' baseField="0" baseItem="0"/>');
     end;
     o.WriteString('</dataFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showLastColumn="1"/>');
