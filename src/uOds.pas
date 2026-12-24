@@ -2101,7 +2101,7 @@ begin
   end;
 end;
 
-procedure SaveOds(book: TWorkbook; const fileName: string);
+procedure WriteOdsFile(book: TWorkbook; const fileName: string);
 var
   path, temp: string;
   mc, mm, mmime, ms: TMemoryStream;
@@ -2147,6 +2147,8 @@ begin
       ' office:version="1.2">'#10);
     PutString(mc, AutomaticStylesXml(book, names));
     PutString(mc, '<office:body><office:spreadsheet>'#10);
+    if book.Date1904 then
+      PutString(mc, '<table:calculation-settings><table:null-date table:date-value="1904-01-01"/></table:calculation-settings>'#10);
     PutString(mc, ValidationsXml(book));
     for i := 0 to book.Count - 1 do WriteSheet(mc, book, book[i], book.Names[i], names, i, objects);
     CacheTables(book, mc);
@@ -2216,6 +2218,20 @@ begin
     mmime.Free;
     ms.Free;
     mset.Free;
+  end;
+end;
+
+{ the dates of the workbook being written are counted its way, whichever one is in front }
+procedure SaveOds(book: TWorkbook; const fileName: string);
+var
+  old: TSheetDirectory;
+begin
+  old := SheetDirectory;
+  SheetDirectory := book;
+  try
+    WriteOdsFile(book, fileName);
+  finally
+    SheetDirectory := old;
   end;
 end;
 
@@ -4437,6 +4453,12 @@ begin
     ss := doc.DocumentElement.FindNode('office:body');
     if ss <> nil then ss := ss.FindNode('office:spreadsheet');
     if ss = nil then raise Exception.Create('Not an OpenDocument spreadsheet');
+    { dates counted from 1904: said before any date is read, as they are read into numbers }
+    book.Date1904 := False;
+    n := ss.FindNode('table:calculation-settings');
+    if n <> nil then n := n.FindNode('table:null-date');
+    if n <> nil then book.Date1904 := Copy(Attr(n, 'table:date-value'), 1, 4) = '1904';
+    book.Activate;
     if GValCells = nil then GValCells := TStringList.Create;
     ReadValidationDefs(ss);
     n := ss.FirstChild;

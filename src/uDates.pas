@@ -25,6 +25,7 @@ interface
 
 const
   MaxSerial = 73050;               { 31-Dec-2099 }
+  Days1904 = 1462;                 { day 0 of a workbook counting from 1904 (1-Jan-1904) in the usual count }
 
 type
   { /Worksheet Global Default Other International }
@@ -40,6 +41,15 @@ type
 
 var
   Intl: TIntl;
+  { does the workbook being worked on count its dates from 1904 (set by uFormula) }
+  DateIs1904: function: Boolean;
+  { above 0 while dates are those of a macro, which always counts from 1900 }
+  MacroDates: Integer;
+
+{ what is added to a number of the workbook to have it in the count from 1900: 0 or Days1904 }
+function DateShift: Integer;
+{ DateToSerial in the count from 1900 whatever the workbook does }
+function DateToSerial1900(y, m, d: Integer): Integer;
 
 procedure ResetIntl;
 
@@ -62,7 +72,13 @@ var
   dt: TDateTime;
   yy, mm, dd: Word;
 begin
-  Result := (serial >= 1) and (serial <= MaxSerial);
+  if DateShift > 0 then
+  begin
+    Result := (serial >= 0) and (serial <= MaxSerial - Days1904);
+    serial := serial + Days1904;
+  end
+  else
+    Result := (serial >= 1) and (serial <= MaxSerial);
   y := 0; m := 0; d := 0;
   if not Result then exit;
   if serial = 60 then
@@ -75,7 +91,23 @@ begin
   y := yy; m := mm; d := dd;
 end;
 
+function DateShift: Integer;
+begin
+  if (MacroDates = 0) and Assigned(DateIs1904) and DateIs1904() then Result := Days1904 else Result := 0;
+end;
+
+{ (0 also stands for 1-Jan-1904 in a workbook counting from then) }
 function DateToSerial(y, m, d: Integer): Integer;
+begin
+  Result := DateToSerial1900(y, m, d);
+  if Result > 0 then
+  begin
+    Result := Result - DateShift;
+    if Result < 0 then Result := 0;
+  end;
+end;
+
+function DateToSerial1900(y, m, d: Integer): Integer;
 var
   dt: TDateTime;
 begin

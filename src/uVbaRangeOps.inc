@@ -1240,7 +1240,11 @@ begin
     'value', 'value2':
       begin
         v := Values(False);
-        if (name = 'value2') and (v.K = vtDate) then v.K := vtNum;
+        if (name = 'value2') and (v.K = vtDate) then
+        begin
+          v.K := vtNum;
+          v.N := v.N - DateShift;
+        end;
       end;
     'formula', 'formulalocal', 'formula2': v := Values(True);
     'formular1c1':

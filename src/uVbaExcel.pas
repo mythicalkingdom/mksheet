@@ -69,7 +69,7 @@ type
 implementation
 
 uses StrUtils, DateUtils, uNumFmt, uCellFmt, uEditOps, uFill, uFilter, uSort, uXlsx, uVbaLib, uUndo, uCondFmt,
-  uTable, uChart, uPivot, uProtect, uArray;
+  uTable, uChart, uPivot, uProtect, uArray, uDates;
 
 {$I uVbaRange.inc}
 {$I uVbaSheets.inc}
@@ -225,10 +225,12 @@ begin
   end;
   if (v.K = vtStr) and not IsNumberText(v.S, PDouble(@v.N)^) then
   begin
-    if TryTextToDate(v.S, PDouble(@v.N)^) then exit(FormatByCode(v.N, c, color));
-    exit(v.S);
+    if not TryTextToDate(v.S, PDouble(@v.N)^) then exit(v.S);
   end;
-  Result := FormatByCode(ToNum(v), c, color);
+  { a macro's dates count from 1900 whatever the workbook does }
+  Inc(MacroDates);
+  if v.K = vtStr then Result := FormatByCode(v.N, c, color) else Result := FormatByCode(ToNum(v), c, color);
+  Dec(MacroDates);
 end;
 
 { WorksheetFunction.X: the formula function of the same name, worked out by the engine }

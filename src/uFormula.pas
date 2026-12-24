@@ -65,6 +65,7 @@ type
 
   TSheetDirectory = class
   public
+    Date1904: Boolean;          { dates are counted from 1-Jan-1904 }
     { the sheets from one to the other as they stand, both included }
     function Between(first, last: Integer): TSheetIds; virtual;
     function IdOf(const name: string): Integer; virtual; abstract;      { 0: no such sheet }
@@ -346,7 +347,7 @@ function GivesBlock(node: TNode): Boolean;
 
 implementation
 
-uses Math, uTable;
+uses Math, uTable, uDates;
 
 { what a reference to deleted cells is written as, so that the formula can still be read }
 function LostRef: string;
@@ -1627,6 +1628,11 @@ begin
   w.PutFunc(32, 0, False);
 end;
 
+function DirectoryDates: Boolean;
+begin
+  Result := (SheetDirectory <> nil) and SheetDirectory.Date1904;
+end;
+
 function TSheetDirectory.FileSheet(id: Integer): string;
 begin
   Result := '';
@@ -2858,6 +2864,7 @@ begin
 end;
 
 initialization
+  DateIs1904 := @DirectoryDates;
   { divide-by-zero, overflow etc. must give ERR, not raise }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
 end.

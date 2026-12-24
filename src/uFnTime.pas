@@ -169,9 +169,11 @@ begin
     if y < 1900 then y := y + 1900;
     n := Trunc(y) * 12 + Trunc(m) - 1;
     if n < 0 then exit(ErrValue);
-    n := DateToSerial(n div 12, n mod 12 + 1, 1);
-    if (n = 0) or (n + d - 1 < 1) then exit(ErrValue);
-    exit(NumValue(n + d - 1));
+    n := DateToSerial1900(n div 12, n mod 12 + 1, 1);
+    if n = 0 then exit(ErrValue);
+    d := n + d - 1 - DateShift;
+    if (d < 0) or ((d = 0) and (DateShift = 0)) then exit(ErrValue);
+    exit(NumValue(d));
   end;
   if (y < 0) or (y > 199) or (m < 1) or (m > 12) or (d < 1) or (d > 31) then exit(ErrValue);
   n := DateToSerial(Trunc(y) + 1900, Trunc(m), Trunc(d));
@@ -187,7 +189,7 @@ var
 begin
   if not ArgNumber(a[0], s, x, bad) then exit(bad);
   { day 0 is Excel's "0 January 1900" }
-  if (Trunc(x) = 0) and (x >= 0) and (FormulaDialect = fdOpen) then begin y := 1900; m := 1; d := 0; end
+  if (Trunc(x) = 0) and (x >= 0) and (FormulaDialect = fdOpen) and (DateShift = 0) then begin y := 1900; m := 1; d := 0; end
   else if not SerialToDate(Trunc(x), y, m, d) then exit(ErrValue);
   case which of
     1: Result := NumValue(d);
@@ -204,7 +206,7 @@ function FnYear(const a: TNodeArray; s: TCellSource): TValue; begin Result := Da
 
 function FnNow(const a: TNodeArray; s: TCellSource): TValue;
 begin
-  Result := NumValue(ClockNow());
+  Result := NumValue(ClockNow() - DateShift);
 end;
 
 function FnTime(const a: TNodeArray; s: TCellSource): TValue;

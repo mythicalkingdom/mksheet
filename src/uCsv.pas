@@ -236,7 +236,8 @@ begin
   begin
     y := StrToInt(Copy(t, 1, 4)); m := StrToInt(Copy(t, 6, 2)); d := StrToInt(Copy(t, 9, 2));
     if not TryEncodeDate(y, m, d, day) then exit;          { no 30th of February }
-    v := day - EncodeDate(1899, 12, 30);
+    v := day - EncodeDate(1899, 12, 30) - DateShift;
+    if v < 0 then exit;
     hasDate := True;
     t := Copy(t, 11, MaxInt);
     if (t <> '') and (t[1] in [' ', 'T']) then t := Copy(t, 2, MaxInt) else if t <> '' then exit;

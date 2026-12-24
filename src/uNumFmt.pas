@@ -38,7 +38,7 @@ function CodeToOdfXml(const styleName, code: string): string;
 
 implementation
 
-uses SysUtils, Math;
+uses SysUtils, Math, uDates;
 
 type
   TTokKind = (tkLit, tkDigit, tkPoint, tkComma, tkPercent, tkExp, tkDate, tkText);
@@ -377,10 +377,10 @@ var
   k: Int64;
   twelve: Boolean;
   tk, frac: string;
-  unitsPerDay, total, day, rest, scale: Int64;
+  unitsPerDay, total, day, elapsed, rest, scale: Int64;
 begin
   if v < 0 then exit('#VALUE!');
-  if v >= 2958466 then exit('#VALUE!');
+  if v >= 2958466 - DateShift then exit('#VALUE!');
   { rounded to the last place the code shows }
   places := 0;
   for i := 0 to High(t) - 1 do
@@ -395,6 +395,9 @@ begin
   total := Trunc(Int(Clean(v * unitsPerDay) + 0.5));
   day := total div unitsPerDay;
   rest := total mod unitsPerDay;
+  { (elapsed time is told from the number as it is) }
+  elapsed := day;
+  day := day + DateShift;
   { the days before March 1900 are those of a calendar that had a 29 February 1900 }
   if day = 0 then begin y := 1900; mo := 1; d := 0; end
   else if day = 60 then begin y := 1900; mo := 2; d := 29; end
@@ -431,9 +434,9 @@ begin
           tk := t[i].S;
           if tk[1] = '[' then
           begin
-            if tk[2] = 'h' then k := day * 24 + h
-            else if tk[2] = 'm' then k := day * 1440 + h * 60 + mi
-            else k := day * 86400 + h * 3600 + mi * 60 + s;
+            if tk[2] = 'h' then k := elapsed * 24 + h
+            else if tk[2] = 'm' then k := elapsed * 1440 + h * 60 + mi
+            else k := elapsed * 86400 + h * 3600 + mi * 60 + s;
             Result := Result + Format('%.*d', [Length(tk) - 1, k]);
           end
           else if tk[1] = 'y' then

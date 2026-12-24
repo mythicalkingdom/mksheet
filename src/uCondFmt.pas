@@ -312,8 +312,8 @@ var
   y, m, dd, ty, tm, td, months: Integer;
 begin
   day := Trunc(d);
-  today := Trunc(ClockNow());
-  week := today - (today - 1) mod 7;           { the Sunday that began it: day 1 was a Sunday }
+  today := Trunc(ClockNow()) - DateShift;
+  week := today - (today + DateShift - 1) mod 7;           { the Sunday that began it: day 1 was a Sunday }
   case period of
     'today': Result := day = today;
     'yesterday': Result := day = today - 1;

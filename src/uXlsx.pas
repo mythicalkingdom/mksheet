@@ -1267,7 +1267,7 @@ begin
   end;
 end;
 
-procedure SaveXlsx(book: TWorkbook; const fileName: string);
+procedure WriteXlsxFile(book: TWorkbook; const fileName: string);
 var
   slicers: TSlicerOut;
   sliced, pivotIds: TStringList;
@@ -1319,6 +1319,7 @@ var
   function WorkbookPr: string;
   begin
     Result := book.XlBookPr;
+    if book.Date1904 then Result := ' date1904="1"' + Result;
     if AsMacroFile and (book.CodeName <> '') then Result := Result + ' codeName="' + XmlEsc(book.CodeName) + '"';
     if Result <> '' then Result := '<workbookPr' + Result + '/>';
     if book.XlSharing <> '' then Result := '<fileSharing' + book.XlSharing + '/>' + Result;
@@ -1616,6 +1617,20 @@ begin
     dxfs.Free;
     exts.Free;
     z.Free;
+  end;
+end;
+
+{ the dates of the workbook being written are counted its way, whichever one is in front }
+procedure SaveXlsx(book: TWorkbook; const fileName: string);
+var
+  old: TSheetDirectory;
+begin
+  old := SheetDirectory;
+  SheetDirectory := book;
+  try
+    WriteXlsxFile(book, fileName);
+  finally
+    SheetDirectory := old;
   end;
 end;
 
@@ -2771,50 +2786,6 @@ begin
   sheets.Free;
 end;
 
-type
-  TDated = record
-    Sheet: TSheet;
-    Cells: TList;
-  end;
-  PDated = ^TDated;
-
-procedure NoteDated(cell: TCell; data: Pointer);
-var
-  code: string;
-  d: Double;
-begin
-  if (cell.Formula <> nil) or not CellNumber(cell, d) then exit;
-  code := LowerCase(PDated(data)^.Sheet.Layout.StyleOf(cell.Row, cell.Col).NumFmt);
-  { dates, not times of day or lengths of time }
-  if IsDateCode(code) and ((Pos('y', code) > 0) or (Pos('d', code) > 0) or
-     ((Pos('m', code) > 0) and (Pos('h', code) = 0) and (Pos('s', code) = 0))) then PDated(data)^.Cells.Add(cell);
-end;
-
-{ a file that counts its dates from 1904: the ones written into cells are moved to the usual count }
-procedure CountFrom1900(sh: TSheet);
-var
-  job: TDated;
-  i: Integer;
-  cell: TCell;
-  d: Double;
-  fs: TFormatSettings;
-begin
-  fs := DefaultFormatSettings;
-  fs.DecimalSeparator := '.';
-  job.Sheet := sh;
-  job.Cells := TList.Create;
-  try
-    sh.EachCell(@NoteDated, @job);
-    for i := 0 to job.Cells.Count - 1 do
-    begin
-      cell := TCell(job.Cells[i]);
-      if CellNumber(cell, d) then sh.Put(cell.Row, cell.Col, FloatToStrF(d + 1462, ffGeneral, 17, 0, fs));
-    end;
-  finally
-    job.Cells.Free;
-  end;
-end;
-
 { gives the zip reader the workbook taken out of a protected file, which is never written to disk }
 type
   TFromMemory = class
@@ -2983,6 +2954,9 @@ begin
     date1904 := False;
     s := Child(wdoc.DocumentElement, 'workbookPr');
     if s <> nil then date1904 := (Attr(s, 'date1904') = '1') or (Attr(s, 'date1904') = 'true');
+    { the numbers are kept as they are; what reads them as dates counts from there }
+    book.Date1904 := date1904;
+    book.Activate;
     while book.Count > 1 do book.Delete(book[book.Count - 1]);
     book[0].Clear;
     book[0].Layout.Clear;
@@ -3040,7 +3014,6 @@ begin
         ReadSparks(book, book[i], shdoc);
         ReadPictures(book[i], sink, targets[i], shdoc, srels, media, leftOut);
         ReadComments(book[i], sink, targets[i]);
-        if date1904 then CountFrom1900(book[i]);
         ReadButtons(book[i], sink, targets[i]);
       finally
         shdoc.Free;
@@ -3048,7 +3021,6 @@ begin
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
 
-    if date1904 and (leftOut <> nil) then leftOut.Add('dates counted from 1904 (changed to the usual count, and saved so)');
 
     if (unread > 0) and (leftOut <> nil) then
       leftOut.Add('formulas that cannot be read (their last results are kept as plain values)=' + IntToStr(unread));

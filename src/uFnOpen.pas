@@ -1373,7 +1373,7 @@ end;
 
 function FnToday(const a: TNodeArray; s: TCellSource): TValue;
 begin
-  Result := NumValue(Int(ClockNow()));
+  Result := NumValue(Int(ClockNow()) - DateShift);
 end;
 
 function FnWeekday(const a: TNodeArray; s: TCellSource): TValue;
@@ -1385,7 +1385,7 @@ begin
   if not ArgNumber(a[0], s, x, bad) then exit(bad);
   ty := 1;
   if Length(a) > 1 then if not ArgNumber(a[1], s, ty, bad) then exit(bad);
-  w := (Trunc(x) - 1) mod 7;                { 0 = Sunday }
+  w := (Trunc(x) + DateShift - 1) mod 7;    { 0 = Sunday }
   if w < 0 then Inc(w, 7);
   case Trunc(ty) of
     1: Result := NumValue(w + 1);

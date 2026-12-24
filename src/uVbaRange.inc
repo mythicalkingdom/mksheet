@@ -499,7 +499,7 @@ begin
       else
       begin
         code := Sheet.Layout.StyleOf(r, c).NumFmt;
-        if (code <> '') and IsDateCode(code) then Result := VDateV(t.Num) else Result := VNum(t.Num);
+        if (code <> '') and IsDateCode(code) then Result := VDateV(t.Num + DateShift) else Result := VNum(t.Num);
       end;
   else
     begin
@@ -565,7 +565,8 @@ begin
     vtBool: if p.N <> 0 then Sheet.Put(r, c, '=TRUE()') else Sheet.Put(r, c, '=FALSE()');
     vtDate:
       begin
-        Sheet.Put(r, c, NumText(p.N));
+        { a macro's date is in the count from 1900 }
+        Sheet.Put(r, c, NumText(p.N - DateShift));
         if Frac(p.N) = 0 then NeedFormat('yyyy-mm-dd') else NeedFormat('yyyy-mm-dd hh:mm');
       end;
     vtErr: Sheet.Put(r, c, '=#N/A');

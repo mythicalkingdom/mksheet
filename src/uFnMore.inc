@@ -524,7 +524,7 @@ end;
 { 0 = Sunday }
 function DayOfWeekOf(serial: Integer): Integer;
 begin
-  Result := (serial - 1) mod 7;
+  Result := (serial + DateShift - 1) mod 7;
   if Result < 0 then Inc(Result, 7);
 end;
 

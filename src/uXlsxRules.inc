@@ -308,7 +308,7 @@ begin
   if Copy(Trim(v), 1, 1) = '=' then exit(ExcelText(v));
   if (q.Kind = 4) and ValDate(v, day) then
   begin
-    DecodeDate(day, y, m, d);
+    DecodeDate(day + DateShift, y, m, d);
     Result := Format('DATE(%d,%d,%d)', [y, m, d]);
   end
   else if (q.Kind = 6) and ValTime(v, day) then
@@ -940,7 +940,7 @@ begin
     else
     begin
       if not IsNum(s, d) or (d < 1) or (d > 2958465) then exit(Worked);
-      day := Int(d);
+      day := Int(d) + DateShift;
     end;
     v := FormatDateTime('yyyy-mm-dd', day);
     exit(True);
