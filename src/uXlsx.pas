@@ -2285,6 +2285,13 @@ end;
 {$I uXlsxPivot.inc}
 
 { what else the file holds that is not read }
+const
+  Unkept: array[0..6] of record Part, What: string end = (
+    (Part: 'xl/slicers/'; What: 'slicers'), (Part: 'xl/timelines/'; What: 'timelines'),
+    (Part: 'xl/threadedComments/'; What: 'comment threads (their text is kept as notes)'),
+    (Part: 'xl/embeddings/'; What: 'objects put in from other programs'), (Part: 'xl/model/'; What: 'a data model'),
+    (Part: 'xl/chartsheets/'; What: 'sheets that are a chart'), (Part: 'xl/dialogsheets/'; What: 'dialog sheets'));
+
 function IsButtonProp(stream: TStream): Boolean;
 var
   text: string;
@@ -2301,7 +2308,7 @@ end;
 procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil);
 var
   n: TDOMNode;
-  k: Integer;
+  k, j: Integer;
 begin
   if doc <> nil then
   begin
@@ -2317,6 +2324,9 @@ begin
     { buttons are read and kept; other controls are not }
     if (Pos('xl/ctrlProps/', sink.Names[k]) = 1) and not IsButtonProp(sink.Get(sink.Names[k])) then
       LeftOut(left, 'check boxes, lists and other controls');
+    { kinds of things that are not read and not written again: better said than lost without a word }
+    for j := 0 to High(Unkept) do
+      if (Pos(Unkept[j].Part, sink.Names[k]) = 1) and (Pos('_rels/', sink.Names[k]) = 0) then LeftOut(left, Unkept[j].What);
   end;
 end;
 
