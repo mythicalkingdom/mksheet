@@ -4462,6 +4462,7 @@ begin
     book[0].Clear;
     book[0].Layout.Clear;
     book.Styles.Clear;
+    book.AnyName := True;
     for i := 0 to tables.Count - 1 do
     begin
       name := names[i];
@@ -4473,6 +4474,7 @@ begin
       sh := book.Add(name);
       if sh = nil then sh := book.Add('');
     end;
+    book.AnyName := False;
     for i := 0 to tables.Count - 1 do
     begin
       row := 0;

@@ -2987,6 +2987,7 @@ begin
     book[0].Clear;
     book[0].Layout.Clear;
     book.Styles.Clear;
+    book.AnyName := True;
     for i := 0 to names.Count - 1 do
     begin
       if i = 0 then
@@ -2999,6 +3000,7 @@ begin
         if sh = nil then book.Add('');
       end;
     end;
+    book.AnyName := False;
     SetLength(xf, 0);
   dxfs := nil;
     ResetColors;

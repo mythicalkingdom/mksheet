@@ -2,7 +2,7 @@ program excelways_test;
 { things workbooks made in Excel rely on, found with sample workbooks: text against numbers, formulas with line breaks,
   lookups in lists that are not quite sorted, and deliberate circles }
 {$mode objfpc}{$H+}
-uses {$ifdef unix}cwstring,{$endif} SysUtils, Classes, uSheet, uWorkbook, uCalc, uXlsx, uFormula;
+uses {$ifdef unix}cwstring,{$endif} SysUtils, Classes, uSheet, uWorkbook, uCalc, uXlsx, uOds, uFormula;
 var
   book, back, b2: TWorkbook;
   calc: TCalc;
@@ -116,6 +116,35 @@ begin
   Check((back[0].Find(6, 1).Raw = '=#NUM!') and (back[0].Find(7, 1).Raw = '=#NULL!'), 'error constants go round');
   DeleteFile('excelways_err.xlsx');
   calc.Free;
+  { the same cell of several sheets, and a sheet named like a cell }
+  b2 := TWorkbook.Create;
+  b2.Add('Sum'); b2.Add('Jan'); b2.Add('Feb'); b2.Add('Mar');
+  for i := 1 to 3 do b2[i].Put(1, 2, IntToStr(i));
+  b2[0].Put(1, 1, '=SUM(Jan:Mar.B1)');
+  b2[0].Put(2, 1, '=SUM(Jan:Mar.B1:B2;100)');
+  calc := TCalc.CreateBook(b2);
+  calc.Recalc;
+  Check((Num(b2[0], 1, 1) = 6) and (Num(b2[0], 2, 1) = 106), 'a span of sheets adds up');
+  b2[2].Put(1, 2, '20');
+  calc.Recalc;
+  Check(Num(b2[0], 1, 1) = 24, 'a sheet inside a span is watched');
+  Check(b2.Rename(b2[3], 'My Mar'), 'rename');
+  Check(b2[0].Find(1, 1).Raw = '=SUM(''Jan:My Mar''.B1)', 'the span follows the name: ' + b2[0].Find(1, 1).Raw);
+  SaveXlsx(b2, 'excelways_span.xlsx');
+  SaveOds(b2, 'excelways_span.ods');
+  calc.Free;
+  for i := 0 to 1 do
+  begin
+    back := TWorkbook.Create;
+    back.Add('x');
+    if i = 0 then LoadXlsx(back, 'excelways_span.xlsx', nil) else LoadOds(back, 'excelways_span.ods');
+    calc := TCalc.CreateBook(back);
+    calc.Recalc;
+    Check(Num(back[0], 1, 1) = 24, 'a span goes round, format ' + IntToStr(i));
+    calc.Free;
+  end;
+  DeleteFile('excelways_span.xlsx');
+  DeleteFile('excelways_span.ods');
   WriteLn(total - fails, '/', total, ' checks passed');
   if fails > 0 then Halt(1);
 end.

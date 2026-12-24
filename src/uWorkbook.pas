@@ -107,6 +107,10 @@ type
     { formulas entered, shown or calculated from now on read their sheet names here }
     procedure Activate;
     function IdOf(const name: string): Integer; override;
+    function Between(first, last: Integer): TSheetIds; override;
+  public
+    { set while a file is read: Excel allows a sheet a name that reads as a cell (S2), which is not to be typed here }
+    AnyName: Boolean;
     function NameOf(id: Integer): string; override;
     function FileSheet(id: Integer): string; override;
     { a new empty sheet; name '' gives Sheet1, Sheet2 ...; nil when the name is taken or not usable }
@@ -394,6 +398,24 @@ begin
   Result := FNames[i];
 end;
 
+function TWorkbook.Between(first, last: Integer): TSheetIds;
+var
+  i, a, b: Integer;
+begin
+  a := -1;
+  b := -1;
+  for i := 0 to FSheets.Count - 1 do
+  begin
+    if TSheet(FSheets[i]).SheetId = first then a := i;
+    if TSheet(FSheets[i]).SheetId = last then b := i;
+  end;
+  Result := nil;
+  if (a < 0) or (b < 0) then exit;
+  if a > b then begin i := a; a := b; b := i; end;
+  SetLength(Result, b - a + 1);
+  for i := a to b do Result[i - a] := TSheet(FSheets[i]).SheetId;
+end;
+
 function TWorkbook.IdOf(const name: string): Integer;
 var
   i: Integer;
@@ -441,7 +463,7 @@ function TWorkbook.UsableName(const name: string): Boolean;
 var
   i: Integer;
 begin
-  Result := (name <> '') and (Length(name) <= 31) and (Find(name) = nil) and not IsCellAddress(name);
+  Result := (name <> '') and (Length(name) <= 31) and (Find(name) = nil) and (AnyName or not IsCellAddress(name));
   if not Result then exit;
   for i := 1 to Length(name) do
     if name[i] in ['[', ']', ':', '*', '?', '/', '\', #0..#31] then exit(False);

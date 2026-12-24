@@ -61,8 +61,12 @@ type
     (Sheet2.A1, 'My sheet'.A1) and stands for a number in the formula tree (a sheet keeps its
     number when it is renamed or moved).  0 is "the sheet the formula is on".  The workbook
     sets SheetDirectory; without one, no formula can name a sheet. }
+  TSheetIds = array of Integer;
+
   TSheetDirectory = class
   public
+    { the sheets from one to the other as they stand, both included }
+    function Between(first, last: Integer): TSheetIds; virtual;
     function IdOf(const name: string): Integer; virtual; abstract;      { 0: no such sheet }
     function NameOf(id: Integer): string; virtual; abstract;            { '': no such sheet }
     { for a sheet of another file, as an .ods file names it: 'file:///dir/x.ods'#$Sheet; '' for one's own }
@@ -405,6 +409,19 @@ type
   TRangeNode = class(TNode)
   public
     A, B: TRefNode;            { normalised: A is top-left, B bottom-right }
+    procedure Refs(c: TRefCollector); override;
+    function Eval(src: TCellSource): TValue; override;
+    function ToText: string; override;
+    function Mapped(m: TRefMapper): string; override;
+    procedure Emit(w: TRpnWriter); override;
+  end;
+
+  { Jan:Dec.B5 - the same cells on every sheet from one to another.  Only functions that add up, count and the
+    like take it: each gets a range for every sheet }
+  TSpanNode = class(TNode)
+  public
+    Inner: TNode;              { a TRefNode or TRangeNode that names no sheet }
+    First, Last: Integer;
     procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
@@ -1224,6 +1241,64 @@ begin
   end;
 end;
 
+{ a function of spans of sheets is the function of a range on each of those sheets }
+function EvalSpans(f: TFuncNode; src: TCellSource): TValue;
+const
+  Takes = ' SUM AVERAGE AVERAGEA MIN MINA MAX MAXA COUNT COUNTA PRODUCT STDEV STDEVP STDEVA STDEVPA STDEV.S STDEV.P VAR VARP ' +
+    'VARA VARPA VAR.S VAR.P MEDIAN MODE AND OR ';
+var
+  whole: TFuncNode;
+  made: TList;
+  i, k, n: Integer;
+  ids: TSheetIds;
+  span: TSpanNode;
+  rg: TRangeNode;
+  a, b: TRefNode;
+
+  procedure Give(node: TNode);
+  begin
+    SetLength(whole.Args, n + 1);
+    whole.Args[n] := node;
+    Inc(n);
+  end;
+
+begin
+  if (SheetDirectory = nil) or (Pos(' ' + Funcs[f.Def].OFName + ' ', Takes) = 0) then exit(ErrValue);
+  whole := TFuncNode.Create;
+  whole.Def := f.Def;
+  made := TList.Create;
+  n := 0;
+  try
+    for i := 0 to High(f.Args) do
+    begin
+      if not (f.Args[i] is TSpanNode) then begin Give(f.Args[i]); continue; end;
+      span := TSpanNode(f.Args[i]);
+      if (SheetDirectory.NameOf(span.First) = '') or (SheetDirectory.NameOf(span.Last) = '') then exit(ErrValueOf(ecRef));
+      if span.Inner is TRangeNode then begin a := TRangeNode(span.Inner).A; b := TRangeNode(span.Inner).B; end
+      else begin a := TRefNode(span.Inner); b := a; end;
+      ids := SheetDirectory.Between(span.First, span.Last);
+      for k := 0 to High(ids) do
+      begin
+        rg := TRangeNode.Create;
+        made.Add(rg);
+        rg.A := TRefNode.Create;
+        made.Add(rg.A);
+        rg.B := TRefNode.Create;
+        made.Add(rg.B);
+        rg.A.Sheet := ids[k]; rg.B.Sheet := ids[k];
+        rg.A.Row := a.Row; rg.A.Col := a.Col;
+        rg.B.Row := b.Row; rg.B.Col := b.Col;
+        Give(rg);
+      end;
+    end;
+    Result := whole.Eval(src);
+  finally
+    for i := 0 to made.Count - 1 do TObject(made[i]).Free;
+    made.Free;
+    whole.Free;
+  end;
+end;
+
 function TFuncNode.Eval(src: TCellSource): TValue;
 var
   old, i, held: Integer;
@@ -1231,6 +1306,8 @@ var
   made: TRangeNode;
   inArray, written: Boolean;
 begin
+  for i := 0 to High(Args) do
+    if Args[i] is TSpanNode then exit(EvalSpans(Self, src));
   old := src.Active;
   src.Active := 0;
   inArray := src.ArrayMode;
@@ -1479,6 +1556,75 @@ function TRefMapper.Applies(refSheet: Integer): Boolean;
 begin
   if refSheet = 0 then refSheet := Home;
   Result := refSheet = Sheet;
+end;
+
+function TSheetDirectory.Between(first, last: Integer): TSheetIds;
+begin
+  SetLength(Result, 2);
+  Result[0] := first;
+  Result[1] := last;
+  if first = last then SetLength(Result, 1);
+end;
+
+{ ---- spans of sheets ---- }
+
+function TSpanNode.Eval(src: TCellSource): TValue;
+begin
+  Result := ErrValue;
+end;
+
+function SpanPrefix(first, last: Integer): string;
+var
+  n: string;
+  i: Integer;
+  plain: Boolean;
+begin
+  n := SheetDirectory.NameOf(first) + ':' + SheetDirectory.NameOf(last);
+  plain := UpCase(n[1]) in ['A'..'Z', '_'];
+  for i := 1 to Length(n) do
+    if not (UpCase(n[i]) in ['A'..'Z', '0'..'9', '_', ':']) then plain := False;
+  if plain then Result := n + '.' else Result := '''' + StringReplace(n, '''', '''''', [rfReplaceAll]) + '''.';
+end;
+
+function TSpanNode.ToText: string;
+var
+  a, b: TRefNode;
+begin
+  if (SheetDirectory = nil) or (SheetDirectory.NameOf(First) = '') or (SheetDirectory.NameOf(Last) = '') then exit(LostRef);
+  if not FileForm then exit(SpanPrefix(First, Last) + Inner.ToText);
+  if Inner is TRangeNode then begin a := TRangeNode(Inner).A; b := TRangeNode(Inner).B; end
+  else begin a := TRefNode(Inner); b := a; end;
+  Result := '[' + FilePrefix(First) + '.' + RefText(a.Row, a.Col, a.AbsRow, a.AbsCol) + ':' + FilePrefix(Last) + '.' +
+    RefText(b.Row, b.Col, b.AbsRow, b.AbsCol) + ']';
+end;
+
+function TSpanNode.Mapped(m: TRefMapper): string;
+begin
+  { cells move along when a formula is copied; rows put into one sheet of a span leave it as it is }
+  if (SheetDirectory <> nil) and (SheetDirectory.NameOf(First) <> '') and (SheetDirectory.NameOf(Last) <> '') and
+     m.Applies(First) and m.Applies(Last) then
+    Result := SpanPrefix(First, Last) + Inner.Mapped(m)
+  else
+    Result := ToText;
+end;
+
+procedure TSpanNode.Refs(c: TRefCollector);
+var
+  ids: TSheetIds;
+  i: Integer;
+begin
+  if SheetDirectory = nil then exit;
+  ids := SheetDirectory.Between(First, Last);
+  for i := 0 to High(ids) do
+    if Inner is TRangeNode then
+      with TRangeNode(Inner) do c.AddRangeOn(ids[i], A.Row, A.Col, B.Row, B.Col)
+    else
+      with TRefNode(Inner) do c.AddRangeOn(ids[i], Row, Col, Row, Col);
+end;
+
+procedure TSpanNode.Emit(w: TRpnWriter);
+begin
+  w.PutFunc(32, 0, False);
 end;
 
 function TSheetDirectory.FileSheet(id: Integer): string;

@@ -22,6 +22,7 @@ type
     function ParseUnary: TNode;
     function ParsePostfix: TNode;
     function ParsePrimary: TNode;
+    function SpanAt(out first, last: Integer): Boolean;
     function LinesAt(out rg: TRangeNode; bracket: Boolean): Boolean;
     function ParseString: TNode;
     function ParseArray: TNode;
@@ -308,6 +309,63 @@ begin
   Result := True;
 end;
 
+{ Jan:Dec. or 'Jan 1:Dec'. at P: two sheets named as one.  P is left after the point }
+function TOParser.SpanAt(out first, last: Integer): Boolean;
+var
+  q, colon: Integer;
+  n: string;
+
+  function Word: string;
+  var
+    st: Integer;
+  begin
+    st := q;
+    while (q <= Length(S)) and (S[q] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(q);
+    Result := Copy(S, st, q - st);
+  end;
+
+begin
+  Result := False;
+  first := 0;
+  last := 0;
+  if (SheetDirectory = nil) or (P > Length(S)) then exit;
+  q := P;
+  if S[q] = '''' then
+  begin
+    Inc(q);
+    n := '';
+    while q <= Length(S) do
+    begin
+      if S[q] = '''' then
+      begin
+        if (q < Length(S)) and (S[q + 1] = '''') then begin n := n + ''''; Inc(q, 2); continue; end;
+        break;
+      end;
+      n := n + S[q];
+      Inc(q);
+    end;
+    Inc(q);
+    colon := Pos(':', n);
+    { (a ':' is in no sheet's name; one of another file has its drive's) }
+    if (colon = 0) or (Pos('[', n) > 0) or (Pos('/', n) > 0) then exit;
+    first := SheetDirectory.IdOf(Copy(n, 1, colon - 1));
+    last := SheetDirectory.IdOf(Copy(n, colon + 1, MaxInt));
+  end
+  else
+  begin
+    n := Word;
+    if (n = '') or (q > Length(S)) or (S[q] <> ':') then exit;
+    Inc(q);
+    first := SheetDirectory.IdOf(n);
+    n := Word;
+    if n = '' then exit;
+    last := SheetDirectory.IdOf(n);
+  end;
+  if (first = 0) or (last = 0) or (q > Length(S)) or (S[q] <> '.') then exit;
+  P := q + 1;
+  Result := True;
+end;
+
 { whole columns or rows at P: A:C, $2:$5, Sheet2.B:B; inside brackets .A:.C.  The full side is held as fixed, so that
   copying leaves it alone }
 function TOParser.LinesAt(out rg: TRangeNode; bracket: Boolean): Boolean;
@@ -391,6 +449,7 @@ var
   id: string;
   r, c: Integer;
   f: TFuncNode;
+  span: TSpanNode;
 begin
   start := P;
   { an identifier followed by ( is a function }
@@ -414,6 +473,17 @@ begin
     if f = nil then Fail(start);
     P := start + Length(id);
     exit(f);
+  end;
+  if SpanAt(r, c) then
+  begin
+    span := TSpanNode.Create;
+    New(span);
+    span.First := r;
+    span.Last := c;
+    span.Inner := ParseRefOrName();
+    if not (((span.Inner is TRefNode) and (TRefNode(span.Inner).Sheet = 0)) or
+       ((span.Inner is TRangeNode) and (TRangeNode(span.Inner).A.Sheet = 0))) then Fail(start);
+    exit(span);
   end;
   if LinesAt(rg, False) then exit(rg);
   if RefAt(ref, False) then
@@ -463,6 +533,7 @@ var
   ref, ref2: TRefNode;
   rg: TRangeNode;
   start, r, c: Integer;
+  span: TSpanNode;
 begin
   start := P;
   { [@Column], inside the table itself }
@@ -481,6 +552,28 @@ begin
     Inc(P);
     if not RefAt(ref2, True) then Fail(P);
     if ref2.Sheet = 0 then ref2.Sheet := ref.Sheet;
+    if (ref2.Sheet <> ref.Sheet) and (ref.Sheet <> 0) then
+    begin
+      { [Jan.B5:Dec.B5], as .ods files write a span of sheets }
+      span := TSpanNode.Create;
+      New(span);
+      span.First := ref.Sheet;
+      span.Last := ref2.Sheet;
+      ref.Sheet := 0;
+      ref2.Sheet := 0;
+      if (ref2.Row <> ref.Row) or (ref2.Col <> ref.Col) then
+      begin
+        rg := TRangeNode.Create;
+        New(rg);
+        rg.A := ref;
+        rg.B := ref2;
+        span.Inner := rg;
+      end
+      else span.Inner := ref;
+      if (P > Length(S)) or (S[P] <> ']') then Fail(P);
+      Inc(P);
+      exit(span);
+    end;
     if ref2.Sheet <> ref.Sheet then Fail(start);
     rg := TRangeNode.Create;
     New(rg);
