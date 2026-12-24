@@ -157,7 +157,7 @@ begin
   v := a[0].Eval(s);
   if v.Kind in [vkErr, vkNA] then exit(v);
   if not ArgString(a[1], s, code, bad) then exit(bad);
-  if (v.Kind = vkStr) and not IsNumberLiteral(v.Str, d) then exit(StrValue(FormatTextByCode(v.Str, code)));
+  if (v.Kind = vkStr) and not TextNumber(v.Str, d) then exit(StrValue(FormatTextByCode(v.Str, code)));
   if v.Kind = vkStr then v := NumValue(d);
   { TRUE and FALSE are taken as words, as Excel takes them }
   if v.IsBool and (FormulaDialect = fdOpen) then
@@ -170,37 +170,29 @@ begin
     if v.Num < 0 then exit(StrValue('-'));
     exit(StrValue(''));
   end;
+  { seconds, minutes or hours on their own are counted below nothing too }
+  if (FormulaDialect = fdOpen) and (v.Num < 0) and (SameText(code, '[s]') or SameText(code, '[m]') or SameText(code, '[h]')) then
+  begin
+    Result := StrValue(FormatByCode(-v.Num, code, colour));
+    if Result.Str <> '0' then Result.Str := '-' + Result.Str;
+    exit;
+  end;
   Result := StrValue(FormatByCode(v.Num, code, colour));
   if (Result.Str = '#VALUE!') and IsDateCode(code) then Result := ErrValue;
+  if (FormulaDialect = fdOpen) and (Pos('?/', code) > 0) and (Abs(v.Num) >= 1e12) then Result := ErrValue;
 end;
 
 { VALUE(text): a number written as text, with thousands separators, a currency sign, a percent or as a date }
 function FnValue(const a: TNodeArray; s: TCellSource): TValue;
 var
   v: TValue;
-  t: string;
   d: Double;
-  percent, negative: Boolean;
-  serial: Integer;
 begin
   v := a[0].Eval(s);
   if v.Kind in [vkErr, vkNA] then exit(v);
   if (v.Kind = vkNum) and not v.IsBool then exit(NumValue(v.Num));
-  if v.Kind <> vkStr then exit(ErrValue);
-  t := Trim(v.Str);
-  negative := (Length(t) > 2) and (t[1] = '(') and (t[Length(t)] = ')');
-  if negative then t := Copy(t, 2, Length(t) - 2);
-  percent := (t <> '') and (t[Length(t)] = '%');
-  if percent then SetLength(t, Length(t) - 1);
-  t := StringReplace(StringReplace(t, ',', '', [rfReplaceAll]), '$', '', [rfReplaceAll]);
-  if IsNumberLiteral(t, d) then
-  begin
-    if percent then d := d / 100;
-    if negative then d := -d;
-    exit(NumValue(d));
-  end;
-  if ParseDate(Trim(v.Str), serial) then exit(NumValue(serial));
-  Result := ErrValue;
+  if (v.Kind <> vkStr) or not TextNumber(v.Str, d) then exit(ErrValue);
+  Result := NumValue(d);
 end;
 
 function FnChar(const a: TNodeArray; s: TCellSource): TValue;
@@ -329,29 +321,55 @@ begin
   Result := AtFraction(v, Trunc(k) / 4);
 end;
 
+{ text and truth values are passed over, whether written in or met in cells; one empty cell named alone is an error }
 function FnMode(const a: TNodeArray; s: TCellSource): TValue;
 var
-  acc: TCollectAcc;
-  i, j, n, best: Integer;
-  r: Double;
-begin
-  acc := TCollectAcc.Create;
-  try
-    if not Gather(a, s, acc) then exit(ErrValue);
-    best := 1;
-    r := 0;
-    { the first of the values that come most often }
-    for i := 0 to High(acc.Vals) do
-    begin
-      n := 0;
-      for j := i to High(acc.Vals) do if acc.Vals[j] = acc.Vals[i] then Inc(n);
-      if n > best then begin best := n; r := acc.Vals[i]; end;
-    end;
-    if best = 1 then exit(NAValue);
-    Result := NumValue(r);
-  finally
-    acc.Free;
+  vals: array of Double;
+  count, i, j, n, best, r, c, r1, c1, r2, c2: Integer;
+  v: TValue;
+  most: Double;
+
+  procedure Take(const x: TValue);
+  begin
+    if (x.Kind <> vkNum) or x.IsEmpty or x.IsBool then exit;
+    if count >= Length(vals) then SetLength(vals, count * 2 + 16);
+    vals[count] := x.Num;
+    Inc(count);
   end;
+
+begin
+  vals := nil;
+  count := 0;
+  for i := 0 to High(a) do
+    if RectOf(a[i], s, r1, c1, r2, c2) then
+    begin
+      ClipLines(s, r1, c1, r2, c2);
+      for r := r1 to r2 do
+        for c := c1 to c2 do
+        begin
+          v := s.CellValue(r, c);
+          if v.Kind in [vkErr, vkNA] then exit(v);
+          if IsCellRef(a[i]) and v.IsEmpty then exit(ErrValue);
+          Take(v);
+        end;
+    end
+    else
+    begin
+      v := a[i].Eval(s);
+      if v.Kind in [vkErr, vkNA] then exit(v);
+      Take(v);
+    end;
+  best := 1;
+  most := 0;
+  { the first of the values that come most often }
+  for i := 0 to count - 1 do
+  begin
+    n := 0;
+    for j := i to count - 1 do if vals[j] = vals[i] then Inc(n);
+    if n > best then begin best := n; most := vals[i]; end;
+  end;
+  if best = 1 then exit(NAValue);
+  Result := NumValue(most);
 end;
 
 function FnStdevPop(const a: TNodeArray; s: TCellSource): TValue; begin Result := Variance(a, s, False, True); end;
@@ -679,6 +697,8 @@ begin
 end;
 
 { the week that 1 January is in is week 1; weeks start on Sunday (1) or Monday (2) }
+function FnIsoWeekNum(const a: TNodeArray; s: TCellSource): TValue; forward;
+
 function FnWeekNum(const a: TNodeArray; s: TCellSource): TValue;
 var
   d, y, m, day, first, start: Integer;
@@ -687,10 +707,18 @@ var
 begin
   if not ArgDate(a[0], s, d, bad) then exit(bad);
   if not Opt(a, 1, s, 1, ty, bad) then exit(bad);
-  if (Trunc(ty) <> 1) and (Trunc(ty) <> 2) then exit(ErrValueOf(ecNum));
+  { 21 is the ISO week; 1 and 17 begin on Sunday, 2 and 11 on Monday, 12 to 16 on Tuesday to Saturday }
+  if (Trunc(ty) = 21) and (FormulaDialect = fdOpen) then exit(FnIsoWeekNum(a, s));
+  case Trunc(ty) of
+    1, 17: start := 0;
+    2, 11: start := 1;
+    12..16: start := Trunc(ty) - 10;
+  else
+    exit(ErrValueOf(ecNum));
+  end;
   if not SerialToDate(d, y, m, day) then exit(ErrValueOf(ecNum));
   first := DateToSerial(y, 1, 1);
-  if Trunc(ty) = 1 then start := DayOfWeekOf(first) else start := (DayOfWeekOf(first) + 6) mod 7;
+  start := (DayOfWeekOf(first) - start + 7) mod 7;
   Result := NumValue((d - first + start) div 7 + 1);
 end;
 

@@ -82,7 +82,7 @@ begin
         else if SameText(v.Str, 'FALSE') then v := NumValue(0)
         else continue;
       end
-      else if (v.Kind = vkStr) and IsNumberLiteral(Trim(v.Str), d) then v := NumValue(d);
+      else if (v.Kind = vkStr) and TextNumber(v.Str, d) then v := NumValue(d);
       acc.Add(v);
     end;
     if acc.Bad then exit(False);
@@ -456,9 +456,9 @@ begin
     if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
   end
   else
-  if IsNumberLiteral(rest, x) then
+  if TextNumber(rest, x) then
   begin
-    if (v.Kind = vkStr) and ((op = '=') or (op = '<>')) and IsNumberLiteral(v.Str, y) then exit((y = x) = (op = '='));
+    if (v.Kind = vkStr) and ((op = '=') or (op = '<>')) and TextNumber(v.Str, y) then exit((y = x) = (op = '='));
     if (v.Kind <> vkNum) or v.IsEmpty then exit(op = '<>');
     if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
   end
@@ -477,6 +477,31 @@ begin
   cv := v;
 end;
 
+{ does a cell meet a criterion; an error as criterion asks for the cells with that error }
+function Wanted(const v, crit: TValue): Boolean;
+begin
+  if crit.Kind in [vkErr, vkNA] then
+    Result := (v.Kind = crit.Kind) and ((crit.Kind = vkNA) or (v.ErrCode = crit.ErrCode))
+  else
+    Result := Matches(v, crit);
+end;
+
+{ the cells to add up: as many as are looked at, from the top left of what was given, as Excel takes them }
+function ReadBeside(node: TNode; s: TCellSource; const like: TTable; out u: TTable): Boolean;
+var
+  r1, c1, r2, c2, r, c: Integer;
+begin
+  Result := RectOf(node, s, r1, c1, r2, c2);
+  if not Result then exit;
+  u := like;
+  u.R1 := r1; u.C1 := c1;
+  SetLength(u.V, 0);
+  SetLength(u.V, like.Rows * like.Cols);
+  for r := 0 to like.Rows - 1 do
+    for c := 0 to like.Cols - 1 do
+      if (r1 + r <= MaxRow) and (c1 + c <= MaxCol) then u.V[r * like.Cols + c] := s.CellValue(r1 + r, c1 + c);
+end;
+
 function FnSumIf(const a: TNodeArray; s: TCellSource): TValue;
 var
   t, u: TTable;
@@ -486,13 +511,12 @@ var
 begin
   if not ReadTable(a[0], s, t) then exit(ErrValue);
   crit := a[1].Eval(s);
-  if crit.Kind = vkErr then exit(crit);
   u := t;
   if Length(a) > 2 then
-    if not ReadTable(a[2], s, u) then exit(ErrValue);
+    if not ReadBeside(a[2], s, t, u) then exit(ErrValue);
   sum := 0;
   for i := 0 to High(t.V) do
-    if Matches(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) then sum := sum + u.V[i].Num;
+    if Wanted(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) then sum := sum + u.V[i].Num;
   Result := NumValue(sum);
 end;
 
@@ -845,40 +869,39 @@ end;
 { the position (0-based) of key in a list of values; sorted: the last one that is not greater }
 function FindIn(const v: array of TValue; first, step, n: Integer; const key: TValue; sorted: Boolean): Integer;
 var
-  i, lo, hi, mid, count: Integer;
-  alike: array of Integer;
+  i, lo, hi, mid, m: Integer;
+
+  function Alike(k: Integer): Boolean;
+  begin
+    Result := not v[first + k * step].IsEmpty and (v[first + k * step].Kind = key.Kind);
+  end;
+
 begin
   Result := -1;
   if sorted then
   begin
-    { by halving, as Excel does: a list with something out of place near an end (a total above the names, say) is then
-      still searched as its maker saw it.  Only entries of the key's own kind take part }
-    SetLength(alike, n);
-    count := 0;
-    for i := 0 to n - 1 do
-      if not v[first + i * step].IsEmpty and (v[first + i * step].Kind = key.Kind) then
-      begin
-        alike[count] := i;
-        Inc(count);
-      end;
+    { by halving over every place, as Excel does.  Only entries of the key's own kind are compared: from a middle
+      one that is not, the next that is stands in, and with none the search goes on below the middle }
     lo := 0;
-    hi := count - 1;
+    hi := n - 1;
     while lo <= hi do
     begin
       mid := (lo + hi) div 2;
-      if Less(key, v[first + alike[mid] * step]) then hi := mid - 1
-      else if not Less(v[first + alike[mid] * step], key) then
-      begin
-        { met it: the last of the run of equals, and no more halving (whatever lies further on) }
-        while (mid + 1 < count) and not Less(key, v[first + alike[mid + 1] * step]) and
-          not Less(v[first + alike[mid + 1] * step], key) do Inc(mid);
-        Result := alike[mid];
-        break;
-      end
+      m := mid;
+      while (m <= hi) and not Alike(m) do Inc(m);
+      if m > hi then hi := mid - 1
+      else if Less(key, v[first + m * step]) then hi := mid - 1
       else
       begin
-        Result := alike[mid];
-        lo := mid + 1;
+        Result := m;
+        if not Less(v[first + m * step], key) then
+        begin
+          { met it: the last of the run of equals, and no more halving (whatever lies further on) }
+          while (Result + 1 < n) and Alike(Result + 1) and not Less(key, v[first + (Result + 1) * step]) and
+            not Less(v[first + (Result + 1) * step], key) do Inc(Result);
+          break;
+        end;
+        lo := m + 1;
       end;
     end;
   end
@@ -889,7 +912,8 @@ begin
         { MATCH, VLOOKUP and HLOOKUP looking for an exact match take wildcards }
         if (v[first + i * step].Kind = vkStr) and not v[first + i * step].IsEmpty and WildText(key.Str, v[first + i * step].Str) then exit(i);
       end
-      else if SameValue(v[first + i * step], key) then exit(i);
+      { (an empty cell is not the 0 that an empty key stands for) }
+      else if not ((FormulaDialect = fdOpen) and v[first + i * step].IsEmpty) and SameValue(v[first + i * step], key) then exit(i);
 end;
 
 function Lookup(const a: TNodeArray; s: TCellSource; vertical: Boolean): TValue;
@@ -919,8 +943,8 @@ begin
       sorted := z <> 0;
     end;
   end;
-  { an empty cell looked for exactly is found nowhere }
-  if key.IsEmpty and not sorted and (FormulaDialect = fdOpen) then exit(NAValue);
+  { an empty cell looked for is 0 }
+  if key.IsEmpty and (FormulaDialect = fdOpen) then key := NumValue(0);
   k := Trunc(idx);
   if vertical then
   begin
@@ -960,6 +984,7 @@ var
 begin
   key := a[0].Eval(s);
   if key.Kind in [vkErr, vkNA] then exit(key);
+  if key.IsEmpty and (FormulaDialect = fdOpen) then key := NumValue(0);
   if not ReadTable(a[1], s, t) then exit(ErrValue);
   ty := 1;
   if Length(a) > 2 then
@@ -1038,6 +1063,7 @@ function FnRowO(const a: TNodeArray; s: TCellSource): TValue;
 var
   r1, c1, r2, c2, i: Integer;
 begin
+  if (Length(a) = 0) or IsOmitted(a[0]) then exit(NumValue(s.AtRow));
   if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
   { in an array formula, every one of them in turn }
   if s.ArrayMode and (r2 > r1) then
@@ -1057,6 +1083,7 @@ function FnColumnO(const a: TNodeArray; s: TCellSource): TValue;
 var
   r1, c1, r2, c2, i: Integer;
 begin
+  if (Length(a) = 0) or IsOmitted(a[0]) then exit(NumValue(s.AtCol));
   if not RectOf(a[0], s, r1, c1, r2, c2) then exit(ErrValue);
   { in an array formula, every one of them in turn }
   if s.ArrayMode and (c2 > c1) then
@@ -1397,10 +1424,12 @@ begin
 end;
 
 function FnTextO(const a: TNodeArray; s: TCellSource): TValue;
-var v: TValue;
+var
+  v: TValue;
+  r1, c1, r2, c2: Integer;
 begin
-  v := a[0].Eval(s);
-  if v.Kind = vkStr then exit(v);
+  if RectOf(a[0], s, r1, c1, r2, c2) then v := s.CellValue(r1, c1) else v := a[0].Eval(s);
+  if v.Kind in [vkStr, vkErr, vkNA] then exit(v);
   Result := StrValue('');
 end;
 
@@ -1420,14 +1449,13 @@ var
 begin
   if not ReadTable(a[0], s, t) then exit(ErrValue);
   crit := a[1].Eval(s);
-  if crit.Kind = vkErr then exit(crit);
   u := t;
   if Length(a) > 2 then
-    if not ReadTable(a[2], s, u) then exit(ErrValue);
+    if not ReadBeside(a[2], s, t, u) then exit(ErrValue);
   sum := 0;
   n := 0;
   for i := 0 to High(t.V) do
-    if Matches(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) and not u.V[i].IsEmpty then
+    if Wanted(t.V[i], crit) and (i < Length(u.V)) and (u.V[i].Kind = vkNum) and not u.V[i].IsEmpty then
     begin
       sum := sum + u.V[i].Num;
       Inc(n);
@@ -2258,8 +2286,8 @@ initialization
   RegisterOFFunc('MATCH', 2, 3, @FnMatch);
   RegisterOFFunc('INDEX', 1, 3, @FnIndexO);
   SetRefFunc('INDEX', @RefIndex);
-  RegisterOFFunc('ROW', 1, 1, @FnRowO);
-  RegisterOFFunc('COLUMN', 1, 1, @FnColumnO);
+  RegisterOFFunc('ROW', 0, 1, @FnRowO);
+  RegisterOFFunc('COLUMN', 0, 1, @FnColumnO);
   RegisterOFFunc('ROWS', 1, 1, @FnRowsO);
   RegisterOFFunc('COLUMNS', 1, 1, @FnColumnsO);
   RegisterOFFunc('MEDIAN', 1, 255, @FnMedian);

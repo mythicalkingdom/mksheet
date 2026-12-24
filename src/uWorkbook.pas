@@ -67,6 +67,7 @@ type
     function GetSheet(i: Integer): TSheet;
     function GetName(i: Integer): string;
     procedure Retext;
+    procedure ShrinkSpans(sheet: TSheet);
     procedure ForgetColumnFormulas;
     procedure RewriteTables(m: TRefMapper; only: TSheet; tableSheet: TSheet; index: Integer);
   public
@@ -1088,6 +1089,46 @@ begin
   Result := False;
 end;
 
+{ Jan:Dec loses a sheet at one of its ends: the formulas name the next one in instead }
+procedure TWorkbook.ShrinkSpans(sheet: TSheet);
+var
+  shrink: TSpanShrinker;
+  i, k: Integer;
+  list: TList;
+  cell: TCell;
+  old: TSheetDirectory;
+  txt: string;
+begin
+  shrink := TSpanShrinker.Create;
+  list := TList.Create;
+  old := SheetDirectory;
+  SheetDirectory := Self;
+  try
+    shrink.Gone := sheet.SheetId;
+    SetLength(shrink.Order, FSheets.Count);
+    for i := 0 to FSheets.Count - 1 do shrink.Order[i] := TSheet(FSheets[i]).SheetId;
+    for i := 0 to FSheets.Count - 1 do
+    begin
+      if TSheet(FSheets[i]) = sheet then continue;
+      list.Clear;
+      TSheet(FSheets[i]).EachCell(@CollectFormulaCells, list);
+      for k := 0 to list.Count - 1 do
+      begin
+        cell := TCell(list[k]);
+        shrink.Changed := False;
+        cell.Formula.CollectRefs(shrink);
+        if not shrink.Changed then continue;
+        txt := cell.Formula.Refresh;
+        TSheet(FSheets[i]).Put(cell.Row, cell.Col, txt);
+      end;
+    end;
+  finally
+    SheetDirectory := old;
+    list.Free;
+    shrink.Free;
+  end;
+end;
+
 function TWorkbook.Detach(sheet: TSheet; out owned: Boolean): Boolean;
 var
   i: Integer;
@@ -1097,6 +1138,7 @@ begin
   Result := (i >= 0) and (FSheets.Count > 1);
   if not Result then exit;
   owned := FOwned[i];
+  ShrinkSpans(sheet);
   FSheets.Delete(i);
   FNames.Delete(i);
   System.Move(FOwned[i + 1], FOwned[i], (FSheets.Count - i) * SizeOf(Boolean));

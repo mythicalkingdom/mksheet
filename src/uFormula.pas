@@ -174,6 +174,21 @@ type
     procedure AddRangeOn(sheet, r1, c1, r2, c2: Integer); virtual;
   end;
 
+  { walked over a formula, moves an end of a sheet span off a sheet that is about to go: the span gets shorter }
+  TSpanShrinker = class(TRefCollector)
+  public
+    Gone: Integer;
+    Order: TSheetIds;        { every sheet, as they stand }
+    Changed: Boolean;
+    procedure AddCell(r, c: Integer); override;
+    procedure AddRange(r1, c1, r2, c2: Integer); override;
+    procedure AddName(const name: string); override;
+    procedure AddVolatile; override;
+    procedure AddCellOn(sheet, r, c: Integer); override;
+    procedure AddRangeOn(sheet, r1, c1, r2, c2: Integer); override;
+    procedure Shrink(var first, last: Integer);
+  end;
+
   TNode = class
   public
     function Eval(src: TCellSource): TValue; virtual; abstract;
@@ -267,6 +282,8 @@ function ArgString(node: TNode; src: TCellSource; out s: string; out bad: TValue
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
 { an argument written as nothing, as in OFFSET(A1;1;0;;2) }
 function IsOmitted(node: TNode): Boolean;
+{ a single cell named alone, as A1 }
+function IsCellRef(node: TNode): Boolean;
 { the name a node is, '' when it is something else }
 function NodeName(node: TNode): string;
 
@@ -330,6 +347,11 @@ function IsValidName(const s: string): Boolean;
 function IsCellAddress(const s: string): Boolean;
 
 function IsNumberLiteral(const s: string; out d: Double): Boolean;
+{ text that a spreadsheet takes as a number: also money, percent, thousands, fractions, dates and times }
+function TextNumber(const s: string; out d: Double): Boolean;
+var
+  { reads the forms that are not plain numbers; set by uFnTime }
+  ReadTextNumber: function(const s: string; out d: Double): Boolean;
 { Shortest text that reads back as the same value (15 significant digits) }
 function NumToRaw(d: Double): string;
 { a number as text for joining to other text: 15 significant digits at most, as spreadsheets show it }
@@ -573,6 +595,12 @@ begin
   Result.IsEmpty := True;
 end;
 
+function TextNumber(const s: string; out d: Double): Boolean;
+begin
+  Result := IsNumberLiteral(Trim(s), d);
+  if not Result and (FormulaDialect = fdOpen) and Assigned(ReadTextNumber) then Result := ReadTextNumber(s, d);
+end;
+
 function IsNumberLiteral(const s: string; out d: Double): Boolean;
 var
   i, n: Integer;
@@ -637,7 +665,7 @@ begin
       begin
         { as spreadsheets have it: text that reads as a number is one, other text cannot be worked with }
         d := 0;
-        Result := IsNumberLiteral(Trim(v.Str), d);
+        Result := TextNumber(v.Str, d);
       end;
   else
     Result := False;
@@ -1614,6 +1642,11 @@ var
   ids: TSheetIds;
   i: Integer;
 begin
+  if c is TSpanShrinker then
+  begin
+    TSpanShrinker(c).Shrink(First, Last);
+    exit;
+  end;
   if SheetDirectory = nil then exit;
   ids := SheetDirectory.Between(First, Last);
   for i := 0 to High(ids) do
@@ -1626,6 +1659,38 @@ end;
 procedure TSpanNode.Emit(w: TRpnWriter);
 begin
   w.PutFunc(32, 0, False);
+end;
+
+procedure TSpanShrinker.AddCell(r, c: Integer); begin end;
+procedure TSpanShrinker.AddRange(r1, c1, r2, c2: Integer); begin end;
+procedure TSpanShrinker.AddName(const name: string); begin end;
+procedure TSpanShrinker.AddVolatile; begin end;
+procedure TSpanShrinker.AddCellOn(sheet, r, c: Integer); begin end;
+procedure TSpanShrinker.AddRangeOn(sheet, r1, c1, r2, c2: Integer); begin end;
+
+procedure TSpanShrinker.Shrink(var first, last: Integer);
+
+  function At(id: Integer): Integer;
+  begin
+    for Result := High(Order) downto 0 do
+      if Order[Result] = id then exit;
+    Result := -1;
+  end;
+
+var
+  a, b: Integer;
+begin
+  if (first = last) or ((first <> Gone) and (last <> Gone)) then exit;
+  a := At(first);
+  b := At(last);
+  if (a < 0) or (b < 0) then exit;
+  if first = Gone then
+  begin
+    if b > a then first := Order[a + 1] else first := Order[a - 1];
+  end
+  else if a > b then last := Order[b + 1]
+  else last := Order[b - 1];
+  Changed := True;
 end;
 
 function DirectoryDates: Boolean;
@@ -1744,6 +1809,11 @@ begin
     Result := src.FindName(TNameNode(node).Name, r1, c1, r2, c2)
   else if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) then
     Result := Funcs[TFuncNode(node).Def].Ref(TFuncNode(node).Args, src, r1, c1, r2, c2);
+end;
+
+function IsCellRef(node: TNode): Boolean;
+begin
+  Result := node is TRefNode;
 end;
 
 function RectOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;

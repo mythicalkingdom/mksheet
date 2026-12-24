@@ -4,6 +4,8 @@ program excelways_test;
 {$mode objfpc}{$H+}
 uses {$ifdef unix}cwstring,{$endif} SysUtils, Classes, uSheet, uWorkbook, uCalc, uXlsx, uOds, uFormula;
 var
+  cell: TCell;
+  got: string;
   book, back, b2: TWorkbook;
   calc: TCalc;
   sh: TSheet;
@@ -21,6 +23,15 @@ function Num(s: TSheet; r, c: Integer): Double;
 begin
   if s.Find(r, c).Val.Kind = vkNum then Num := s.Find(r, c).Val.Num else Num := -12345;
 end;
+
+const
+  more: array[0..19, 0..1] of string = (
+    ('="2024-03-15"-45000', '366'), ('="$1,234.50"+0', '1234.5'), ('="50%"+0', '0.5'), ('="(5)"+0', '-5'),
+    ('="3:30 PM"*24', '15.5'), ('="March 5, 2024"+0', '45356'), ('="2024-03-15 06:00"+0', '45366.25'), ('="1 1/2"+0', '1.5'),
+    ('=IFERROR("1,00"+0;"no")', 'no'), ('=DOLLAR("$1.00")', '$1.00'), ('=ROW()', '20'), ('=COLUMN()', '1'),
+    ('=WEEKNUM(39516;11)', '10'), ('=WEEKNUM(39516;17)', '11'), ('=HLOOKUP("z";B1:F2;2;TRUE())', '5'),
+    ('=HLOOKUP(K1;B3:D3;1;FALSE())', '0'), ('=IFERROR(MODE("1";1);"none")', 'none'), ('=T(B1:C1)', 'a'),
+    ('=SUMIF(B1:E1;"d";B2)', '4'), ('=TEXT(-0.001;"[s]")', '-86'));
 
 const
   sums: array[0..21, 0..1] of string = (
@@ -145,6 +156,36 @@ begin
   end;
   DeleteFile('excelways_span.xlsx');
   DeleteFile('excelways_span.ods');
+  { text read as a number, the functions that look further, and a span that loses its end sheet }
+  b2 := TWorkbook.Create;
+  b2.Add('x');
+  for i := 0 to High(more) do b2[0].Put(i + 10, 1, more[i, 0]);
+  b2[0].Put(1, 2, '''a'); b2[0].Put(1, 3, '''b'); b2[0].Put(1, 4, '''d'); b2[0].Put(1, 5, '''c');
+  for i := 2 to 5 do b2[0].Put(2, i, IntToStr(i));
+  b2[0].Put(3, 2, '-5'); b2[0].Put(3, 3, '0'); b2[0].Put(3, 4, '5');
+  calc := TCalc.CreateBook(b2);
+  calc.Recalc;
+  for i := 0 to High(more) do
+  begin
+    cell := b2[0].Find(i + 10, 1);
+    if cell.Val.Kind = vkNum then got := FloatToStr(cell.Val.Num)
+    else if cell.Val.Kind = vkStr then got := cell.Val.Str else got := 'error';
+    Check(got = more[i, 1], more[i, 0] + ' gives ' + more[i, 1] + ', not ' + got);
+  end;
+  calc.Free;
+  b2.Free;
+  b2 := TWorkbook.Create;
+  b2.Add('Sum'); b2.Add('Jan'); b2.Add('Feb'); b2.Add('Mar');
+  for i := 1 to 3 do b2[i].Put(1, 2, IntToStr(i));
+  b2[0].Put(1, 1, '=SUM(Jan:Mar.B1)');
+  b2.Delete(b2[3]);
+  Check(b2[0].Find(1, 1).Raw = '=SUM(Jan:Feb.B1)', 'the last sheet goes: ' + b2[0].Find(1, 1).Raw);
+  b2.Delete(b2[1]);
+  Check(b2[0].Find(1, 1).Raw = '=SUM(Feb:Feb.B1)', 'the first sheet goes: ' + b2[0].Find(1, 1).Raw);
+  calc := TCalc.CreateBook(b2);
+  calc.Recalc;
+  Check(Num(b2[0], 1, 1) = 2, 'one sheet left');
+  calc.Free;
   WriteLn(total - fails, '/', total, ' checks passed');
   if fails > 0 then Halt(1);
 end.
