@@ -30,7 +30,7 @@ procedure LoadOds(book: TWorkbook; const fileName: string);
 
 implementation
 
-uses uPageSetup, uArray, uSafeFile, uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot;
+uses uPageSetup, uArray, uSafeFile, uFilter, DOM, XMLRead, Zipper, zstream, Math, Generics.Collections, uLimits, uFormula, uDates, uStyles, uNumFmt, uCondFmt, uValidate, uChart, fpjson, jsonparser, uCsv, uPivot, uXlsx, base64, uProtect, StrUtils;
 
 const
   Mime = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -262,6 +262,10 @@ begin
     vaTop: cp := cp + ' style:vertical-align="top"';
   end;
   if s.Wrap then cp := cp + ' fo:wrap-option="wrap"';
+  { what protecting the sheet does to the cell (without either it is locked, which is the usual) }
+  if s.Unlocked and s.HideFormula then cp := cp + ' style:cell-protect="formula-hidden"'
+  else if s.Unlocked then cp := cp + ' style:cell-protect="none"'
+  else if s.HideFormula then cp := cp + ' style:cell-protect="protected formula-hidden"';
   cp := cp + BorderXml('fo:border-left', s.Borders[0]) + BorderXml('fo:border-right', s.Borders[1]) +
     BorderXml('fo:border-top', s.Borders[2]) + BorderXml('fo:border-bottom', s.Borders[3]);
   pp := '';
@@ -1243,6 +1247,73 @@ begin
     Result := '<office:automatic-styles>' + layouts + '</office:automatic-styles><office:master-styles>' + masters + '</office:master-styles>';
 end;
 
+{ the name of a sheet's own table style, '' when the usual will do }
+function TableStyle(book: TWorkbook; i: Integer): string;
+begin
+  if book[i].Layout.Page.Present then Result := 'taP' + IntToStr(i + 1)
+  else if book[i].Layout.TabColor >= 0 then Result := 'ta' + IntToStr(i + 1)
+  else Result := '';
+end;
+
+function Listed(const a: TIntArray; v: Integer): Boolean;
+var
+  i: Integer;
+begin
+  for i := 0 to High(a) do if a[i] = v then exit(True);
+  Result := False;
+end;
+
+{ takes the open groups from depth to the level of row (column) i }
+function GroupTags(lay: TSheetLayout; isRow: Boolean; i: Integer; var depth: Integer): string;
+var
+  level, k, last: Integer;
+  tag, shut: string;
+  folded: Boolean;
+begin
+  Result := '';
+  if i < 1 then level := 0 else level := lay.GroupLevel(isRow, i);
+  if isRow then tag := 'table:table-row-group' else tag := 'table:table-column-group';
+  while depth > level do begin Result := Result + '</' + tag + '>'; Dec(depth); end;
+  while depth < level do
+  begin
+    Inc(depth);
+    { folded when every line of it is hidden }
+    folded := True;
+    last := i;
+    while folded and (lay.GroupLevel(isRow, last) >= depth) do
+    begin
+      if isRow then folded := lay.RowHidden(last) else folded := lay.ColHidden(last);
+      Inc(last);
+    end;
+    shut := '';
+    if folded then shut := ' table:display="false"';
+    Result := Result + '<' + tag + shut + '>';
+  end;
+end;
+
+{ the address of the link on a cell as a document says it ('#Sheet.A1' a place within), '' none }
+function LinkHref(book: TWorkbook; lay: TSheetLayout; r, c: Integer): string;
+var
+  i, p: Integer;
+  place: string;
+begin
+  Result := '';
+  for i := 0 to High(lay.Kept) do
+    with lay.Kept[i] do
+      if IsLink and (r >= R1) and (r <= R2) and (c >= C1) and (c <= C2) then
+      begin
+        Result := Target;
+        if Location <> '' then
+        begin
+          place := NumbersToSheets(book, Location);
+          p := LastDelimiter('!', place);
+          if p > 0 then place[p] := '.';
+          if place <> '' then Result := Result + '#' + place;
+        end;
+        exit;
+      end;
+end;
+
 function AutomaticStylesXml(book: TWorkbook; names: TStyleNames): string;
 var
   i, n: Integer;
@@ -1272,12 +1343,37 @@ begin
   end;
   { a hidden sheet }
   Result := Result + '<style:style style:name="taHidden" style:family="table"><style:table-properties table:display="false"/></style:style>'#10;
-  { a sheet with a page of its own }
   for i := 0 to book.Count - 1 do
-    if book[i].Layout.Page.Present then
-      Result := Result + '<style:style style:name="taP' + IntToStr(i + 1) + '" style:family="table" style:master-page-name="mp' +
-        IntToStr(i + 1) + '"><style:table-properties table:display="' +
-        LowerCase(BoolToStr(book[i].Layout.Visibility = svShown, 'true', 'false')) + '"/></style:style>'#10;
+  begin
+    { a sheet with a page or a tab colour of its own }
+    if TableStyle(book, i) <> '' then
+    begin
+      Result := Result + '<style:style style:name="' + TableStyle(book, i) + '" style:family="table"';
+      if book[i].Layout.Page.Present then Result := Result + ' style:master-page-name="mp' + IntToStr(i + 1) + '"';
+      Result := Result + '><style:table-properties table:display="' +
+        LowerCase(BoolToStr(book[i].Layout.Visibility = svShown, 'true', 'false')) + '"';
+      if book[i].Layout.TabColor >= 0 then Result := Result + ' tableooo:tab-color="' + ColorToText(book[i].Layout.TabColor) + '"';
+      Result := Result + '/></style:style>'#10;
+    end;
+    { rows and columns that start a printed page }
+    with book[i].Layout do
+    begin
+      for n := 0 to High(RowBreaks) do
+      begin
+        dn := '';
+        if RowHeightIsSet(RowBreaks[n]) then dn := ' style:row-height="' + Pt(RowHeight(RowBreaks[n])) + '" style:use-optimal-row-height="false"';
+        Result := Result + Format('<style:style style:name="rb%d_%d" style:family="table-row"><style:table-row-properties fo:break-before="page"%s/></style:style>'#10,
+          [i + 1, RowBreaks[n], dn]);
+      end;
+      for n := 0 to High(ColBreaks) do
+      begin
+        dn := '';
+        if ColWidthIsSet(ColBreaks[n]) then dn := ' style:column-width="' + Pt(ColWidth(ColBreaks[n])) + '"';
+        Result := Result + Format('<style:style style:name="cb%d_%d" style:family="table-column"><style:table-column-properties fo:break-before="page"%s/></style:style>'#10,
+          [i + 1, ColBreaks[n], dn]);
+      end;
+    end;
+  end;
   Result := Result + '</office:automatic-styles>'#10;
 end;
 
@@ -1377,7 +1473,7 @@ function SettingsXml(book: TWorkbook): string;
 var
   i: Integer;
   lay: TSheetLayout;
-  s, items: string;
+  s, items, active: string;
 
   function Item(const name, typ, value: string): string;
   begin
@@ -1390,23 +1486,29 @@ begin
   for i := 0 to book.Count - 1 do
   begin
     lay := book[i].Layout;
-    if (lay.FreezeRows = 0) and (lay.FreezeCols = 0) then continue;
     items := '';
+    if lay.HideGrid then items := items + Item('ShowGrid', 'boolean', 'false');
+    if lay.HideZeros then items := items + Item('ShowZeroValues', 'boolean', 'false');
+    if lay.Zoom > 0 then items := items + Item('ZoomType', 'short', '0') + Item('ZoomValue', 'int', IntToStr(lay.Zoom));
     if lay.FreezeCols > 0 then
       items := items + Item('HorizontalSplitMode', 'short', '2') + Item('HorizontalSplitPosition', 'int', IntToStr(lay.FreezeCols)) +
         Item('PositionRight', 'int', IntToStr(lay.FreezeCols));
     if lay.FreezeRows > 0 then
       items := items + Item('VerticalSplitMode', 'short', '2') + Item('VerticalSplitPosition', 'int', IntToStr(lay.FreezeRows)) +
         Item('PositionBottom', 'int', IntToStr(lay.FreezeRows));
-    items := items + Item('ActiveSplitRange', 'short', '2');
+    if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then items := items + Item('ActiveSplitRange', 'short', '2');
+    if items = '' then continue;
     s := s + '<config:config-item-map-entry config:name="' + XmlEsc(book.Names[i]) + '">' + items + '</config:config-item-map-entry>';
   end;
-  if s = '' then exit;
+  active := '';
+  for i := 0 to book.Count - 1 do
+    if (i > 0) and book[i].Layout.ActiveTab then active := Item('ActiveTable', 'string', XmlEsc(book.Names[i]));
+  if (s = '') and (active = '') then exit;
   Result := '<?xml version="1.0" encoding="UTF-8"?>'#10 +
     '<office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" office:version="1.2">' +
     '<office:settings><config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views">' +
     '<config:config-item-map-entry>' + Item('ViewId', 'string', 'view1') + '<config:config-item-map-named config:name="Tables">' + s +
-    '</config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>'#10;
+    '</config:config-item-map-named>' + active + '</config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>'#10;
 end;
 
 { the condition text of a validation rule, as LibreOffice writes it }
@@ -1649,6 +1751,7 @@ end;
 
 procedure WriteSheet(m: TStream; book: TWorkbook; sh: TSheet; const name: string; names: TStyleNames; sheetNo: Integer; objects: TStringList);
 var
+  depth, bookNo: Integer;
   cells: TList;
   items: TItems;
   n, i, j, r, c, lastRow, lastCol, maxc, k, run, gap, mi: Integer;
@@ -1692,7 +1795,8 @@ var
   function ColAttrs(cc: Integer): string;
   begin
     Result := '';
-    if lay.ColWidthIsSet(cc) then Result := ' table:style-name="co' + IntToStr(names.Cols.IndexOf(Pt(lay.ColWidth(cc))) + 1) + '"';
+    if Listed(lay.ColBreaks, cc) then Result := Format(' table:style-name="cb%d_%d"', [bookNo + 1, cc])
+    else if lay.ColWidthIsSet(cc) then Result := ' table:style-name="co' + IntToStr(names.Cols.IndexOf(Pt(lay.ColWidth(cc))) + 1) + '"';
     if lay.ColHidden(cc) then Result := Result + ' table:visibility="collapse"';
     if lay.LineStyle(False, cc) <> 0 then
       Result := Result + ' table:default-cell-style-name="ce' + IntToStr(lay.LineStyle(False, cc)) + '"';
@@ -1812,6 +1916,20 @@ begin
         AddItem(rows[i], 0, nil, False, 1, 1);
         seen.AddOrSetValue(Int64(rows[i]) shl 16, 0);
       end;
+    { rows in a group, and rows that start a page, are each said }
+    rows := lay.Grouped(True);
+    for i := 0 to High(rows) do
+      if not seen.ContainsKey(Int64(rows[i]) shl 16) then
+      begin
+        AddItem(rows[i], 0, nil, False, 1, 1);
+        seen.AddOrSetValue(Int64(rows[i]) shl 16, 0);
+      end;
+    for i := 0 to High(lay.RowBreaks) do
+      if not seen.ContainsKey(Int64(lay.RowBreaks[i]) shl 16) then
+      begin
+        AddItem(lay.RowBreaks[i], 0, nil, False, 1, 1);
+        seen.AddOrSetValue(Int64(lay.RowBreaks[i]) shl 16, 0);
+      end;
     SetLength(items, n);
     SortItems(items);
     maxc := 1;
@@ -1819,16 +1937,29 @@ begin
     rows := lay.ColsSet;
     if (Length(rows) > 0) and (rows[High(rows)] > maxc) then maxc := rows[High(rows)];
     if lay.LastHiddenCol > maxc then maxc := lay.LastHiddenCol;
+    rows := lay.Grouped(False);
+    if (Length(rows) > 0) and (rows[High(rows)] > maxc) then maxc := rows[High(rows)];
+    for i := 0 to High(lay.ColBreaks) do if lay.ColBreaks[i] > maxc then maxc := lay.ColBreaks[i];
     extra := HelperRunsJson(sh);
     if extra <> '' then extra := ' mk:helpers="' + XmlEsc(extra) + '"';
     if ValidationsJson(sh) <> '' then extra := extra + ' mk:validations="' + XmlEsc(ValidationsJson(sh)) + '"';
-    if lay.Page.Present then
-    begin
-      { (the sheet's number in the workbook) }
-      for k := 0 to book.Count - 1 do
-        if book[k] = sh then extra := extra + ' table:style-name="taP' + IntToStr(k + 1) + '"';
-    end
+    bookNo := 0;
+    for k := 0 to book.Count - 1 do
+      if book[k] = sh then bookNo := k;
+    if TableStyle(book, bookNo) <> '' then extra := extra + ' table:style-name="' + TableStyle(book, bookNo) + '"'
     else if lay.Visibility <> svShown then extra := extra + ' table:style-name="taHidden"';
+    if lay.Protection <> '' then
+    begin
+      extra := extra + ' table:protected="true" mk:protection="' + XmlEsc(lay.Protection) + '"';
+      { Excel's old short password can be said in a way other programs check }
+      k := Pos('password="', lay.Protection);
+      if k > 0 then
+      begin
+        k := StrToIntDef('$' + Copy(lay.Protection, k + 10, 4), 0);
+        extra := extra + ' table:protection-key="' + EncodeStringBase64(Chr(k shr 8) + Chr(k and $FF)) +
+          '" table:protection-key-digest-algorithm="http://docs.oasis-open.org/office/ns/table/legacy-hash-excel"';
+      end;
+    end;
     if lay.Visibility = svVeryHidden then extra := extra + ' mk:very-hidden="true"';
     if OdsPrintRanges(name, lay) <> '' then extra := extra + ' table:print-ranges="' + XmlEsc(OdsPrintRanges(name, lay)) + '"';
     if lay.TitleRow1 + lay.TitleCol1 > 0 then
@@ -1838,21 +1969,28 @@ begin
     for i := 0 to High(rows) do if rows[i] > maxc then maxc := rows[i];
     { columns: runs of columns that are alike }
     c := 1;
+    depth := 0;
     while c <= maxc do
     begin
       vis := ColAttrs(c);
       run := 1;
-      while (c + run <= maxc) and (ColAttrs(c + run) = vis) do Inc(run);
+      while (c + run <= maxc) and (ColAttrs(c + run) = vis) and (lay.GroupLevel(False, c + run) = lay.GroupLevel(False, c)) do Inc(run);
+      PutString(m, GroupTags(lay, False, c, depth));
       PutString(m, '<table:table-column' + vis + ' table:number-columns-repeated="' + IntToStr(run) + '"/>'#10);
       Inc(c, run);
     end;
+    PutString(m, GroupTags(lay, False, 0, depth));
     lastRow := 0;
     i := 0;
     while i < n do
     begin
       r := items[i].R;
       if r > lastRow + 1 then
+      begin
+        PutString(m, GroupTags(lay, True, 0, depth));
         PutString(m, EmptyRows(r - lastRow - 1));
+      end;
+      PutString(m, GroupTags(lay, True, r, depth));
       row := '';
       lastCol := 0;
       while (i < n) and (items[i].R = r) do
@@ -1870,6 +2008,20 @@ begin
           else
           begin
             if items[i].Cell <> nil then st := CellXml(items[i].Cell, sh) else st := '<table:table-cell/>';
+            attrs := LinkHref(book, lay, items[i].R, c);
+            if (attrs <> '') and (Pos('<text:p>', st) > 0) then
+            begin
+              { others read the words, and the link with them, only when the value is not said again beside them }
+              k := Pos(' office:string-value="', st);
+              if (k > 0) and (k < Pos('<text:p>', st)) and (items[i].Cell.Formula = nil) then
+                Delete(st, k, PosEx('"', st, k + Length(' office:string-value="')) - k + 1);
+              st := StringReplace(st, '<text:p>', '<text:p><text:a xlink:type="simple" xlink:href="' + XmlEsc(attrs) + '">', []);
+              st := StringReplace(st, '</text:p>', '</text:a></text:p>', []);
+            end
+            { a number with a link has no words written otherwise }
+            else if (attrs <> '') and (items[i].Cell <> nil) and (Copy(st, Length(st) - 1, 2) = '/>') then
+              st := Copy(st, 1, Length(st) - 2) + '><text:p><text:a xlink:type="simple" xlink:href="' + XmlEsc(attrs) + '">' +
+                XmlEsc(items[i].Cell.Raw) + '</text:a></text:p></table:table-cell>';
             attrs := '';
             { a plain cell says so where its row or column would otherwise give it a look }
             if (items[i].Style <> 0) or (lay.DefaultStyleIndex(r, c) <> 0) then
@@ -1911,12 +2063,15 @@ begin
         EmptyCells(MaxCol - lastCol, lay.LineStyle(True, r));
         vis := vis + ' table:default-cell-style-name="ce' + IntToStr(lay.LineStyle(True, r)) + '"';
       end;
-      if lay.RowHeightIsSet(r) then
+      if Listed(lay.RowBreaks, r) then
+        PutString(m, Format('<table:table-row table:style-name="rb%d_%d"', [bookNo + 1, r]) + vis + '>' + row + '</table:table-row>'#10)
+      else if lay.RowHeightIsSet(r) then
         PutString(m, '<table:table-row table:style-name="ro' + IntToStr(names.Rows.IndexOf(Pt(lay.RowHeight(r))) + 1) + '"' + vis + '>' + row + '</table:table-row>'#10)
       else
         PutString(m, '<table:table-row' + vis + '>' + row + '</table:table-row>'#10);
       lastRow := r;
     end;
+    PutString(m, GroupTags(lay, True, 0, depth));
     { a column's style reaches only the cells that are listed, so list them to the foot of the sheet }
     if (Length(lay.StyledLines(False)) > 0) and (lastRow < MaxRow) then PutString(m, EmptyRows(MaxRow - lastRow));
     PutString(m, CondFormatsXml(sh, name));
@@ -1963,6 +2118,7 @@ begin
       ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"' +
       ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"' +
       ' xmlns:mk="urn:mythicalkingdom:mksheet:1.0"' +
+      ' xmlns:tableooo="http://openoffice.org/2009/table"' +
       ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"' +
       ' xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"' +
       ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"' +
@@ -2457,6 +2613,13 @@ begin
         if v = 'transparent' then st.BackColor := -1 else if v <> '' then st.BackColor := TextToColor(v);
         v := Attr(c, 'style:vertical-align');
         if v = 'top' then st.VAlign := vaTop else if v = 'middle' then st.VAlign := vaMiddle else if v = 'bottom' then st.VAlign := vaBottom;
+        v := Attr(c, 'style:cell-protect');
+        if v <> '' then
+        begin
+          st.Unlocked := (v = 'none') or (v = 'formula-hidden');
+          st.HideFormula := Pos('formula-hidden', v) > 0;
+          if v = 'hidden-and-protected' then st.HideFormula := True;
+        end;
         v := Attr(c, 'fo:wrap-option');
         if v <> '' then st.Wrap := v = 'wrap';
         v := Attr(c, 'fo:border');
@@ -2912,6 +3075,72 @@ begin
   GArrays := nil;
 end;
 
+{ a text:a in the cell's words is its link }
+procedure ReadLink(sh: TSheet; cell: TDOMNode; r, c: Integer);
+var
+  pn, a: TDOMNode;
+  href, place: string;
+  item: TKeptItem;
+  p, n: Integer;
+begin
+  pn := cell.FirstChild;
+  while pn <> nil do
+  begin
+    if (pn.NodeType = ELEMENT_NODE) and (UTF8Encode(pn.NodeName) = 'text:p') then
+    begin
+      a := pn.FirstChild;
+      while a <> nil do
+      begin
+        if (a.NodeType = ELEMENT_NODE) and (UTF8Encode(a.NodeName) = 'text:a') then
+        begin
+          href := Attr(a, 'xlink:href');
+          if href = '' then exit;
+          item := Default(TKeptItem);
+          item.IsLink := True;
+          item.R1 := r; item.C1 := c; item.R2 := r; item.C2 := c;
+          if href[1] = '#' then
+          begin
+            place := Copy(href, 2, MaxInt);
+            p := LastDelimiter('.', place);
+            if p > 0 then place[p] := '!';
+            if (place <> '') and (place[1] = '$') then Delete(place, 1, 1);
+            item.Location := SheetsToNumbers(Ctx.Book, place);
+          end
+          else item.Target := href;
+          n := Length(sh.Layout.Kept);
+          SetLength(sh.Layout.Kept, n + 1);
+          sh.Layout.Kept[n] := item;
+          exit;
+        end;
+        a := a.NextSibling;
+      end;
+    end;
+    pn := pn.NextSibling;
+  end;
+end;
+
+{ the page breaks and, for a line in groups, how deep }
+function StyleBreaks(const family, name: string): Boolean;
+var
+  st, ch: TDOMNode;
+begin
+  Result := False;
+  st := FindStyle(family, name);
+  if st = nil then exit;
+  ch := st.FirstChild;
+  while ch <> nil do
+  begin
+    if (ch.NodeType = ELEMENT_NODE) and (Attr(ch, 'fo:break-before') = 'page') then exit(True);
+    ch := ch.NextSibling;
+  end;
+end;
+
+procedure AddBreak(var a: TIntArray; at: Integer);
+begin
+  SetLength(a, Length(a) + 1);
+  a[High(a)] := at;
+end;
+
 procedure ReadCells(sh: TSheet; rowNode: TDOMNode; r: Integer; first: Boolean);
 var
   cn, an, pn: TDOMNode;
@@ -2943,6 +3172,7 @@ begin
           Cols := StrToIntDef(Attr(cn, 'table:number-matrix-columns-spanned'), 1);
         end;
       end;
+      if (nm = 'table:table-cell') and (col < MaxCol) and (r <= MaxRow) then ReadLink(sh, cn, r, col + 1);
       filled := raw <> '';
       if raw <> '' then
       begin
@@ -3036,7 +3266,7 @@ begin
   end;
 end;
 
-procedure ReadColumns(sh: TSheet; parent: TDOMNode; var col: Integer);
+procedure ReadColumns(sh: TSheet; parent: TDOMNode; var col: Integer; depth: Integer = 0);
 var
   n, st, ch: TDOMNode;
   nm, sn: string;
@@ -3054,7 +3284,11 @@ begin
       if (Attr(n, 'table:visibility') = 'collapse') or (Attr(n, 'table:visibility') = 'filter') then
         for i := 0 to Min(rep, 1024) - 1 do
           if col + 1 + i <= MaxCol then sh.Layout.SetColHidden(col + 1 + i, True);
+      if depth > 0 then
+        for i := 0 to Min(rep, 1024) - 1 do
+          if col + 1 + i <= MaxCol then sh.Layout.SetGroupLevel(False, col + 1 + i, depth);
       sn := Attr(n, 'table:style-name');
+      if (sn <> '') and (col > 0) and (col < MaxCol) and StyleBreaks('table-column', sn) then AddBreak(sh.Layout.ColBreaks, col + 1);
       if sn <> '' then
       begin
         st := FindStyle('table-column', sn);
@@ -3084,13 +3318,14 @@ begin
       end;
       Inc(col, rep);
     end
-    else if (nm = 'table:table-column-group') or (nm = 'table:table-header-columns') or (nm = 'table:table-columns') then
-      ReadColumns(sh, n, col);
+    else if nm = 'table:table-column-group' then ReadColumns(sh, n, col, depth + 1)
+    else if (nm = 'table:table-header-columns') or (nm = 'table:table-columns') then
+      ReadColumns(sh, n, col, depth);
     n := n.NextSibling;
   end;
 end;
 
-procedure ReadRows(sh: TSheet; parent: TDOMNode; var row: Integer);
+procedure ReadRows(sh: TSheet; parent: TDOMNode; var row: Integer; depth: Integer = 0);
 var
   n, st, ch: TDOMNode;
   nm, sn: string;
@@ -3112,7 +3347,11 @@ begin
         for i := 0 to Min(rrep, 1000) - 1 do ReadCells(sh, n, row + 1 + i, i = 0);
       if ((Attr(n, 'table:visibility') = 'collapse') or (Attr(n, 'table:visibility') = 'filter')) and (rrep <= 1000) then
         for i := 0 to rrep - 1 do sh.Layout.SetRowHidden(row + 1 + i, True);
+      if (depth > 0) and (rrep <= 100000) then
+        for i := 0 to rrep - 1 do
+          if row + 1 + i <= MaxRow then sh.Layout.SetGroupLevel(True, row + 1 + i, depth);
       sn := Attr(n, 'table:style-name');
+      if (sn <> '') and (row > 0) and (row < MaxRow) and StyleBreaks('table-row', sn) then AddBreak(sh.Layout.RowBreaks, row + 1);
       if sn <> '' then
       begin
         st := FindStyle('table-row', sn);
@@ -3129,8 +3368,9 @@ begin
       end;
       Inc(row, rrep);
     end
-    else if (nm = 'table:table-header-rows') or (nm = 'table:table-row-group') or (nm = 'table:table-rows') then
-      ReadRows(sh, n, row);
+    else if nm = 'table:table-row-group' then ReadRows(sh, n, row, depth + 1)
+    else if (nm = 'table:table-header-rows') or (nm = 'table:table-rows') then
+      ReadRows(sh, n, row, depth);
     n := n.NextSibling;
   end;
 end;
@@ -3844,6 +4084,22 @@ begin
           begin
             sh := book.Find(Attr(e, 'config:name'));
             hm := 0; vm := 0; hp := 0; vp := 0;
+            if sh <> nil then
+            begin
+              it := e.FirstChild;
+              while it <> nil do
+              begin
+                if (it.NodeType = ELEMENT_NODE) and (UTF8Encode(it.NodeName) = 'config:config-item') then
+                begin
+                  nm := Attr(it, 'config:name');
+                  v := UTF8Encode(it.TextContent);
+                  if (nm = 'ShowGrid') and (v = 'false') then sh.Layout.HideGrid := True
+                  else if (nm = 'ShowZeroValues') and (v = 'false') then sh.Layout.HideZeros := True
+                  else if (nm = 'ZoomValue') and (v <> '100') then sh.Layout.Zoom := StrToIntDef(v, 0);
+                end;
+                it := it.NextSibling;
+              end;
+            end;
             it := e.FirstChild;
             while it <> nil do
             begin
@@ -3866,6 +4122,11 @@ begin
           end;
           e := e.NextSibling;
         end;
+      end
+      else if (UTF8Encode(k.NodeName) = 'config:config-item') and (Attr(k, 'config:name') = 'ActiveTable') then
+      begin
+        sh := book.Find(UTF8Encode(k.TextContent));
+        if (sh <> nil) and (book.IndexOf(sh) > 0) then sh.Layout.ActiveTab := True;
       end
       else
         ReadFreezeIn(book, k);
@@ -4051,6 +4312,42 @@ begin
   sh.Layout.Page := p;
 end;
 
+{ protection and the tab colour }
+procedure ReadSheetLooks(sh: TSheet; table: TDOMNode);
+var
+  j: Integer;
+  ch: TDOMNode;
+  v, key: string;
+begin
+  if Attr(table, 'table:protected') = 'true' then
+  begin
+    sh.Layout.Protection := Attr(table, 'mk:protection');
+    if sh.Layout.Protection = '' then
+    begin
+      sh.Layout.Protection := MakeProtection('');
+      key := Attr(table, 'table:protection-key');
+      if (key <> '') and (Pos('legacy-hash-excel', Attr(table, 'table:protection-key-digest-algorithm')) > 0) then
+      begin
+        key := DecodeStringBase64(key);
+        if Length(key) = 2 then sh.Layout.Protection := ' password="' + IntToHex(Ord(key[1]) * 256 + Ord(key[2]), 4) + '"' + sh.Layout.Protection;
+      end;
+    end;
+  end;
+  j := Ctx.Nodes.IndexOf('table|' + Attr(table, 'table:style-name'));
+  if j < 0 then exit;
+  ch := TDOMNode(Ctx.Nodes.Objects[j]).FirstChild;
+  while ch <> nil do
+  begin
+    if ch.NodeType = ELEMENT_NODE then
+    begin
+      v := Attr(ch, 'tableooo:tab-color');
+      if v = '' then v := Attr(ch, 'table:tab-color');
+      if v <> '' then sh.Layout.TabColor := TextToColor(v);
+    end;
+    ch := ch.NextSibling;
+  end;
+end;
+
 procedure LoadOds(book: TWorkbook; const fileName: string);
 var
   j: Integer;
@@ -4142,6 +4439,7 @@ begin
       PutArrays;
       FlushValidations(book[i]);
       ReadTableSettings(book[i], TDOMNode(tables[i]));
+      ReadSheetLooks(book[i], TDOMNode(tables[i]));
       j := Ctx.Nodes.IndexOf('table|' + Attr(TDOMNode(tables[i]), 'table:style-name'));
       if (j >= 0) and (sdoc <> nil) then
         ReadPageOf(book[i], sdoc.DocumentElement, Attr(TDOMNode(Ctx.Nodes.Objects[j]), 'style:master-page-name'));

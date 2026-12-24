@@ -92,7 +92,7 @@ begin
       item.Display := Attr(e, 'display');
       item.Tip := Attr(e, 'tooltip');
       AddKept(sh, item);
-      LeftOut(left, 'links (they work here; only .xlsx files keep them)');
+      LeftOut(left, 'links (they work here, and are saved to .xlsx and .ods)');
     end;
   finally
     list.Free;
