@@ -419,6 +419,9 @@ type
     TablesVersion: Integer;
     Styles: TStyleTable;
     FreezeRows, FreezeCols: Integer;
+    { a view split into panes that scroll apart: how many rows and columns the upper and the left pane are high and wide
+      (0 not split); not used together with frozen rows or columns }
+    SplitRows, SplitCols: Integer;
     { AutoFilter: the range whose first row holds the buttons (AutoR1 = 0 when there is none) and the
       columns now filtered, each by the one value its cells must show }
     AutoR1, AutoC1, AutoR2, AutoC2: Integer;
@@ -804,6 +807,8 @@ begin
   Pivots := Copy(src.Pivots);
   FreezeRows := src.FreezeRows;
   FreezeCols := src.FreezeCols;
+  SplitRows := src.SplitRows;
+  SplitCols := src.SplitCols;
   AutoR1 := src.AutoR1; AutoC1 := src.AutoC1; AutoR2 := src.AutoR2; AutoC2 := src.AutoC2;
   AutoCols := Copy(src.AutoCols);
   AutoVals := Copy(src.AutoVals);
@@ -871,6 +876,8 @@ begin
   Pivots := nil;
   FreezeRows := 0;
   FreezeCols := 0;
+  SplitRows := 0;
+  SplitCols := 0;
 end;
 
 function TSheetLayout.LineStyle(isRow: Boolean; i: Integer): Word;
@@ -2612,6 +2619,8 @@ begin
     end;
   if isRow and (at <= FreezeRows) then Inc(FreezeRows, count);
   if (not isRow) and (at <= FreezeCols) then Inc(FreezeCols, count);
+  if isRow and (at <= SplitRows) then Inc(SplitRows, count);
+  if (not isRow) and (at <= SplitCols) then Inc(SplitCols, count);
 end;
 
 procedure TSheetLayout.DeleteLines(isRow: Boolean; first, last: Integer);
@@ -2666,6 +2675,8 @@ begin
   end;
   if isRow and (FreezeRows >= first) then FreezeRows := Max(first - 1, FreezeRows - n);
   if (not isRow) and (FreezeCols >= first) then FreezeCols := Max(first - 1, FreezeCols - n);
+  if isRow and (SplitRows >= first) then SplitRows := Max(first - 1, SplitRows - n);
+  if (not isRow) and (SplitCols >= first) then SplitCols := Max(first - 1, SplitCols - n);
 end;
 
 procedure TSheetLayout.ClearStyles(r1, c1, r2, c2: Integer);

@@ -131,6 +131,9 @@ begin
 end;
 
 const
+  { what lies between the corner of an Excel window and its first cell, in twentieths of a point }
+  SplitHeadW = 390;
+  SplitHeadH = 300;
   NewerFunctions = ' LET TEXTSPLIT EXPAND WRAPROWS WRAPCOLS VALUETOTEXT ARRAYTOTEXT ENCODEURL MODE.MULT CEILING.PRECISE FLOOR.PRECISE ISO.CEILING SHEET SHEETS XMATCH TEXTBEFORE TEXTAFTER UNICODE UNICHAR COVARIANCE.P COVARIANCE.S FORECAST.LINEAR XLOOKUP IFS SWITCH IFNA MAXIFS MINIFS TEXTJOIN CONCAT DAYS ISOWEEKNUM STDEV.S STDEV.P VAR.S VAR.P ' +
     'PERCENTILE.INC QUARTILE.INC RANK.EQ RANK.AVG CEILING.MATH FLOOR.MATH AGGREGATE PERCENTILE.EXC QUARTILE.EXC MODE.SNGL ' +
     'NETWORKDAYS.INTL WORKDAY.INTL NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV CONFIDENCE.NORM PHI GAUSS SKEW.P BASE DECIMAL ARABIC ' +
@@ -844,6 +847,22 @@ begin
   Result := Result + '</' + tag + '>';
 end;
 
+{ the height of a row (width of a column) in points as Excel shows it: where nothing says, its own sizes and not the
+  stand-ins the engine or the window start with }
+function ExcelSize(sh: TSheet; isRow: Boolean; i: Integer): Double;
+begin
+  if isRow then
+  begin
+    Result := sh.Layout.RowHeight(i);
+    if not sh.Layout.RowHeightIsSet(i) and (Abs(Result - 12.8) < 0.01) then Result := 15;
+  end
+  else
+  begin
+    Result := sh.Layout.ColWidth(i);
+    if not sh.Layout.ColWidthIsSet(i) and (Abs(Result - 56) < 0.01) then Result := 48;
+  end;
+end;
+
 function SheetXml(book: TWorkbook; sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
   linkRels, newer, condExt: string;
@@ -860,7 +879,7 @@ var
   seen: TStringList;
   richAt: TStringList;            { cell reference -> its place in rich }
   rich: TRichTextArray;
-  d: Double;
+  d, w: Double;
   val: TValue;
   idx: Word;
   rowsOfCells: TStringList;
@@ -1082,6 +1101,24 @@ begin
       if lay.FreezeCols > 0 then Result := Result + ' xSplit="' + IntToStr(lay.FreezeCols) + '"';
       if lay.FreezeRows > 0 then Result := Result + ' ySplit="' + IntToStr(lay.FreezeRows) + '"';
       Result := Result + ' topLeftCell="' + ColLetters(lay.FreezeCols + 1) + IntToStr(lay.FreezeRows + 1) + '" state="frozen"/>';
+    end
+    else if (lay.SplitRows > 0) or (lay.SplitCols > 0) then
+    begin
+      { Excel says where the dividers are in twentieths of a point from the corner of the window, the headings included }
+      Result := Result + '<pane';
+      if lay.SplitCols > 0 then
+      begin
+        w := 0;
+        for k := 1 to lay.SplitCols do w := w + ExcelSize(sh, False, k);
+        Result := Result + ' xSplit="' + IntToStr(Round(w * 20) + SplitHeadW) + '"';
+      end;
+      if lay.SplitRows > 0 then
+      begin
+        w := 0;
+        for k := 1 to lay.SplitRows do w := w + ExcelSize(sh, True, k);
+        Result := Result + ' ySplit="' + IntToStr(Round(w * 20) + SplitHeadH) + '"';
+      end;
+      Result := Result + ' topLeftCell="' + ColLetters(lay.SplitCols + 1) + IntToStr(lay.SplitRows + 1) + '"/>';
     end;
     Result := Result + '</sheetView></sheetViews><sheetFormatPr';
     { (48 and 12.8 are the engine's own, 56 and 15 what mkcalc shows when a file says nothing) }
@@ -2283,6 +2320,22 @@ begin
   sh.Layout.SetScenarioList(list);
 end;
 
+{ the columns (rows) that come nearest to twips twentieths of a point }
+function SplitCount(sh: TSheet; isRow: Boolean; twips: Double): Integer;
+var
+  at, size: Double;
+begin
+  Result := 0;
+  at := 0;
+  while Result < 500 do
+  begin
+    size := ExcelSize(sh, isRow, Result + 1) * 20;
+    if at + size / 2 >= twips then break;
+    at := at + size;
+    Inc(Result);
+  end;
+end;
+
 procedure ReadSheet(sh: TSheet; doc: TXMLDocument; strings: TStringList; const xf: TIntArray; var unread: Integer; goRound: Boolean);
 var
   was: string;
@@ -2583,6 +2636,15 @@ begin
   end;
   dval := 0;
   if dval = 1 then;
+  { a split view: here, where the widths and heights are known, its places become counts of columns and rows }
+  n := Child(root, 'sheetViews');
+  if n <> nil then n := Child(n, 'sheetView');
+  if n <> nil then n := Child(n, 'pane');
+  if (n <> nil) and (Attr(n, 'state') <> 'frozen') and (Attr(n, 'state') <> 'frozenSplit') then
+  begin
+    sh.Layout.SplitCols := SplitCount(sh, False, StrToFloatDef(Attr(n, 'xSplit'), 0, DefaultFormatSettings) - SplitHeadW);
+    sh.Layout.SplitRows := SplitCount(sh, True, StrToFloatDef(Attr(n, 'ySplit'), 0, DefaultFormatSettings) - SplitHeadH);
+  end;
 end;
 
 {$I uXlsxRules.inc}

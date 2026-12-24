@@ -1486,7 +1486,8 @@ end;
 
 function SettingsXml(book: TWorkbook): string;
 var
-  i: Integer;
+  i, k: Integer;
+  w: Double;
   lay: TSheetLayout;
   s, items, active: string;
 
@@ -1511,7 +1512,26 @@ begin
     if lay.FreezeRows > 0 then
       items := items + Item('VerticalSplitMode', 'short', '2') + Item('VerticalSplitPosition', 'int', IntToStr(lay.FreezeRows)) +
         Item('PositionBottom', 'int', IntToStr(lay.FreezeRows));
-    if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then items := items + Item('ActiveSplitRange', 'short', '2');
+    if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then items := items + Item('ActiveSplitRange', 'short', '2')
+    else
+    begin
+      { a split, whose places are in pixels }
+      if lay.SplitCols > 0 then
+      begin
+        w := 0;
+        for k := 1 to lay.SplitCols do w := w + lay.ColWidth(k);
+        items := items + Item('HorizontalSplitMode', 'short', '1') + Item('HorizontalSplitPosition', 'int', IntToStr(Round(w / 0.75))) +
+          Item('PositionRight', 'int', IntToStr(lay.SplitCols));
+      end;
+      if lay.SplitRows > 0 then
+      begin
+        w := 0;
+        for k := 1 to lay.SplitRows do w := w + lay.RowHeight(k);
+        items := items + Item('VerticalSplitMode', 'short', '1') + Item('VerticalSplitPosition', 'int', IntToStr(Round(w / 0.75))) +
+          Item('PositionBottom', 'int', IntToStr(lay.SplitRows));
+      end;
+      if (lay.SplitCols > 0) or (lay.SplitRows > 0) then items := items + Item('ActiveSplitRange', 'short', '2');
+    end;
     if items = '' then continue;
     s := s + '<config:config-item-map-entry config:name="' + XmlEsc(book.Names[i]) + '">' + items + '</config:config-item-map-entry>';
   end;
@@ -4126,6 +4146,26 @@ begin
   end;
 end;
 
+{ the columns (rows) that come nearest to so many pixels }
+function PixelCount(sh: TSheet; isRow: Boolean; pixels: Integer): Integer;
+var
+  at, size: Double;
+begin
+  Result := 0;
+  at := 0;
+  while Result < 500 do
+  begin
+    { (the engine's own sizes stand for those the window shows: 15 and 56 points) }
+    if isRow then size := sh.Layout.RowHeight(Result + 1) else size := sh.Layout.ColWidth(Result + 1);
+    if isRow and (Abs(size - 12.8) < 0.01) then size := 15;
+    if not isRow and (Abs(size - 48) < 0.01) then size := 56;
+    size := size / 0.75;
+    if at + size / 2 >= pixels then break;
+    at := at + size;
+    Inc(Result);
+  end;
+end;
+
 procedure ReadFreezeIn(book: TWorkbook; x: TDOMNode);
 var
   k, e, it: TDOMNode;
@@ -4181,6 +4221,8 @@ begin
             begin
               if hm = 2 then sh.Layout.FreezeCols := hp;
               if vm = 2 then sh.Layout.FreezeRows := vp;
+              if hm = 1 then sh.Layout.SplitCols := PixelCount(sh, False, hp);
+              if vm = 1 then sh.Layout.SplitRows := PixelCount(sh, True, vp);
             end;
           end;
           e := e.NextSibling;

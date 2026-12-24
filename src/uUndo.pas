@@ -47,7 +47,7 @@ type
     FRowSt, FColSt: array of record I: Integer; S: Word; end;    { rows and columns with a style }
     FMerges: array of TMerge;
     FNames: array of record Name: string; Rng: TRange; end;
-    FFreezeRows, FFreezeCols: Integer;
+    FFreezeRows, FFreezeCols, FSplitRows, FSplitCols: Integer;
     FOutRows, FOutCols: array of record I, Level: Integer; end;
     FTabColor: Integer;
     FTabColorXml, FProtection: string;
@@ -533,6 +533,8 @@ begin
   for i := 0 to lay.MergeCount - 1 do FMerges[i] := lay.Merge(i);
   FFreezeRows := lay.FreezeRows;
   FFreezeCols := lay.FreezeCols;
+  FSplitRows := lay.SplitRows;
+  FSplitCols := lay.SplitCols;
   SaveSettings(sh);
 end;
 
@@ -674,6 +676,8 @@ begin
     for i := 0 to High(FMerges) do lay.AddMerge(FMerges[i].R1, FMerges[i].C1, FMerges[i].R2, FMerges[i].C2);
     lay.FreezeRows := FFreezeRows;
     lay.FreezeCols := FFreezeCols;
+    lay.SplitRows := FSplitRows;
+    lay.SplitCols := FSplitCols;
   end
   else
   begin
