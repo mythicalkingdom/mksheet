@@ -94,6 +94,9 @@ type
     Stops: string;
     Reverse: Boolean;                       { icons in the opposite order }
     HideValue: Boolean;                     { a bar or icons without the number (kept for Excel; still shown here) }
+    { from an Excel file, to be written back while the rule is as it was read (XlSig): its cfRule without priority and
+      format number, its format, and its entry among the newer ones }
+    XlXml, XlDxf, XlExt, XlSig: string;
   end;
 
   { a part that a picture or shape of an Excel file points to }

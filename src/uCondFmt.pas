@@ -23,12 +23,12 @@ interface
 uses Classes, uSheet, uStyles, uCalc;
 
 const
-  CondOpNames: array[0..23] of string = (
+  CondOpNames: array[0..24] of string = (
     'equals', 'does not equal', 'contains', 'begins with', 'is greater than', 'is less than',
     'is greater than or equal to', 'is less than or equal to', 'is empty', 'is not empty',
     'is between', 'is not between', 'ends with', 'formula is true',
     'colour scale', 'data bar', 'icons', 'is among the highest', 'is among the lowest', 'is above the average', 'is below the average',
-    'is a duplicate', 'is there only once', 'date is');
+    'is a duplicate', 'is there only once', 'date is', 'a rule of the Excel file (not shown; saved back to .xlsx)');
   coFormula = 13;
   coScale = 14;
   coBar = 15;
@@ -40,6 +40,7 @@ const
   coDuplicate = 21;
   coUnique = 22;
   coPeriod = 23;          { a date in the period V1, one of CondPeriods }
+  coKept = 24;            { one of an Excel file that cannot be shown here: only written back }
   { above and below the average may be so many standard deviations from it (V1), or take the average itself (V2 = '=') }
   CondPeriods: array[0..9] of string = ('today', 'yesterday', 'tomorrow', 'last7Days', 'thisWeek', 'lastWeek', 'nextWeek',
     'thisMonth', 'lastMonth', 'nextMonth');

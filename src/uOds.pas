@@ -576,6 +576,7 @@ begin
   for i := 0 to sh.Layout.CondCount - 1 do
   begin
     q := sh.Layout.Cond(i);
+    if q.Op = coKept then Continue;
     if IsVisualOp(q.Op) then
     begin
       Result := Result + '<calcext:conditional-format calcext:target-range-address="' + XmlEsc(sn) + '.' + ColName(q.C1) + IntToStr(q.R1) +

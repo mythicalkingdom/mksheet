@@ -719,6 +719,7 @@ type
   TCondList = array of TCondRule;
 
 function CondXml(sh: TSheet; dxfs: TStringList): string; forward;
+function CondExtXml(sh: TSheet): string; forward;
 function ValidationsXml(sh: TSheet): string; forward;
 function DefinedNamesXml(book: TWorkbook): string; forward;
 function AutoFilterXml(sh: TSheet): string; forward;
@@ -772,7 +773,7 @@ end;
 
 function SheetXml(book: TWorkbook; sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
-  linkRels: string;
+  linkRels, newer, condExt: string;
   cells, extra: TList;
   lay: TSheetLayout;
   i, k, r, lastRow, c, mi: Integer;
@@ -1059,7 +1060,13 @@ begin
       BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575) + lay.IgnoredXml;
     if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
     if (lay.NoteCount > 0) or (lay.ButtonList <> nil) then Result := Result + '<legacyDrawing r:id="rId3"/>';
-    Result := Result + TablePartsXml(lay) + SparkXml(book, sh) + '</worksheet>'#10;
+    { sparklines and newer conditional formats share the list of extensions }
+    newer := SparkXml(book, sh);
+    condExt := CondExtXml(sh);
+    if condExt <> '' then
+      if Pos('</extLst>', newer) > 0 then Insert(condExt, newer, Pos('</extLst>', newer))
+      else newer := '<extLst>' + condExt + '</extLst>';
+    Result := Result + TablePartsXml(lay) + newer + '</worksheet>'#10;
     k := 0;
     if k = 1 then;
   finally

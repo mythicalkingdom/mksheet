@@ -145,6 +145,17 @@ begin
     Reload(lo + 'c.xlsx', 'LibreOffice''s xlsx of our ods');
   end;
   b.Free;
+  { a rule of an Excel file that cannot be shown is written back, and so is what the file said of one that can }
+  b := TWorkbook.Create; b.Add('x');
+  q := NewCondRule(NormRange(1, 1, 5, 1), coKept, '', '');
+  q.XlXml := '<cfRule type="expression"><formula>LEN(CUBEMEMBER("a","b",A1))&gt;0</formula></cfRule>';
+  b[0].Layout.AddCond(q);
+  SaveXlsx(b, dir + 'k.xlsx');
+  LoadXlsx(b, dir + 'k.xlsx');
+  Check((b[0].Layout.CondCount = 1) and (b[0].Layout.Cond(0).Op = coKept) and (Pos('CUBEMEMBER', b[0].Layout.Cond(0).XlXml) > 0),
+    'a rule that cannot be shown is kept');
+  Check(not CondMeets(b[0], 1, 1, b[0].Layout.Cond(0)), 'and colours nothing');
+  b.Free;
   WriteLn(total - fails, '/', total, ' checks passed');
   if fails > 0 then Halt(1);
 end.

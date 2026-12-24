@@ -25,6 +25,14 @@ begin
   Result := '"' + StringReplace(s, '"', '""', [rfReplaceAll]) + '"';
 end;
 
+{ all a rule says, to tell whether it has been changed since it was read }
+function CondSig(const q: TCondRule): string;
+begin
+  Result := Format('%d|%s|%s|%d|%d|%d%d%d%d|%d|%d|%d|%d|%s|%d%d|%d,%d', [q.Op, q.V1, q.V2, q.FontColor, q.BackColor,
+    Ord(q.Bold), Ord(q.Italic), Ord(q.Underline), Ord(q.Strike), q.Low, q.Mid, q.High, q.IconSet, q.Stops, Ord(q.Reverse),
+    Ord(q.HideValue), q.R1, q.C1]);
+end;
+
 { a value of a rule as Excel writes it in a formula: a number, else a text }
 function Operand(const v: string): string;
 var
@@ -194,6 +202,12 @@ end;
 
 { Excel takes the priority as the precedence: bars and icons first (they go with any look), then the looks in their
   order, then the colour scales, which give way to a fill }
+{ whether what the file said of the rule still holds }
+function AsRead(const q: TCondRule): Boolean;
+begin
+  Result := (q.Op = coKept) or (q.XlSig = CondSig(q));
+end;
+
 function CondXml(sh: TSheet; dxfs: TStringList): string;
 var
   pass, i, priority: Integer;
@@ -212,11 +226,47 @@ begin
       else
         if pass <> 1 then Continue;
       end;
-      x := CfRuleXml(q, priority + 1, dxfs);
+      if (q.XlXml <> '') and AsRead(q) then
+      begin
+        x := ' priority="' + IntToStr(priority + 1) + '"';
+        if q.XlDxf <> '' then x := x + ' dxfId="' + IntToStr(Intern(dxfs, q.XlDxf)) + '"';
+        x := Copy(q.XlXml, 1, Length('<cfRule')) + x + Copy(q.XlXml, Length('<cfRule') + 1, MaxInt);
+      end
+      else if q.Op = coKept then x := ''
+      else x := CfRuleXml(q, priority + 1, dxfs);
       if x = '' then Continue;
       Inc(priority);
       Result := Result + '<conditionalFormatting sqref="' + RangeRef(q.R1, q.C1, q.R2, q.C2) + '">' + x + '</conditionalFormatting>';
     end;
+end;
+
+{ the newer entries of the rules, as an extension of the sheet }
+function CondExtXml(sh: TSheet): string;
+var
+  i, at, to_: Integer;
+  q: TCondRule;
+  x, blocks, done: string;
+begin
+  blocks := '';
+  done := '';
+  for i := 0 to sh.Layout.CondCount - 1 do
+  begin
+    q := sh.Layout.Cond(i);
+    { one that completes a rule goes only with that rule as it was }
+    if (q.XlExt = '') or ((q.XlXml <> '') and not AsRead(q)) then continue;
+    x := q.XlExt;
+    at := Pos('<xm:sqref>', x);
+    to_ := Pos('</xm:sqref>', x);
+    if (at = 0) or (to_ < at) then continue;
+    x := Copy(x, 1, at + Length('<xm:sqref>') - 1) + RangeRef(q.R1, q.C1, q.R2, q.C2) + Copy(x, to_, MaxInt);
+    if Pos(#1 + x + #1, done) > 0 then continue;
+    done := done + #1 + x + #1;
+    blocks := blocks + x;
+  end;
+  Result := '';
+  if blocks <> '' then
+    Result := '<ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">' +
+      '<x14:conditionalFormattings xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">' + blocks + '</x14:conditionalFormattings></ext>';
 end;
 
 const
@@ -437,6 +487,7 @@ begin
         q.BackColor := RgbOf(Child(fill, 'bgColor'));
         if q.BackColor < 0 then q.BackColor := RgbOf(Child(fill, 'fgColor'));
       end;
+      q.XlDxf := ElementXml(TDOMNode(list[i]));
       Result[i] := q;
     end;
   finally
@@ -521,6 +572,7 @@ begin
   begin
     q.FontColor := dxfs[dx].FontColor; q.BackColor := dxfs[dx].BackColor;
     q.Bold := dxfs[dx].Bold; q.Italic := dxfs[dx].Italic; q.Underline := dxfs[dx].Underline; q.Strike := dxfs[dx].Strike;
+    q.XlDxf := dxfs[dx].XlDxf;
   end;
   forms := NodeChildren(n, 'formula');
   try
@@ -677,6 +729,7 @@ type
     Priority: Integer;
     Rule: TCondRule;
   end;
+  TFounds = array of TFound;
 
 { one more of something the file holds and this program does not keep }
 procedure LeftOut(list: TStrings; const what: string; n: Integer = 1);
@@ -684,15 +737,95 @@ begin
   if (list <> nil) and (n > 0) then list.Values[what] := IntToStr(StrToIntDef(list.Values[what], 0) + n);
 end;
 
+{ a rule of the file without its priority and the number of its format, which are given anew }
+function BareRule(n: TDOMNode): string;
+
+  procedure Drop(const attr: string);
+  var
+    at, to_: Integer;
+  begin
+    at := Pos(' ' + attr + '="', Result);
+    if (at = 0) or (at > Pos('>', Result)) then exit;
+    to_ := at + Length(attr) + 3;
+    while (to_ <= Length(Result)) and (Result[to_] <> '"') do Inc(to_);
+    Delete(Result, at, to_ - at + 1);
+  end;
+
+begin
+  Result := Trim(ElementXml(n));
+  Drop('priority');
+  Drop('dxfId');
+end;
+
+{ the newer entries: each belongs to a rule read already (a data bar's settings), or is a rule of its own }
+procedure ReadCondExt(doc: TXMLDocument; var found: TFounds; var n: Integer);
+var
+  exts, blocks, rules: TList;
+  i, j, k, m: Integer;
+  block, ref: TDOMNode;
+  id, xml: string;
+  rects: TRects;
+  paired: Boolean;
+begin
+  exts := NodeChildren(Child(doc.DocumentElement, 'extLst'), 'ext');
+  try
+    for i := 0 to exts.Count - 1 do
+    begin
+      blocks := NodeChildren(Child(TDOMNode(exts[i]), 'x14:conditionalFormattings'), 'x14:conditionalFormatting');
+      try
+        for j := 0 to blocks.Count - 1 do
+        begin
+          block := TDOMNode(blocks[j]);
+          ref := Child(block, 'xm:sqref');
+          if ref = nil then continue;
+          rects := ReadSqref(AllText(ref));
+          if rects = nil then continue;
+          xml := Trim(ElementXml(block));
+          paired := False;
+          rules := NodeChildren(block, 'x14:cfRule');
+          try
+            for k := 0 to rules.Count - 1 do
+            begin
+              id := Attr(TDOMNode(rules[k]), 'id');
+              if id <> '' then
+                for m := 0 to n - 1 do
+                  if Pos('>' + id + '<', found[m].Rule.XlXml) > 0 then
+                  begin
+                    found[m].Rule.XlExt := xml;
+                    paired := True;
+                  end;
+            end;
+          finally
+            rules.Free;
+          end;
+          if not paired then
+          begin
+            SetLength(found, n + 1);
+            found[n].Priority := MaxInt;
+            found[n].Rule := NewCondRule(rects[0], coKept, '', '');
+            found[n].Rule.XlExt := xml;
+            Inc(n);
+          end;
+        end;
+      finally
+        blocks.Free;
+      end;
+    end;
+  finally
+    exts.Free;
+  end;
+end;
+
 procedure ReadSheetConds(sh: TSheet; doc: TXMLDocument; const dxfs: TCondList; left: TStrings);
 var
   blocks, rules: TList;
-  found: array of TFound;
+  found: TFounds;
   rects: TRects;
   i, j, k, n, pri: Integer;
   q, one: TCondRule;
   t: TFound;
   simplified: Boolean;
+  xl: string;
 begin
   found := nil;
   n := 0;
@@ -709,10 +842,14 @@ begin
           q := NewCondRule(rects[0], 0, '', '');
           if not ReadCfRule(TDOMNode(rules[j]), dxfs, q, simplified) then
           begin
-            LeftOut(left, 'conditional formats');
-            Continue;
-          end;
-          if simplified then LeftOut(left, 'settings of colour scales, data bars or icons');
+            xl := q.XlDxf;
+            q := NewCondRule(rects[0], coKept, '', '');
+            q.XlDxf := xl;
+            LeftOut(left, 'conditional formats that are not shown (saved back to .xlsx)');
+          end
+          else if simplified then
+            LeftOut(left, 'settings of colour scales, data bars or icons (not shown; saved back to .xlsx)');
+          q.XlXml := BareRule(TDOMNode(rules[j]));
           pri := StrToIntDef(Attr(TDOMNode(rules[j]), 'priority'), MaxInt);
           for k := 0 to High(rects) do
           begin
@@ -720,6 +857,9 @@ begin
             one.R1 := rects[k].R1; one.C1 := rects[k].C1; one.R2 := rects[k].R2; one.C2 := rects[k].C2;
             { a formula is written for the first cell of the first range }
             if (one.Op = coFormula) and (k > 0) then one.V1 := OffsetFormula(q.V1, one.R1 - q.R1, one.C1 - q.C1);
+            { (a formula of the file's rule is for the first range only) }
+            if (k > 0) and (one.Op <> coKept) and (Pos('<formula>', one.XlXml) > 0) then one.XlXml := '';
+            one.XlSig := CondSig(one);
             SetLength(found, n + 1);
             found[n].Priority := pri;
             found[n].Rule := one;
@@ -745,6 +885,7 @@ begin
     end;
     found[j + 1] := t;
   end;
+  ReadCondExt(doc, found, n);
   for i := 0 to n - 1 do sh.Layout.AddCond(found[i].Rule);
 end;
 
