@@ -1132,6 +1132,7 @@ end;
 
 procedure SaveXlsx(book: TWorkbook; const fileName: string);
 var
+  props: string;
   path, temp: string;
   links: Integer;
   linkRefs, sn: string;
@@ -1361,10 +1362,23 @@ begin
       AddText('xl/vbaProject.bin', book.Macros);
     end;
     if notes > 0 then ct := ct + '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>';
+    props := '';
+    if book.XlCoreProps <> '' then
+    begin
+      ct := ct + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>';
+      props := '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>';
+      AddText('docProps/core.xml', book.XlCoreProps);
+    end;
+    if book.XlCustomProps <> '' then
+    begin
+      ct := ct + '<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>';
+      props := props + '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/>';
+      AddText('docProps/custom.xml', book.XlCustomProps);
+    end;
     ct := ct + '</Types>';
     AddText('[Content_Types].xml', ct);
     AddText('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10 +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' + props + '</Relationships>');
     AddText('xl/workbook.xml', wb);
     AddText('xl/_rels/workbook.xml.rels', rels);
     { the sheets first: they collect the strings and the looks of the conditional formats }
@@ -2658,6 +2672,12 @@ begin
     book.XlProtection := Carried('workbookProtection', []);
     { (without calcId Excel works everything out afresh, as it should for a file saved here) }
     book.XlCalc := Carried('calcPr', ['calcId']);
+    book.XlCoreProps := '';
+    book.XlCustomProps := '';
+    if sink.Get('docProps/core.xml') <> nil then
+      SetString(book.XlCoreProps, PAnsiChar(sink.Get('docProps/core.xml').Memory), sink.Get('docProps/core.xml').Size);
+    if sink.Get('docProps/custom.xml') <> nil then
+      SetString(book.XlCustomProps, PAnsiChar(sink.Get('docProps/custom.xml').Memory), sink.Get('docProps/custom.xml').Size);
     date1904 := False;
     s := Child(wdoc.DocumentElement, 'workbookPr');
     if s <> nil then date1904 := (Attr(s, 'date1904') = '1') or (Attr(s, 'date1904') = 'true');
