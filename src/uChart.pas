@@ -51,6 +51,13 @@ type
     Points: Integer;               { the longest series }
   end;
 
+  { the cells a chart shows, taken along when the chart goes to another workbook }
+  TChartColumn = record
+    Ref: TChartRef;              { where they were }
+    V, Fmt: array of string;     { as they would be typed, and their number formats }
+  end;
+  TChartCopy = array of TChartColumn;
+
   TDrawKind = (dkRect, dkFrame, dkLine, dkPoly, dkDot, dkText);
   TDrawPoint = record
     X, Y: Double;
@@ -90,6 +97,10 @@ function NewChart(kind: TChartKind): TChartDef;
 function CellNum(sh: TSheet; r, c: Integer; out v: Double): Boolean;
 { host is the sheet the chart is on; book may be nil (then only its own cells can be read) }
 function ReadChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChartData;
+{ the cells the chart d on sheet host shows, as they are now }
+function TakeChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChartCopy;
+{ writes them into an empty sheet, a column each, and turns d to show those }
+procedure PutChartData(sh: TSheet; var d: TChartDef; const data: TChartCopy);
 function ChartColor(i: Integer): Integer;
 { which looks a kind of chart has }
 function ChartHasPercent(kind: TChartKind): Boolean;
@@ -103,7 +114,7 @@ function TrendEquation(t: TChartTrend; a, b: Double): string;
 
 implementation
 
-uses uFormula, uCsv, uNumFmt;
+uses uFormula, uCsv, uNumFmt, uArray;
 
 const
   Palette: array[0..9] of Integer = ($3B6FB6, $E0702C, $5A9E46, $C4433F, $8462A8, $D6A21E, $2E9DA6, $B8568E, $7F7F7F, $8C6D46);
@@ -351,6 +362,126 @@ begin
     if (names.R1 > 0) and (block.R1 = v.R1) then exit(False);
   end;
   if (lead.R1 > 0) and (lead.SheetId <> sheetId) then exit(False);
+end;
+
+function SameChartRef(const a, b: TChartRef): Boolean;
+begin
+  Result := (a.SheetId = b.SheetId) and (a.R1 = b.R1) and (a.C1 = b.C1) and (a.R2 = b.R2) and (a.C2 = b.C2);
+end;
+
+function TakeChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChartCopy;
+var
+  list: TChartCopy;
+  s: Integer;
+
+  procedure Take(const ref: TChartRef);
+  var
+    sh: TSheet;
+    i, n, r, c: Integer;
+    cell: TCell;
+    col: TChartColumn;
+  begin
+    if ref.R1 = 0 then exit;
+    for i := 0 to High(list) do
+      if SameChartRef(list[i].Ref, ref) then exit;
+    if ref.SheetId = host.SheetId then sh := host
+    else if book <> nil then sh := book.ById(ref.SheetId)
+    else sh := nil;
+    if sh = nil then exit;
+    col := Default(TChartColumn);
+    col.Ref := ref;
+    n := Min(MaxChartPoints, Max(ref.R2 - ref.R1, ref.C2 - ref.C1) + 1);
+    SetLength(col.V, n);
+    SetLength(col.Fmt, n);
+    for i := 0 to n - 1 do
+    begin
+      if ref.C2 > ref.C1 then begin r := ref.R1; c := ref.C1 + i; end
+      else begin r := ref.R1 + i; c := ref.C1; end;
+      cell := sh.Find(r, c);
+      col.V[i] := '';
+      if (cell <> nil) and (cell.Raw <> '') then
+        if cell.Formula <> nil then col.V[i] := ValueRaw(cell.Val) else col.V[i] := cell.Raw;
+      col.Fmt[i] := sh.Layout.StyleOf(r, c).NumFmt;
+    end;
+    SetLength(list, Length(list) + 1);
+    list[High(list)] := col;
+  end;
+
+begin
+  list := nil;
+  Take(d.Categories);
+  for s := 0 to High(d.Series) do
+  begin
+    Take(d.Series[s].XValues);
+    Take(d.Series[s].Values);
+    Take(d.Series[s].Sizes);
+    Take(d.Series[s].NameRef);
+  end;
+  Result := list;
+end;
+
+procedure PutChartData(sh: TSheet; var d: TChartDef; const data: TChartCopy);
+var
+  placed: array of TChartRef;       { where each column of data is now }
+  k, s, column: Integer;
+
+  function Found(const ref: TChartRef): Integer;
+  begin
+    Result := High(data);
+    while (Result >= 0) and not SameChartRef(data[Result].Ref, ref) do Dec(Result);
+  end;
+
+  { the cells of data[at] from row 2 down, in the next column }
+  procedure Write_(at: Integer);
+  var
+    i: Integer;
+    st: TCellStyle;
+  begin
+    if (at < 0) or (placed[at].R1 > 0) then exit;
+    Inc(column);
+    for i := 0 to High(data[at].V) do
+    begin
+      if data[at].V[i] <> '' then sh.Put(i + 2, column, data[at].V[i]);
+      if data[at].Fmt[i] <> '' then
+      begin
+        st := sh.Layout.StyleOf(i + 2, column);
+        st.NumFmt := data[at].Fmt[i];
+        sh.Layout.SetStyle(i + 2, column, st);
+      end;
+    end;
+    placed[at] := ChartRef(sh.SheetId, 2, column, High(data[at].V) + 2, column);
+  end;
+
+  { the column written for ref; NoChartRef when its cells were not taken }
+  function Moved(const ref: TChartRef): TChartRef;
+  var
+    at: Integer;
+  begin
+    at := Found(ref);
+    if (ref.R1 = 0) or (at < 0) then exit(NoChartRef);
+    Write_(at);
+    Result := placed[at];
+  end;
+
+begin
+  SetLength(placed, Length(data));
+  for k := 0 to High(placed) do placed[k] := NoChartRef;
+  column := 0;
+  d.Categories := Moved(d.Categories);
+  for s := 0 to High(d.Series) do
+  begin
+    d.Series[s].XValues := Moved(d.Series[s].XValues);
+    d.Series[s].Values := Moved(d.Series[s].Values);
+    d.Series[s].Sizes := Moved(d.Series[s].Sizes);
+    { the name of a series heads its column of values }
+    k := Found(d.Series[s].NameRef);
+    if (d.Series[s].NameRef.R1 > 0) and (k >= 0) and (Length(data[k].V) > 0) and (d.Series[s].Values.R1 > 0) then
+    begin
+      sh.Put(1, d.Series[s].Values.C1, data[k].V[0]);
+      d.Series[s].NameRef := ChartRef(sh.SheetId, 1, d.Series[s].Values.C1, 1, d.Series[s].Values.C1);
+    end
+    else d.Series[s].NameRef := NoChartRef;
+  end;
 end;
 
 function ReadChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChartData;
