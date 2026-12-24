@@ -34,7 +34,7 @@ function AutoSum(sh: TSheet; const sel: TRange; out cells: TAutoSumCells): Boole
 
 implementation
 
-uses SysUtils, uFormula, uLimits;
+uses SysUtils, uFormula, uLimits, uFilter;
 
 function IsNumeric(sh: TSheet; r, c: Integer): Boolean;
 var
@@ -64,6 +64,16 @@ end;
 function AutoSum(sh: TSheet; const sel: TRange; out cells: TAutoSumCells): Boolean;
 var
   r, c, r1, c1: Integer;
+  { in a filtered list the total is of what is shown, as SUBTOTAL gives it }
+  function Total(r1, c1, r2, c2: Integer): string;
+  var
+    r: Integer;
+  begin
+    for r := r1 to r2 do
+      if FilteredOut(sh, r) then exit('=SUBTOTAL(9;' + RangeText(r1, c1, r2, c2) + ')');
+    Result := '=SUM(' + RangeText(r1, c1, r2, c2) + ')';
+  end;
+
 begin
   SetLength(cells, 0);
   if (sel.R1 = sel.R2) and (sel.C1 = sel.C2) then
@@ -73,24 +83,24 @@ begin
     r1 := r;
     while (r1 > 1) and IsNumeric(sh, r1 - 1, c) do Dec(r1);
     if r1 < r then
-      Put(cells, r, c, '=SUM(' + RangeText(r1, c, r - 1, c) + ')')
+      Put(cells, r, c, Total(r1, c, r - 1, c))
     else
     begin
       c1 := c;
       while (c1 > 1) and IsNumeric(sh, r, c1 - 1) do Dec(c1);
-      if c1 < c then Put(cells, r, c, '=SUM(' + RangeText(r, c1, r, c - 1) + ')');
+      if c1 < c then Put(cells, r, c, Total(r, c1, r, c - 1));
     end;
   end
   else if sel.R2 > sel.R1 then
   begin
     if sel.R2 >= MaxRow then Exit(False);
     for c := sel.C1 to sel.C2 do
-      Put(cells, sel.R2 + 1, c, '=SUM(' + RangeText(sel.R1, c, sel.R2, c) + ')');
+      Put(cells, sel.R2 + 1, c, Total(sel.R1, c, sel.R2, c));
   end
   else
   begin
     if sel.C2 >= MaxCol then Exit(False);
-    Put(cells, sel.R1, sel.C2 + 1, '=SUM(' + RangeText(sel.R1, sel.C1, sel.R1, sel.C2) + ')');
+    Put(cells, sel.R1, sel.C2 + 1, Total(sel.R1, sel.C1, sel.R1, sel.C2));
   end;
   Result := Length(cells) > 0;
 end;

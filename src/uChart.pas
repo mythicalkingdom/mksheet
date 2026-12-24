@@ -375,6 +375,49 @@ function ReadChartData(book: TWorkbook; host: TSheet; const d: TChartDef): TChar
     else begin r := ref.R1 + i; c := ref.C1; end;
   end;
 
+  { points in hidden or filtered-out rows and columns are not drawn }
+  procedure DropHidden;
+  var
+    s, i, n, r, c, base: Integer;
+    sh: TSheet;
+    shown: array of Boolean;
+  begin
+    base := 0;
+    while (base <= High(d.Series)) and (SheetOf(d.Series[base].Values) = nil) do Inc(base);
+    if base > High(d.Series) then exit;
+    sh := SheetOf(d.Series[base].Values);
+    SetLength(shown, Result.Points);
+    n := 0;
+    for i := 0 to Result.Points - 1 do
+    begin
+      At(d.Series[base].Values, i, r, c);
+      shown[i] := not (sh.Layout.RowHidden(r) or sh.Layout.ColHidden(c));
+      if shown[i] then Inc(n);
+    end;
+    if n = Result.Points then exit;
+    for s := 0 to High(Result.Series) do
+      with Result.Series[s] do
+      begin
+        n := 0;
+        for i := 0 to High(V) do
+          if shown[i] then
+          begin
+            V[n] := V[i]; Has[n] := Has[i]; X[n] := X[i]; Size[n] := Size[i];
+            Inc(n);
+          end;
+        SetLength(V, n); SetLength(Has, n); SetLength(X, n); SetLength(Size, n);
+      end;
+    n := 0;
+    for i := 0 to Result.Points - 1 do
+      if shown[i] then
+      begin
+        Result.Cats[n] := Result.Cats[i];
+        Inc(n);
+      end;
+    Result.Points := n;
+    SetLength(Result.Cats, n);
+  end;
+
 var
   s, i, n, r, c: Integer;
   sh, xsh, nsh, zsh: TSheet;
@@ -460,6 +503,7 @@ begin
     end
     else
       Result.Cats[i] := IntToStr(i + 1);
+  DropHidden;
 end;
 
 { ------------------------------------------------------------------ the layout }
