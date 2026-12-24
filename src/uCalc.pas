@@ -477,7 +477,10 @@ begin
   if cell.Formula <> nil then
   begin
     calc.Evaluate(sheet, cell);
-    exit(cell.Val);
+    Result := cell.Val;
+    { what a formula gives is never an empty cell, though it was taken from one }
+    if FormulaDialect = fdOpen then Result.IsEmpty := False;
+    exit;
   end;
   if (cell.Raw <> '') and (cell.Raw[1] in LabelPrefixes) then
   begin

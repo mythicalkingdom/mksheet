@@ -53,8 +53,10 @@ begin
   case v.Kind of
     vkErr: Err := True;
     vkNA: NA := True;
-    vkNum: if not v.IsEmpty then AddNum(v.Num);
-    vkStr: AddNum(0);
+    { (a truth value met in cells or an array, as IF without an "else" leaves there, is not a number) }
+    vkNum: if not v.IsEmpty and not (v.IsBool and (FormulaDialect = fdOpen)) then AddNum(v.Num);
+    { the older way counts text as 0; spreadsheets pass over it }
+    vkStr: if FormulaDialect <> fdOpen then AddNum(0) else Inc(Cnt);
   end;
 end;
 
@@ -76,7 +78,7 @@ begin
       if v.Kind = vkErr then st.Err := True
       else if v.Kind = vkNA then st.NA := True
       else if Numeric(v, d) then st.AddNum(d)
-      else if textInScalars then st.AddNum(0)
+      else if textInScalars and (FormulaDialect <> fdOpen) then st.AddNum(0)
       else st.Err := True;
     end;
   Result := not (st.Err or st.NA);
@@ -113,7 +115,11 @@ begin
   st := TStat.Create;
   try
     if not Gather(a, s, st, True) then exit(StatError(st));
-    if Length(st.Vals) = 0 then exit(ErrValue);
+    if Length(st.Vals) = 0 then
+    begin
+      if FormulaDialect = fdOpen then exit(ErrValueOf(ecDiv0));
+      exit(ErrValue);
+    end;
     t := 0;
     for i := 0 to High(st.Vals) do t := t + st.Vals[i];
     Result := NumValue(t / Length(st.Vals));

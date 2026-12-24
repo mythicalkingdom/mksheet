@@ -167,8 +167,12 @@ begin
 end;
 
 function FnIsNumber(const a: TNodeArray; s: TCellSource): TValue;
+var
+  v: TValue;
 begin
-  Result := Flag(a[0].Eval(s).Kind = vkNum);
+  v := a[0].Eval(s);
+  { an empty cell counts as 0 in sums; only the older way of writing formulas calls it a number }
+  Result := Flag((v.Kind = vkNum) and not ((v.IsEmpty or v.IsBool) and (FormulaDialect = fdOpen)));
 end;
 
 function FnIsString(const a: TNodeArray; s: TCellSource): TValue;

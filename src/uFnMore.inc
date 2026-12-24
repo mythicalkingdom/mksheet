@@ -23,7 +23,7 @@ begin
   if v.Kind = vkStr then Result := v.Str
   else if v.IsEmpty then Result := ''
   else if v.IsBool then begin if v.Num <> 0 then Result := 'TRUE' else Result := 'FALSE'; end
-  else Result := NumToRaw(v.Num);
+  else Result := NumToText(v.Num);
 end;
 
 { ---------------------------------------------------------------- logic }

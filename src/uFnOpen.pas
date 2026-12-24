@@ -33,6 +33,8 @@ type
     Vals: array of Double;
     Count: Integer;           { non-empty cells of any kind }
     Bad: Boolean;
+    InRange: Boolean;         { the values come from cells or an array }
+    TruthCounts: Boolean;     { AND, OR, XOR: truth values in cells count }
     procedure Add(const v: TValue); override;
     procedure Push(d: Double);
   end;
@@ -47,7 +49,7 @@ procedure TCollectAcc.Add(const v: TValue);
 begin
   Inc(Count);
   case v.Kind of
-    vkNum: Push(v.Num);
+    vkNum: if not (InRange and v.IsBool and not TruthCounts) then Push(v.Num);
     vkErr, vkNA: Bad := True;
   end;
 end;
@@ -57,15 +59,22 @@ function Gather(const a: TNodeArray; s: TCellSource; acc: TCollectAcc): Boolean;
 var
   i, r1, c1, r2, c2: Integer;
   v: TValue;
+  d: Double;
 begin
   Result := True;
   for i := 0 to High(a) do
   begin
     if (a[i] is TNode) and RectOf(a[i], s, r1, c1, r2, c2) and not ((r1 = r2) and (c1 = c2) and False) then
-      s.Accumulate(r1, c1, r2, c2, acc)
+    begin
+      acc.InRange := True;
+      s.Accumulate(r1, c1, r2, c2, acc);
+      acc.InRange := False;
+    end
     else
     begin
       v := a[i].Eval(s);
+      { written into the formula itself, "3" is a number }
+      if (v.Kind = vkStr) and IsNumberLiteral(Trim(v.Str), d) then v := NumValue(d);
       acc.Add(v);
     end;
     if acc.Bad then exit(False);
@@ -95,6 +104,7 @@ var
   r: Boolean;
 begin
   acc := TCollectAcc.Create;
+  acc.TruthCounts := True;
   try
     if not Gather(a, s, acc) or (Length(acc.Vals) = 0) then exit(ErrValue);
     r := True;
@@ -112,6 +122,7 @@ var
   r: Boolean;
 begin
   acc := TCollectAcc.Create;
+  acc.TruthCounts := True;
   try
     if not Gather(a, s, acc) or (Length(acc.Vals) = 0) then exit(ErrValue);
     r := False;
@@ -143,7 +154,7 @@ begin
     v := a[i].Eval(s);
     case v.Kind of
       vkStr: t := t + v.Str;
-      vkNum: if v.IsBool then t := t + UpperCase(BoolToStr(v.Num <> 0, 'TRUE', 'FALSE')) else if not v.IsEmpty then t := t + NumToRaw(v.Num);
+      vkNum: if v.IsBool then t := t + UpperCase(BoolToStr(v.Num <> 0, 'TRUE', 'FALSE')) else if not v.IsEmpty then t := t + NumToText(v.Num);
     else
       exit(v);
     end;
@@ -402,12 +413,14 @@ end;
 function Matches(const v: TValue; const crit: TValue): Boolean;
 var
   op, rest: string;
-  x: Double;
+  x, y: Double;
   cmp: Integer;
   cv: TValue;
 begin
   if crit.Kind = vkNum then
-    exit((v.Kind = vkNum) and not v.IsEmpty and (v.Num = crit.Num));
+    exit(((v.Kind = vkNum) and not v.IsEmpty and (v.Num = crit.Num)) or
+      { a number typed as text is found too }
+      ((v.Kind = vkStr) and IsNumberLiteral(v.Str, x) and (x = crit.Num)));
   if crit.Kind <> vkStr then exit(False);
   rest := crit.Str;
   op := '=';
@@ -420,6 +433,7 @@ begin
     exit((v.IsEmpty or ((v.Kind = vkStr) and (v.Str = ''))) = (op = '='));
   if IsNumberLiteral(rest, x) then
   begin
+    if (v.Kind = vkStr) and ((op = '=') or (op = '<>')) and IsNumberLiteral(v.Str, y) then exit((y = x) = (op = '='));
     if (v.Kind <> vkNum) or v.IsEmpty then exit(op = '<>');
     if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
   end
@@ -903,6 +917,32 @@ begin
 end;
 
 { INDEX(range; row; column) from 1; 0 or none: the whole row/column is not supported }
+{ INDEX of cells gives cells, so that a whole row or column (asked for with 0) can be added up }
+function RefIndex(const a: TNodeArray; s: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+var
+  r, c: Double;
+  bad: TValue;
+  br1, bc1, br2, bc2, sheet, rows, cols: Integer;
+begin
+  Result := False;
+  r1 := 0; c1 := 0; r2 := 0; c2 := 0;
+  r := 1; c := 1;
+  if Length(a) > 1 then if not ArgNumber(a[1], s, r, bad) then exit;
+  if Length(a) > 2 then if not ArgNumber(a[2], s, c, bad) then exit;
+  s.Active := 0;
+  if not RectOf(a[0], s, br1, bc1, br2, bc2) then exit;
+  sheet := s.Active;
+  rows := br2 - br1 + 1;
+  cols := bc2 - bc1 + 1;
+  if (rows = 1) and (Length(a) = 2) then begin c := r; r := 1; end;
+  if (r < 0) or (c < 0) or (r >= rows + 1) or (c >= cols + 1) then exit;
+  r1 := br1; r2 := br2; c1 := bc1; c2 := bc2;
+  if Trunc(r) > 0 then begin r1 := br1 + Trunc(r) - 1; r2 := r1; end;
+  if Trunc(c) > 0 then begin c1 := bc1 + Trunc(c) - 1; c2 := c1; end;
+  s.Active := sheet;
+  Result := True;
+end;
+
 function FnIndexO(const a: TNodeArray; s: TCellSource): TValue;
 var
   t: TTable;
@@ -915,7 +955,10 @@ begin
   if Length(a) > 2 then if not ArgNumber(a[2], s, c, bad) then exit(bad);
   if t.Rows = 1 then
     if Length(a) = 2 then begin c := r; r := 1; end;
-  if (r < 1) or (r > t.FullRows) or (c < 1) or (c > t.FullCols) then exit(ErrValueOf(ecRef));
+  if (r < 0) or (c < 0) or (r >= t.FullRows + 1) or (c >= t.FullCols + 1) then exit(ErrValueOf(ecRef));
+  { all of a row or column, where one value is wanted: only when it is one cell long }
+  if Trunc(r) = 0 then if t.FullRows = 1 then r := 1 else exit(ErrValue);
+  if Trunc(c) = 0 then if t.FullCols = 1 then c := 1 else exit(ErrValue);
   if (Trunc(r) > t.Rows) or (Trunc(c) > t.Cols) then exit(NumValue(0));
   Result := t.V[(Trunc(r) - 1) * t.Cols + Trunc(c) - 1];
   if Result.IsEmpty then Result := NumValue(0);
@@ -1163,6 +1206,7 @@ var
   acc: TCollectAcc; i, n: Integer;
 begin
   acc := TCollectAcc.Create;
+  acc.TruthCounts := True;
   try
     if not Gather(a, s, acc) or (Length(acc.Vals) = 0) then exit(ErrValue);
     n := 0;
@@ -2101,6 +2145,7 @@ initialization
   RegisterOFFunc('HLOOKUP', 3, 4, @FnHLookup);
   RegisterOFFunc('MATCH', 2, 3, @FnMatch);
   RegisterOFFunc('INDEX', 1, 3, @FnIndexO);
+  SetRefFunc('INDEX', @RefIndex);
   RegisterOFFunc('ROW', 1, 1, @FnRowO);
   RegisterOFFunc('COLUMN', 1, 1, @FnColumnO);
   RegisterOFFunc('ROWS', 1, 1, @FnRowsO);

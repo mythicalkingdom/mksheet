@@ -52,7 +52,7 @@ begin
   begin
     if v.Num <> 0 then exit('TRUE') else exit('FALSE');
   end;
-  Result := NumToRaw(v.Num);
+  Result := NumToText(v.Num);
 end;
 
 { where each piece of s ends, cut at any of the delimiters }

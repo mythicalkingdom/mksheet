@@ -326,6 +326,8 @@ function IsCellAddress(const s: string): Boolean;
 function IsNumberLiteral(const s: string; out d: Double): Boolean;
 { Shortest text that reads back as the same value (15 significant digits) }
 function NumToRaw(d: Double): string;
+{ a number as text for joining to other text: 15 significant digits at most, as spreadsheets show it }
+function NumToText(d: Double): string;
 
 { Compile a formula.  errPos is the 1-based byte position of the problem. }
 function CompileFormula(const text: string; out f: TFormula; out errPos: Integer): Boolean;
@@ -594,13 +596,29 @@ begin
     Result := FloatToStrF(d, ffGeneral, 17, 0, fs);
 end;
 
+function NumToText(d: Double): string;
+var
+  fs: TFormatSettings;
+begin
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  Result := FloatToStrF(d, ffGeneral, 15, 0, fs);
+end;
+
 { numeric view of a value: ok = False means it cannot be used as a number }
 function Numeric(const v: TValue; out d: Double): Boolean;
 begin
   Result := True;
   case v.Kind of
     vkNum: d := v.Num;
-    vkStr: d := 0;                  { text counts as zero in arithmetic (observed) }
+    vkStr:
+      if FormulaDialect <> fdOpen then d := 0       { text counts as zero in arithmetic (observed) }
+      else
+      begin
+        { as spreadsheets have it: text that reads as a number is one, other text cannot be worked with }
+        d := 0;
+        Result := IsNumberLiteral(Trim(v.Str), d);
+      end;
   else
     Result := False;
   end;
@@ -709,7 +727,19 @@ var
   old, h, w, r, c: Integer;
 begin
   Result := ErrValue;            { a range is only meaningful inside a function }
-  if not src.ArrayMode then exit;
+  if not src.ArrayMode then
+  begin
+    { where one value is wanted, a single column stands for its cell in the formula's row, a single row for its
+      cell in the formula's column }
+    if FormulaDialect <> fdOpen then exit;
+    if (A.Col = B.Col) and (src.AtRow >= A.Row) and (src.AtRow <= B.Row) then r := src.AtRow else if A.Row = B.Row then r := A.Row else exit;
+    if (A.Row = B.Row) and (src.AtCol >= A.Col) and (src.AtCol <= B.Col) then c := src.AtCol else if A.Col = B.Col then c := A.Col else exit;
+    old := src.Active;
+    src.Active := A.Sheet;
+    Result := src.CellValue(r, c);
+    src.Active := old;
+    exit;
+  end;
   src.Extent(h, w);
   if B.Row >= MaxRow then h := Min(B.Row, Max(h, A.Row)) else h := B.Row;
   if B.Col >= MaxCol then w := Min(B.Col, Max(w, A.Col)) else w := B.Col;
@@ -795,7 +825,7 @@ begin
       begin
         if x.Num <> 0 then s := 'TRUE' else s := 'FALSE';
       end
-      else if x.Kind = vkNum then s := NumToRaw(x.Num)
+      else if x.Kind = vkNum then s := NumToText(x.Num)
       else s := ErrText(x);
       Result := Result + s;
     end;
@@ -891,6 +921,8 @@ begin
   Result := '(' + Inner.ToText + ')';
 end;
 
+function TextOfNumber(const v: TValue): string; forward;
+
 function TUnaryNode.Eval(src: TCellSource): TValue;
 var
   v: TValue;
@@ -944,15 +976,6 @@ begin
     y := b.Num;
     if x < y then cmp := -1 else if x > y then cmp := 1 else cmp := 0;
   end;
-end;
-
-{ a number or truth value as the text & makes of it }
-function TextOfNumber(const v: TValue): string;
-begin
-  if v.IsBool then
-    if v.Num <> 0 then Result := 'TRUE' else Result := 'FALSE'
-  else
-    Result := NumToRaw(v.Num);
 end;
 
 function TBinaryNode.Eval(src: TCellSource): TValue;
@@ -1143,7 +1166,8 @@ var
 begin
   Result := nil;
   if (node is TRangeNode) or (node is TRefNode) or (node is TNameNode) then exit;
-  if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) then exit;
+  { (INDEX is worked out like any other: what it is given may be a calculation) }
+  if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) and (Funcs[TFuncNode(node).Def].OFName <> 'INDEX') then exit;
   if GivesBlock(node) then
   begin
     { worked out once, not once for every element }
@@ -1561,6 +1585,15 @@ begin
   Result := RangeOf(node, src, r1, c1, r2, c2);
 end;
 
+{ a number or truth value as the text & makes of it }
+function TextOfNumber(const v: TValue): string;
+begin
+  if v.IsBool then
+    if v.Num <> 0 then Result := 'TRUE' else Result := 'FALSE'
+  else
+    Result := NumToText(v.Num);
+end;
+
 function ArgNumber(node: TNode; src: TCellSource; out d: Double; out bad: TValue): Boolean;
 var
   v: TValue;
@@ -1570,7 +1603,7 @@ begin
   if v.Kind = vkErr then begin bad := v; exit(False); end;
   if v.Kind = vkNA then begin bad := NAValue; exit(False); end;
   { a function argument that is text (not a label cell) is an error }
-  if (v.Kind = vkStr) and not v.IsLabel then begin bad := ErrValue; exit(False); end;
+  if (v.Kind = vkStr) and not v.IsLabel and (FormulaDialect <> fdOpen) then begin bad := ErrValue; exit(False); end;
   if not Numeric(v, d) then begin bad := ErrValue; exit(False); end;
   Result := True;
 end;
@@ -1585,6 +1618,11 @@ begin
   if v.Kind = vkNA then begin bad := NAValue; exit(False); end;
   if v.Kind = vkStr then begin s := v.Str; exit(True); end;
   if v.IsEmpty then exit(True);
+  if (FormulaDialect = fdOpen) and (v.Kind = vkNum) then
+  begin
+    s := TextOfNumber(v);
+    exit(True);
+  end;
   bad := ErrValue;
   Result := False;
 end;

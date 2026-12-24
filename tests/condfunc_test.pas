@@ -115,8 +115,6 @@ var
     for k := 0 to High(Typed) do
     begin
       want := Typed[k, 1];
-      { text in the column counts as 0 in arithmetic here }
-      if Pos('SUMPRODUCT', Typed[k, 0]) > 0 then want := '90';
       Check(Shown(b[0], k + 1, 6) = want, Typed[k, 0] + ' ' + how + ': ' + Shown(b[0], k + 1, 6));
     end;
     calc.Free;
