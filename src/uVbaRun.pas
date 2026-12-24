@@ -50,6 +50,8 @@ type
     GotoLabel: string;
   end;
 
+  TVbaArgsOut = array of TVal;
+
   TVbaRunner = class
   private
     FHost: TVbaHost;
@@ -62,6 +64,8 @@ type
     FNextInst: TVbaObject;             { the object the next procedure called belongs to }
     FClasses: array of Boolean;        { which modules are class modules }
     FSources: TStringList;
+    FWatch: TObject;                   { the event handler whose arguments are read back }
+    FOut: TVbaArgsOut;
     function TypeDef(const name: string; out def: TTypeDef): Boolean;
     function ClassNo(const name: string): Integer;
     function NewOf(const name: string): TVal;
@@ -108,6 +112,10 @@ type
     function Macros: specialize TArray<TVbaProcInfo>;
     { runs "Name" or "Module.Name"; False with ErrorText set when it did not finish }
     function Execute(const name: string): Boolean;
+    { whether there is a procedure "Module.Name" }
+    function HasProc(const name: string): Boolean;
+    { an event handler: run with these arguments, which come back as it leaves them (Cancel) }
+    function ExecuteEvent(const name: string; var args: array of TVal): Boolean;
     { for tests: a function of the program, with arguments }
     function CallFunction(const name: string; const args: array of TVal): TVal;
   end;
@@ -1212,6 +1220,9 @@ begin
     end;
     if pr.IsFunction then NewVar(f.Vars, LowerCase(pr.Name), pr.RetType);
     sig := Run(f, pr.Body);
+    if pr = FWatch then
+      for i := 0 to High(pr.Params) do
+        if i <= High(FOut) then FOut[i] := f.Vars[pr.Params[i].Name].V;
     if sig = sgGoto then VbaFail(35, 'Label not found: ' + f.GotoLabel);
     Result := VEmpty;
     if pr.IsFunction then Result := f.Vars[LowerCase(pr.Name)].V;
@@ -1514,6 +1525,27 @@ begin
   { sgExitProc ends the procedure wherever it is met }
 end;
 
+function TVbaRunner.HasProc(const name: string): Boolean;
+begin
+  FindClasses;
+  Result := FindProc(name, -1) <> nil;
+end;
+
+function TVbaRunner.ExecuteEvent(const name: string; var args: array of TVal): Boolean;
+var
+  i: Integer;
+begin
+  SetLength(FOut, Length(args));
+  for i := 0 to High(args) do FOut[i] := args[i];
+  FWatch := FindProc(name, -1);
+  try
+    Result := Execute(name);
+  finally
+    FWatch := nil;
+  end;
+  for i := 0 to High(args) do args[i] := FOut[i];
+end;
+
 function TVbaRunner.Execute(const name: string): Boolean;
 var
   pr: TProc;
@@ -1553,7 +1585,9 @@ begin
           f.Free;
         end;
       end;
-    CallProc(pr, nil, nil, []);
+    { (an event handler may take fewer arguments than the event has) }
+    if pr = FWatch then CallProc(pr, nil, nil, Copy(FOut, 0, Length(pr.Params)))
+    else CallProc(pr, nil, nil, []);
     Result := True;
   except
     on EAbort do Result := True;               { End, or Stop }

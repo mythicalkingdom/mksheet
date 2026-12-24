@@ -46,6 +46,9 @@ type
     { what Evaluate and [ ] give: the cells an address or name means, else the value of the formula }
     function Evaluated(sh: TSheet; const text: string): TVal;
     function RangeFromText(sh: TSheet; const s: string): TVbaObject;
+    { a range and a sheet as the arguments of an event }
+    function RangeArg(sh: TSheet; const g: TRange): TVal;
+    function SheetArg(sh: TSheet): TVal;
     function SheetByName(const v: TVal): TSheet;
     function SortOf(sh: TSheet; auto_: Boolean): TVbaObject;
     procedure CheckSheet(sh: TSheet);
@@ -454,6 +457,16 @@ begin
     'range', 'cells', 'activecell', 'selection', 'rows', 'columns':
       if Global(name, args, r) and (r.K = vtObj) then Result := r.O.Put('value', nil, v);
   end;
+end;
+
+function TExcelHost.RangeArg(sh: TSheet; const g: TRange): TVal;
+begin
+  Result := VObj(TRangeObj.CreateAreas(Self, sh, [g], rsCells));
+end;
+
+function TExcelHost.SheetArg(sh: TSheet): TVal;
+begin
+  Result := VObj(TSheetObj.CreateSheet(Self, sh));
 end;
 
 end.
