@@ -1,0 +1,177 @@
+{ SPDX-License-Identifier: GPL-3.0-or-later }
+{ Distributions, tests, a few money and number functions and CONVERT: the figures are what Excel itself gave. }
+program statfn_test;
+{$mode objfpc}{$H+}
+
+uses SysUtils, Math, uSheet, uWorkbook, uCalc, uFormula, uStyles, uFnCore, uFnOpen, uFnTime, uFnFin, uFuncLib, uLimits;
+
+var
+  Fails, Total: Integer;
+  b: TWorkbook;
+  s: TSheet;
+  c: TCalc;
+
+procedure Gives(const f: string; want: Double);
+var
+  cell: TCell;
+begin
+  Inc(Total);
+  s.Put(1, 11, '=' + f);
+  c.Recalc;
+  cell := s.Find(1, 11);
+  if (cell.Formula = nil) or (cell.Val.Kind <> vkNum) or (Abs(cell.Val.Num - want) > 1e-8 * Max(1, Abs(want))) then
+  begin
+    Inc(Fails);
+    WriteLn('FAIL: ', f, ' gave ', cell.Val.Num:0:10, ' ', cell.Val.Str, ' not ', want:0:10);
+  end;
+end;
+
+const
+  A: array[1..10] of Integer = (3,4,5,8,9,1,2,4,5,6);
+  BB: array[1..9] of Integer = (6,19,3,2,14,4,5,17,1);
+var
+  i: Integer;
+begin
+  MaxCol := HardMaxCol; MaxRow := HardMaxRow; FormulaDialect := fdOpen;
+  b := TWorkbook.Create;
+  s := b.Add('x');
+  c := TCalc.CreateBook(b);
+  for i := 1 to 10 do s.Put(i, 1, IntToStr(A[i]));
+  for i := 1 to 9 do s.Put(i, 2, IntToStr(BB[i]));
+  s.Put(1,3,'58'); s.Put(1,4,'35'); s.Put(2,3,'11'); s.Put(2,4,'25'); s.Put(3,3,'10'); s.Put(3,4,'23');
+  s.Put(1,5,'45.35'); s.Put(1,6,'47.65'); s.Put(2,5,'17.56'); s.Put(2,6,'18.44'); s.Put(3,5,'16.09'); s.Put(3,6,'16.91');
+  s.Put(1,7,'0.2'); s.Put(2,7,'0.3'); s.Put(3,7,'0.1'); s.Put(4,7,'0.4');
+  s.Put(1,8,'''text');
+  Gives('GAMMA(2.5)', 1.329340388179137);
+  Gives('GAMMA(-1.5)', 2.3632718012073544);
+  Gives('GAMMALN(10)', 12.80182748008147);
+  Gives('GAMMA.DIST(10.00001131,9,2,0)', 0.03263913041829401);
+  Gives('GAMMA.DIST(10.00001131,9,2,1)', 0.06809400386978734);
+  Gives('GAMMA.INV(0.068094,9,2)', 10.00001119143718);
+  Gives('CHISQ.DIST(0.5,1,1)', 0.5204998778130465);
+  Gives('CHISQ.DIST(2,3,0)', 0.20755374871029736);
+  Gives('CHISQ.DIST.RT(18.307,10)', 0.05000058909139811);
+  Gives('CHIDIST(18.307,10)', 0.05000058909139811);
+  Gives('CHISQ.INV(0.93,1)', 3.2830202867595295);
+  Gives('CHISQ.INV.RT(0.050001,10)', 18.306973456961057);
+  Gives('CHIINV(0.050001,10)', 18.306973456961057);
+  Gives('BETA.DIST(2,8,10,1,1,3)', 0.6854705810546873);
+  Gives('BETA.DIST(2,8,10,0,1,3)', 1.4837646484375);
+  Gives('BETADIST(2,8,10,1,3)', 0.6854705810546873);
+  Gives('BETA.INV(0.685470581,8,10,1,3)', 1.9999999999631426);
+  Gives('T.DIST(60,1,1)', 0.9946953263673767);
+  Gives('T.DIST(8,3,0)', 0.0007369065209469266);
+  Gives('T.DIST.RT(1.959999998,60)', 0.02732246498796048);
+  Gives('T.DIST.2T(1.959999998,60)', 0.05464492997592096);
+  Gives('TDIST(1.959999998,60,2)', 0.05464492997592096);
+  Gives('T.INV(0.75,2)', 0.8164965809277259);
+  Gives('T.INV.2T(0.546449,60)', 0.606533075825759);
+  Gives('TINV(0.546449,60)', 0.606533075825759);
+  Gives('F.DIST(15.20686486,6,4,1)', 0.9899999999985833);
+  Gives('F.DIST(15.20686486,6,4,0)', 0.0012237995987608918);
+  Gives('F.DIST.RT(15.20686486,6,4)', 0.010000000001416588);
+  Gives('F.INV(0.01,6,4)', 0.10930991412457855);
+  Gives('F.INV.RT(0.01,6,4)', 15.20686486115753);
+  Gives('FINV(0.01,6,4)', 15.20686486115753);
+  Gives('BINOM.DIST(6,10,0.5,0)', 0.20507812500000006);
+  Gives('BINOM.DIST(6,10,0.5,1)', 0.828125);
+  Gives('BINOM.DIST.RANGE(60,0.75,48)', 0.0839749674290475);
+  Gives('BINOM.DIST.RANGE(60,0.75,45,50)', 0.5236297934718872);
+  Gives('BINOM.INV(6,0.5,0.75)', 4.0);
+  Gives('NEGBINOM.DIST(10,5,0.25,1)', 0.31351405847817665);
+  Gives('NEGBINOM.DIST(10,5,0.25,0)', 0.05504866037517785);
+  Gives('NEGBINOMDIST(10,5,0.25)', 0.05504866037517785);
+  Gives('POISSON.DIST(2,5,1)', 0.12465201948308113);
+  Gives('POISSON.DIST(2,5,0)', 0.08422433748856833);
+  Gives('HYPGEOM.DIST(1,4,8,20,1)', 0.46542827657378727);
+  Gives('HYPGEOM.DIST(1,4,8,20,0)', 0.3632610939112486);
+  Gives('HYPGEOMDIST(1,4,8,20)', 0.3632610939112486);
+  Gives('EXPON.DIST(0.2,10,1)', 0.8646647167633873);
+  Gives('EXPON.DIST(0.2,10,0)', 1.353352832366127);
+  Gives('WEIBULL.DIST(105,20,100,1)', 0.929581390069277);
+  Gives('WEIBULL.DIST(105,20,100,0)', 0.035588864024503564);
+  Gives('LOGNORM.DIST(4,3.5,1.2,1)', 0.03908355570680048);
+  Gives('LOGNORM.DIST(4,3.5,1.2,0)', 0.01761759668181922);
+  Gives('LOGNORMDIST(4,3.5,1.2)', 0.03908355570680048);
+  Gives('LOGNORM.INV(0.039084,3.5,1.2)', 4.000025218680638);
+  Gives('ERF(0.745)', 0.7079289200957377);
+  Gives('ERF(0.5,1.5)', 0.44560526866226424);
+  Gives('ERFC(1)', 0.15729920705028513);
+  Gives('ERFC(3)', 2.209049699858544e-05);
+  Gives('ERF.PRECISE(-0.3)', -0.32862675945912745);
+  Gives('Z.TEST(A1:A10,4)', 0.18764157405921242);
+  Gives('Z.TEST(A1:A10,6,2)', 0.9800836903776293);
+  Gives('T.TEST(A1:A9,B1:B9,2,1)', 0.19601578492528193);
+  Gives('T.TEST(A1:A10,B1:B9,2,2)', 0.18691895709583117);
+  Gives('T.TEST(A1:A10,B1:B9,1,3)', 0.10867310850091268);
+  Gives('F.TEST(A1:A10,B1:B9)', 0.006486887782682554);
+  Gives('CHISQ.TEST(C1:D3,E1:F3)', 0.00030819201700830936);
+  Gives('CHISQ.TEST(C1:C3,E1:E3)', 0.01588856044708738);
+  Gives('CONFIDENCE.T(0.05,1,50)', 0.2841968554957298);
+  Gives('PERCENTRANK(A1:A10,2)', 0.111);
+  Gives('PERCENTRANK(A1:A10,4)', 0.333);
+  Gives('PERCENTRANK(A1:A10,8)', 0.888);
+  Gives('PERCENTRANK(A1:A10,5.5,5)', 0.72222);
+  Gives('PERCENTRANK.EXC(A1:A10,5.5)', 0.681);
+  Gives('PERCENTRANK.INC(B1:B9,11)', 0.703);
+  Gives('PROB(A1:A4,G1:G4,6)', 0.0);
+  Gives('PROB(A1:A4,G1:G4,4,7)', 0.4);
+  Gives('VARA(A1:A10,H1)', 7.618181818181819);
+  Gives('VARPA(A1:A10,H1)', 6.925619834710743);
+  Gives('STDEVA(A1:A10,H1)', 2.76010539983201);
+  Gives('STDEVPA(A1:A10,H1)', 2.631657241114569);
+  Gives('MULTINOMIAL(2,3,4)', 1259.999999999999);
+  Gives('SERIESSUM(0.785,0,2,A1:A4)', 9.235575232056126);
+  Gives('SQRTPI(2)', 2.5066282746310002);
+  Gives('SEC(45)', 1.9035944074044246);
+  Gives('CSC(15)', 1.5377805615408537);
+  Gives('COT(30)', -0.15611995216165922);
+  Gives('SECH(45)', 5.725037161098787e-20);
+  Gives('CSCH(1.5)', 0.46964244059522464);
+  Gives('COTH(2)', 1.037314720727548);
+  Gives('ACOT(2)', 0.4636476090008061);
+  Gives('ACOTH(6)', 0.16823611831060645);
+  Gives('COMBINA(4,3)', 20.0);
+  Gives('PERMUTATIONA(3,2)', 9.0);
+  Gives('RRI(96,10000,11000)', 0.0009933073762913303);
+  Gives('PDURATION(0.025,2000,2200)', 3.859866162622655);
+  Gives('FVSCHEDULE(1,B1:B3)', 560.0);
+  Gives('DB(1000000,100000,6,1,7)', 186083.33333333334);
+  Gives('DB(1000000,100000,6,4,7)', 120410.63551274998);
+  Gives('DB(1000000,100000,6,7,7)', 15845.098473848073);
+  Gives('VDB(2400,300,3650,0,1)', 1.3150684931506849);
+  Gives('VDB(2400,300,120,0,1,2)', 40.0);
+  Gives('VDB(2400,300,120,6,18)', 396.30605326475086);
+  Gives('VDB(2400,300,10,0,0.875,1.5)', 315.0);
+  Gives('VDB(2400,300,10,5.5,9.5)', 407.7888);
+  Gives('DOLLARDE(1.02,16)', 1.125);
+  Gives('DOLLARDE(1.1,32)', 1.3125000000000002);
+  Gives('DOLLARFR(1.125,16)', 1.02);
+  Gives('CONVERT(1,"lbm","kg")', 0.45359237);
+  Gives('CONVERT(68,"F","C")', 20.0);
+  Gives('CONVERT(2.5,"ft","m")', 0.762);
+  Gives('CONVERT(1,"mi","km")', 1.609344);
+  Gives('CONVERT(100,"yd","ft")', 300.0);
+  Gives('CONVERT(1,"gal","l")', 3.785411784);
+  Gives('CONVERT(1,"day","hr")', 24.0);
+  Gives('CONVERT(1,"atm","mmHg")', 760.0021001785152);
+  Gives('CONVERT(1,"kibyte","bit")', 8192.0);
+  Gives('CONVERT(1,"Mibyte","byte")', 1048576.0);
+  Gives('CONVERT(1,"km2","m2")', 1000000.0);
+  Gives('CONVERT(1,"ha","us_acre")', 2.471043930466279);
+  Gives('CONVERT(1,"mph","m/s")', 0.44704);
+  Gives('CONVERT(1,"HP","W")', 745.6998715822702);
+  Gives('CONVERT(1,"BTU","J")', 1055.05585262);
+  Gives('CONVERT(1,"cup","tbs")', 16.0);
+  Gives('CONVERT(1,"tsp","ml")', 4.92892159375);
+  Gives('CONVERT(10,"C","K")', 283.15);
+  Gives('CONVERT(1,"ton","lbm")', 2000.0);
+  Gives('CONVERT(1,"Nmi","mi")', 1.1507794480235425);
+  Gives('CONVERT(1,"in","cm")', 2.54);
+  Gives('CONVERT(1,"N","lbf")', 0.22480894309971047);
+  Gives('CONVERT(1,"Wh","cal")', 859.8452278589854);
+  Gives('CONVERT(1,"m3","gal")', 264.17205235814845);
+  Gives('CONVERT(1,"ang","nm")', 0.1);
+  WriteLn(Total - Fails, '/', Total, ' checks passed');
+  if Fails > 0 then Halt(1);
+end.

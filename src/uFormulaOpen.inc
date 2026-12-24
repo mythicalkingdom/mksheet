@@ -241,6 +241,9 @@ begin
   { the prefixes files put before the newer functions }
   if Copy(name, 1, 6) = '_XLFN.' then i := FindOFFunc(Copy(name, 7, MaxInt))
   else if Copy(name, 1, 14) = 'COM.MICROSOFT.' then i := FindOFFunc(Copy(name, 15, MaxInt))
+  else if Copy(name, 1, 7) = 'LEGACY.' then i := FindOFFunc(Copy(name, 8, MaxInt))
+  else if name = 'B' then i := FindOFFunc('BINOM.DIST.RANGE')
+  else if name = 'FORMULA' then i := FindOFFunc('FORMULATEXT')
   else i := FindOFFunc(name);
   if i < 0 then exit(nil);
   Result := TFuncNode.Create;

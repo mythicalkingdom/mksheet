@@ -92,6 +92,7 @@ type
     function IsSubtotal(r, c: Integer): Boolean; override;
     function LookupName(const name: string; out r1, c1, r2, c2: Integer): Boolean; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
+    function FormulaText(r, c: Integer): string; override;
     procedure PointerCell(out r, c: Integer); override;
     procedure Accumulate(r1, c1, r2, c2: Integer; acc: TAccumulator); override;
   end;
@@ -115,6 +116,19 @@ begin
 end;
 
 function ValueOfCell(sheet: TSheet; cell: TCell; calc: TCalc): TValue; forward;
+
+function TCalcSource.FormulaText(r, c: Integer): string;
+var
+  cell: TCell;
+  sh: TSheet;
+begin
+  Result := '';
+  if Active < 0 then exit;
+  sh := Cur;
+  if sh = nil then exit;
+  cell := sh.Find(r, c);
+  if (cell <> nil) and (cell.Formula <> nil) then Result := cell.Raw;
+end;
 
 function TCalcSource.CellInfo(const attr: string; r, c: Integer): TValue;
 var

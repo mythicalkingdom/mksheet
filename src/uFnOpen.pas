@@ -1871,10 +1871,12 @@ begin
 end;
 
 {$I uFnNew.inc}
+{$I uFnStat.inc}
 
 procedure RegisterExtras;
 begin
   RegisterNewer;
+  RegisterStatFunctions;
   RegisterOFFunc('AVERAGEIF', 2, 3, @FnAverageIf);
   RegisterOFFunc('LOOKUP', 2, 3, @FnLookup);
   RegisterOFFunc('XMATCH', 2, 4, @FnXMatch);

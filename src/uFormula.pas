@@ -98,6 +98,8 @@ type
     procedure Extent(out lastRow, lastCol: Integer); virtual;
     { @CELL(attribute, cell) }
     function CellInfo(const attr: string; r, c: Integer): TValue; virtual; abstract;
+    { the formula a cell holds, '' when it holds none }
+    function FormulaText(r, c: Integer): string; virtual;
     { where the cell pointer is, for @CELLPOINTER }
     procedure PointerCell(out r, c: Integer); virtual; abstract;
     { calls acc.Add for every non-empty cell in the rectangle }
@@ -911,7 +913,9 @@ const
     'VAR VARP VARA VAR.S VAR.P RANK.AVG SUMSQ MAXIFS MINIFS CONCAT TEXTJOIN AND OR XOR LARGE SMALL MATCH XMATCH INDEX XLOOKUP VLOOKUP HLOOKUP LOOKUP NPV IRR CONCAT TEXTJOIN ' +
     'PERCENTILE QUARTILE PERCENTILE.INC QUARTILE.INC RANK RANK.EQ RANK.AVG ' +
     'AVERAGEIF SLOPE INTERCEPT CORREL PEARSON RSQ STEYX COVAR COVARIANCE.P COVARIANCE.S FORECAST FORECAST.LINEAR SUMX2MY2 SUMX2PY2 ' +
-    'SUMXMY2 GEOMEAN HARMEAN AVEDEV DEVSQ TRIMMEAN MIRR ';
+    'SUMXMY2 GEOMEAN HARMEAN AVEDEV DEVSQ TRIMMEAN MIRR ' +
+    'Z.TEST ZTEST T.TEST TTEST F.TEST FTEST CHISQ.TEST CHITEST PERCENTRANK PERCENTRANK.INC PERCENTRANK.EXC PROB VARA VARPA ' +
+    'STDEVA STDEVPA MULTINOMIAL SERIESSUM FVSCHEDULE ';
 begin
   Result := (ofName <> '') and (Pos(' ' + ofName + ' ', Names) > 0);
 end;
@@ -1006,7 +1010,12 @@ function NeedsMicrosoft(const ofName: string): Boolean;
 const
   Names = ' XLOOKUP IFS SWITCH MAXIFS MINIFS TEXTJOIN CONCAT STDEV.S STDEV.P VAR.S VAR.P PERCENTILE.INC QUARTILE.INC ' +
     'RANK.EQ RANK.AVG CEILING FLOOR CEILING.MATH FLOOR.MATH XMATCH TEXTBEFORE TEXTAFTER AGGREGATE PERCENTILE.EXC ' +
-    'QUARTILE.EXC MODE.SNGL NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV CONFIDENCE.NORM SKEW.P ';
+    'QUARTILE.EXC MODE.SNGL NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV CONFIDENCE.NORM SKEW.P ' +
+    'BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE BINOM.INV CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT ' +
+    'CHISQ.TEST CONFIDENCE.T ERF.PRECISE ERFC.PRECISE EXPON.DIST F.DIST F.DIST.RT F.INV ' +
+    'F.INV.RT F.TEST GAMMA.DIST GAMMA.INV GAMMALN.PRECISE HYPGEOM.DIST LOGNORM.DIST ' +
+    'LOGNORM.INV NEGBINOM.DIST PERCENTRANK.EXC PERCENTRANK.INC POISSON.DIST ' +
+    'T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST WEIBULL.DIST Z.TEST ';
 begin
   Result := Pos(' ' + ofName + ' ', Names) > 0;
 end;
@@ -1019,6 +1028,13 @@ begin
   begin
     Result := Funcs[Def].OFName + '(';
     if FileForm and NeedsMicrosoft(Funcs[Def].OFName) then Result := 'COM.MICROSOFT.' + Result;
+    { the names OpenDocument has of its own for these }
+    if FileForm then
+    begin
+      if Pos(' ' + Funcs[Def].OFName + ' ', ' CHIDIST CHIINV FDIST FINV ') > 0 then Result := 'LEGACY.' + Result;
+      if Funcs[Def].OFName = 'BINOM.DIST.RANGE' then Result := 'B(';
+      if Funcs[Def].OFName = 'FORMULATEXT' then Result := 'FORMULA(';
+    end;
     for i := 0 to High(Args) do
     begin
       if i > 0 then Result := Result + ';';
@@ -1037,6 +1053,11 @@ begin
   Result := Result + ')';
 end;
 
+
+function TCellSource.FormulaText(r, c: Integer): string;
+begin
+  Result := '';
+end;
 
 procedure TCellSource.Extent(out lastRow, lastCol: Integer);
 begin
