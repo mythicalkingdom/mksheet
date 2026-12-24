@@ -81,6 +81,7 @@ type
     FLayoutOnly: Boolean;
     FQueries: TQueryDefArray;      { the sizes of the blocks go with the cells }
     FPivots: TPivotDefArray;
+    FKeptPivots: TKeptPivots;
     FRuns: THelperRunArray;
     FColNames: array of record Name: string; Rng: TRange; end;   { and the range names of their columns }
     procedure SaveColumnNames(sh: TSheet);
@@ -269,6 +270,7 @@ begin
   lay := sh.Layout;
   FQueries := lay.QueryList;
   FPivots := Copy(lay.Pivots);
+  FKeptPivots := Copy(lay.KeptPivots);
   FRuns := lay.RunList;
   FCharts := lay.ChartList;
   SaveColumnNames(sh);
@@ -629,6 +631,7 @@ begin
     DropColumnNames(sh);           { those of the queries as they are now }
     lay.SetQueryList(FQueries);
     lay.Pivots := Copy(FPivots);
+    lay.KeptPivots := Copy(FKeptPivots);
     lay.SetRunList(FRuns);
     for i := 0 to High(FColNames) do sh.SetName(FColNames[i].Name, FColNames[i].Rng);
   end;
@@ -659,6 +662,7 @@ begin
     RestoreLineStyles(sh);          { before the cells: theirs are kept against these }
     lay.SetQueryList(FQueries);
     lay.Pivots := Copy(FPivots);
+    lay.KeptPivots := Copy(FKeptPivots);
     lay.SetRunList(FRuns);
     RestoreSettings(sh);
     lay.SetChartList(FCharts);

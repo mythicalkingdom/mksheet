@@ -720,6 +720,9 @@ type
 
 function CondXml(sh: TSheet; dxfs: TStringList): string; forward;
 function CondExtXml(sh: TSheet): string; forward;
+function RangeRef(r1, c1, r2, c2: Integer): string; forward;
+function WithAttr(const xml, tag, attr, value: string): string; forward;
+function WithoutFormats(const xml: string): string; forward;
 function ValidationsXml(sh: TSheet): string; forward;
 function DefinedNamesXml(book: TWorkbook): string; forward;
 function AutoFilterXml(sh: TSheet): string; forward;
@@ -1296,6 +1299,35 @@ begin
         prels[i] := prels[i] + '<Relationship Id="rIdPv' + IntToStr(pivots) + '" Type="' + RelPivot + '" Target="../pivotTables/pivotTable' +
           IntToStr(pivots) + '.xml"/>';
       end;
+      for k := 0 to High(book[i].Layout.KeptPivots) do
+        with book[i].Layout.KeptPivots[k] do
+        begin
+          Inc(pivots);
+          tx := WithAttr(WithAttr(WithoutFormats(Table), 'pivotTableDefinition', 'cacheId', IntToStr(pivots)),
+            'location', 'ref', RangeRef(R1, C1, R2, C2));
+          cx := WithoutFormats(Cache);
+          if Records <> '' then
+          begin
+            cx := WithAttr(cx, 'pivotCacheDefinition', 'r:id', 'rId1');
+            AddText('xl/pivotCache/pivotCacheRecords' + IntToStr(pivots) + '.xml', Records);
+            AddText('xl/pivotCache/_rels/pivotCacheDefinition' + IntToStr(pivots) + '.xml.rels', RelsHead +
+              '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords" Target="pivotCacheRecords' +
+              IntToStr(pivots) + '.xml"/></Relationships>');
+            ct := ct + '<Override PartName="/xl/pivotCache/pivotCacheRecords' + IntToStr(pivots) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml"/>';
+          end
+          else cx := WithAttr(WithAttr(cx, 'pivotCacheDefinition', 'r:id', #0), 'pivotCacheDefinition', 'saveData', '0');
+          AddText('xl/pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml', cx);
+          AddText('xl/pivotTables/pivotTable' + IntToStr(pivots) + '.xml', tx);
+          AddText('xl/pivotTables/_rels/pivotTable' + IntToStr(pivots) + '.xml.rels', RelsHead +
+            '<Relationship Id="rId1" Type="' + RelPivotCache + '" Target="../pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml"/></Relationships>');
+          ct := ct + '<Override PartName="/xl/pivotTables/pivotTable' + IntToStr(pivots) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/>' +
+            '<Override PartName="/xl/pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/>';
+          pcaches := pcaches + '<pivotCache cacheId="' + IntToStr(pivots) + '" r:id="rIdPc' + IntToStr(pivots) + '"/>';
+          rels := StringReplace(rels, '</Relationships>', '<Relationship Id="rIdPc' + IntToStr(pivots) + '" Type="' + RelPivotCache +
+            '" Target="pivotCache/pivotCacheDefinition' + IntToStr(pivots) + '.xml"/></Relationships>', []);
+          prels[i] := prels[i] + '<Relationship Id="rIdPv' + IntToStr(pivots) + '" Type="' + RelPivot + '" Target="../pivotTables/pivotTable' +
+            IntToStr(pivots) + '.xml"/>';
+        end;
     end;
     if pcaches <> '' then pcaches := '<pivotCaches>' + pcaches + '</pivotCaches>';
     { the tables, numbered through the workbook }
@@ -1536,7 +1568,7 @@ var
   a: TDOMNode;
 begin
   Result := '';
-  if n.Attributes = nil then exit;
+  if (n = nil) or (n.Attributes = nil) then exit;
   a := n.Attributes.GetNamedItem(DOMString(name));
   if a <> nil then Result := UTF8Encode(a.NodeValue);
 end;

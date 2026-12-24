@@ -180,372 +180,132 @@ begin
   end;
 end;
 
-{ one pivot table; why it cannot be used, or '' with def filled and home its sheet }
-function ReadPivot(book: TWorkbook; pt, cache: TXMLDocument; const tables: TTableRefs; out def: TPivotDef): string;
+{ the text of a part with an attribute of its first element <tag ...> given another value, or taken away when value = #0 }
+function WithAttr(const xml, tag, attr, value: string): string;
 var
-  bases: array of Integer;
-  cond: TPivotCond;
-  home, holder: TSheet;
-  root, e, src, pf, items, it: TDOMNode;
-  fields, pfields, list, ilist: TList;
-  names, shared: TStringList;
-  ours: TStringArray;
-  i, k, n, x, ncols, sheet, r1, c1, r2, c2: Integer;
-  spanFrom, spanStep: Double;
-  s, sname, ref, sub: string;
-  g: TRange;
-  func, fn: TPivotFunc;
-  dataCount: Integer;
-
-  procedure Hide(const field, item: string);
-  var
-    j, m: Integer;
-  begin
-    m := Length(def.Filters);
-    for j := 0 to m - 1 do
-      if SameText(def.Filters[j].Field, field) then
-      begin
-        def.Filters[j].Hidden := def.Filters[j].Hidden + #10 + item;
-        exit;
-      end;
-    SetLength(def.Filters, m + 1);
-    def.Filters[m].Field := field;
-    def.Filters[m].Hidden := item;
-  end;
-
-  { the fields named under rowFields or colFields }
-  function Axis(const node: string; var into: array of string; out count: Integer; values: Boolean): string;
-  var
-    a: TList;
-    j, idx: Integer;
-    f: TDOMNode;
-  begin
-    Result := '';
-    count := 0;
-    a := NodeChildren(Child(root, node), 'field');
-    try
-      for j := 0 to a.Count - 1 do
-      begin
-        idx := StrToIntDef(Attr(TDOMNode(a[j]), 'x'), -1);
-        if idx = -2 then
-        begin
-          if (not values) and (dataCount > 1) then exit('several values as rows');
-          Continue;
-        end;
-        if (idx < 0) or (idx > High(ours)) then exit('an unknown field');
-        f := TDOMNode(fields[idx]);
-        if (ours[idx] = '') or ((Child(f, 'fieldGroup') <> nil) and (CachePart(f) = ppNone)) then
-          exit('grouped numbers, days or hand-made groups');
-        if Attr(f, 'formula') <> '' then exit('a calculated field');
-        into[count] := ours[idx];
-        Inc(count);
-      end;
-    finally
-      a.Free;
-    end;
-  end;
-
+  a, z, p, q: Integer;
 begin
-  def := Default(TPivotDef);
-  root := pt.DocumentElement;
-  src := Child(cache.DocumentElement, 'cacheSource');
-  if (src = nil) or (Attr(src, 'type') <> 'worksheet') then exit('data from outside the workbook');
-  e := Child(src, 'worksheetSource');
-  if (e = nil) or (Attr(e, 'r:id') <> '') then exit('data from another file');
-  sname := Attr(e, 'sheet');
-  ref := Attr(e, 'ref');
-  sheet := -1;
-  for i := 0 to book.Count - 1 do
-    if SameText(book.Names[i], sname) then sheet := i;
-  if ref = '' then
+  Result := xml;
+  a := Pos('<' + tag + ' ', Result);
+  if a = 0 then exit;
+  z := PosEx('>', Result, a);
+  p := PosEx(' ' + attr + '="', Result, a);
+  if (p = 0) or (p > z) then
   begin
-    { a table or a range name }
-    s := Attr(e, 'name');
-    for i := 0 to High(tables) do
-      if SameText(tables[i].Name, s) then begin sheet := tables[i].Sheet; ref := tables[i].Ref; end;
+    if value <> #0 then Insert(' ' + attr + '="' + value + '"', Result, a + Length(tag) + 1);
+    exit;
   end;
-  if ref <> '' then
-  begin
-    if (sheet < 0) or not ParseArea(ref, r1, c1, r2, c2) then exit('data that cannot be found');
-  end
+  q := PosEx('"', Result, p + Length(attr) + 3);
+  if value = #0 then Delete(Result, p, q - p + 1)
   else
   begin
-    home := book[Max(0, sheet)];
-    if not book.FindName(home, UTF8Encode(Attr(e, 'name')), holder, g) then exit('data that cannot be found');
-    sheet := book.IndexOf(holder);
-    r1 := g.R1; c1 := g.C1; r2 := g.R2; c2 := g.C2;
+    Delete(Result, p + Length(attr) + 3, q - p - Length(attr) - 3);
+    Insert(value, Result, p + Length(attr) + 3);
   end;
-  if r2 <= r1 then exit('data that cannot be found');
-  def.Name := Attr(root, 'name');
-  def.SourceSheet := book[sheet].SheetId;
-  def.SR1 := r1; def.SC1 := c1; def.SR2 := r2; def.SC2 := c2;
-  e := Child(root, 'location');
-  if (e = nil) or not ParseArea(Attr(e, 'ref'), r1, c1, r2, c2) then exit('no place on its sheet');
-  def.R := r1; def.C := c1; def.Rows := r2 - r1 + 1; def.Cols := c2 - c1 + 1;
-  ours := PivotFieldNames(book[sheet], def.SR1, def.SC1, def.SR2, def.SC2);
-  fields := NodeChildren(Child(cache.DocumentElement, 'cacheFields'), 'cacheField');
-  pfields := NodeChildren(Child(root, 'pivotFields'), 'pivotField');
-  list := NodeChildren(Child(root, 'dataFields'), 'dataField');
-  shared := TStringList.Create;
-  try
-    { fields made by grouping come after those of the data }
-    if (fields.Count < Length(ours)) or (pfields.Count < Length(ours)) then exit('data whose columns have changed');
-    for i := 0 to High(ours) do
-      if not SameText(Attr(TDOMNode(fields[i]), 'name'), Trim(AutoText(book[sheet], def.SR1, def.SC1 + i))) then
-        if Attr(TDOMNode(fields[i]), 'name') <> ours[i] then
-          if Pos(LowerCase(Trim(AutoText(book[sheet], def.SR1, def.SC1 + i))), LowerCase(Attr(TDOMNode(fields[i]), 'name'))) <> 1 then
-            exit('data whose columns have changed');
+end;
 
-    { a field grouped by date stands for one part of it; the further parts are fields of their own behind the data's }
-    ncols := Length(ours);
-    SetLength(ours, fields.Count);
-    for i := 0 to fields.Count - 1 do
+{ without the elements of one name, and what is in them }
+function WithoutElements(const xml, tag: string): string;
+var
+  a, z: Integer;
+begin
+  Result := xml;
+  repeat
+    a := Pos('<' + tag + '>', Result);
+    if a = 0 then a := Pos('<' + tag + ' ', Result);
+    if a = 0 then exit;
+    z := PosEx('>', Result, a);
+    if Result[z - 1] <> '/' then
     begin
-      e := TDOMNode(fields[i]);
-      if i < ncols then
-      begin
-        if CachePart(e) in [ppDays, ppRange] then ours[i] := SpannedField(ours[i], e)
-        else if CachePart(e) <> ppNone then ours[i] := PivotGrouped(ours[i], CachePart(e));
-      end
+      z := PosEx('</' + tag + '>', Result, a);
+      if z = 0 then exit;
+      z := z + Length(tag) + 2;
+    end;
+    Delete(Result, a, z - a + 1);
+  until False;
+end;
+
+{ without attributes that point at the styles of the file they came from, which are not the ones written here }
+function WithoutFormats(const xml: string): string;
+var
+  p, q: Integer;
+  name: string;
+begin
+  Result := WithoutElements(WithoutElements(WithoutElements(xml, 'formats'), 'conditionalFormats'), 'chartFormats');
+  for name in ['dxfId', 'numFmtId', 'dataDxfId'] do
+  begin
+    p := Pos(' ' + name + '="', Result);
+    while p > 0 do
+    begin
+      q := PosEx('"', Result, p + Length(name) + 3);
+      { Excel's own number formats are the same everywhere }
+      if (name = 'numFmtId') and (StrToIntDef(Copy(Result, p + Length(name) + 3, q - p - Length(name) - 3), 999) < 164) then
+        p := PosEx(' ' + name + '="', Result, q)
       else
       begin
-        x := StrToIntDef(Attr(Child(e, 'fieldGroup'), 'base'), -1);
-        if (x >= 0) and (x < ncols) and (CachePart(e) in [ppYear, ppQuarter, ppMonth]) then ours[i] := PivotGrouped(PivotBase(ours[x]), CachePart(e))
-        else ours[i] := '';
+        Delete(Result, p, q - p + 1);
+        p := PosEx(' ' + name + '="', Result, p);
       end;
     end;
-    if pfields.Count > fields.Count then exit('data whose columns have changed');
-
-    dataCount := list.Count;
-    if dataCount = 0 then exit('no values');
-    SetLength(def.Values, dataCount);
-    bases := nil;
-    for i := 0 to list.Count - 1 do
-    begin
-      e := TDOMNode(list[i]);
-      x := StrToIntDef(Attr(e, 'fld'), -1);
-      if (x < 0) or (x >= ncols) then exit('a calculated field');
-      s := Attr(e, 'showDataAs');
-      if s = 'percentOfTotal' then def.Values[i].Show := shOfTotal
-      else if s = 'percentOfRow' then def.Values[i].Show := shOfRow
-      else if s = 'percentOfCol' then def.Values[i].Show := shOfColumn
-      else if (s = 'runTotal') or ((s = 'difference') and (Attr(e, 'baseItem') = '1048828')) then
-      begin
-        if s = 'runTotal' then def.Values[i].Show := shRunning else def.Values[i].Show := shDifference;
-        SetLength(bases, Length(bases) + 1);
-        bases[High(bases)] := StrToIntDef(Attr(e, 'baseField'), -1);
-      end
-      else if (s <> '') and (s <> 'normal') then exit('values shown as differences from a chosen item, or ranks');
-      sub := Attr(e, 'subtotal');
-      if sub = '' then sub := 'sum';
-      func := pfSum;
-      s := '';
-      for fn := Low(TPivotFunc) to High(TPivotFunc) do
-        if PivotSubtotals[fn] = sub then begin func := fn; s := sub; end;
-      if s = '' then exit('a kind of total mkcalc does not have');
-      def.Values[i].Field := PivotBase(ours[x]);
-      def.Values[i].Func := func;
-      def.Values[i].Title := Attr(e, 'name');
-    end;
-
-    SetLength(def.RowFields, pfields.Count);
-    Result := Axis('rowFields', def.RowFields, n, False);
-    SetLength(def.RowFields, n);
-    if Result <> '' then exit;
-    SetLength(def.ColFields, pfields.Count);
-    Result := Axis('colFields', def.ColFields, n, True);
-    SetLength(def.ColFields, n);
-    if Result <> '' then exit;
-    { running totals and differences are worked down the innermost row field only }
-    for n := 0 to High(bases) do
-      if (Length(def.RowFields) = 0) or (bases[n] < 0) or (bases[n] > High(ours)) or
-        (ours[bases[n]] <> def.RowFields[High(def.RowFields)]) then exit('running totals along another field');
-    if (dataCount > 1) and (Attr(root, 'dataOnRows') = '1') then exit('several values as rows');
-
-    { the filters on labels and on values; "not zero" on the innermost row field is a setting of the table }
-    if Child(root, 'filters') <> nil then
-    begin
-      ilist := NodeChildren(Child(root, 'filters'), 'filter');
-      try
-        for n := 0 to ilist.Count - 1 do
-        begin
-          x := StrToIntDef(Attr(TDOMNode(ilist[n]), 'fld'), -1);
-          if (x < 0) or (x > High(ours)) or (ours[x] = '') then exit('label or value filters on fields it does not group by');
-          if not ReadCond(TDOMNode(ilist[n]), ours[x], cond) then exit('date, percent or sum filters');
-          if (cond.Value < 0) or (cond.Value >= dataCount) then exit('a filter on an unknown value');
-          if IsZeroCond(cond) and (Length(def.RowFields) > 0) and (cond.Field = def.RowFields[High(def.RowFields)]) then
-            def.HideZero := True
-          else
-          begin
-            SetLength(def.Conds, Length(def.Conds) + 1);
-            def.Conds[High(def.Conds)] := cond;
-          end;
-        end;
-      finally
-        ilist.Free;
-      end;
-    end;
-
-    e := Child(Child(root, 'extLst'), 'ext');
-    while e <> nil do
-    begin
-      if (e.NodeType = ELEMENT_NODE) and (Attr(e, 'uri') = PivotZeroExt) then def.HideZero := True;
-      e := e.NextSibling;
-    end;
-
-    { the items left out, and the filters' own choice }
-    for i := 0 to pfields.Count - 1 do
-    begin
-      pf := TDOMNode(pfields[i]);
-      if Attr(pf, 'axis') <> '' then
-        if Child(pf, 'autoSortScope') <> nil then
-        begin
-          if (Attr(pf, 'axis') <> 'axisRow') or not ByFirstValue(Child(pf, 'autoSortScope')) then exit('sorting by another value or by columns');
-          if Attr(pf, 'sortType') = 'descending' then def.Sort := psLargest else def.Sort := psSmallest;
-        end
-        else if Attr(pf, 'sortType') = 'descending' then exit('labels sorted Z to A');
-      if Attr(pf, 'autoShow') = '1' then exit('a top or bottom filter');
-      items := Child(pf, 'items');
-      if (items = nil) or (Attr(pf, 'axis') = '') then Continue;
-      if ours[i] = '' then Continue;
-      shared.Clear;
-      if PivotPart(ours[i]) <> ppNone then
-      begin
-        if Attr(pf, 'axis') = 'axisPage' then exit('a filter on grouped dates or numbers');
-        { the groups: before the first date, each part, after the last }
-        e := Child(Child(TDOMNode(fields[i]), 'fieldGroup'), 'groupItems');
-        it := nil;
-        if e <> nil then it := e.FirstChild;
-        while it <> nil do
-        begin
-          if it.NodeType = ELEMENT_NODE then
-            if PivotPart(ours[i]) = ppYear then shared.Add(Attr(it, 'v'))
-            else if PivotPart(ours[i]) in [ppDays, ppRange] then
-            begin
-              PivotSpan(ours[i], spanFrom, spanStep);
-              shared.Add(Num(spanFrom + (shared.Count - 1) * spanStep));
-            end
-            else shared.Add(IntToStr(shared.Count));
-          it := it.NextSibling;
-        end;
-        { the first group holds the rows with no date }
-        if shared.Count > 1 then begin shared[0] := ''; shared[shared.Count - 1] := #0; end;
-        e := nil;
-      end
-      else e := Child(TDOMNode(fields[i]), 'sharedItems');
-      if e <> nil then
-      begin
-        it := e.FirstChild;
-        while it <> nil do
-        begin
-          if it.NodeType = ELEMENT_NODE then shared.Add(CacheItemText(it));
-          it := it.NextSibling;
-        end;
-      end;
-      k := -1;
-      s := '';
-      ilist := NodeChildren(Child(root, 'pageFields'), 'pageField');
-      for n := 0 to ilist.Count - 1 do
-        if (StrToIntDef(Attr(TDOMNode(ilist[n]), 'fld'), -1) = i) and (Attr(TDOMNode(ilist[n]), 'item') <> '') then
-          k := StrToIntDef(Attr(TDOMNode(ilist[n]), 'item'), -1);
-      ilist.Free;
-      ilist := NodeChildren(items, 'item');
-      try
-        for n := 0 to ilist.Count - 1 do
-        begin
-          e := TDOMNode(ilist[n]);
-          if Attr(e, 't') <> '' then Continue;
-          x := StrToIntDef(Attr(e, 'x'), -1);
-          if (x < 0) or (x >= shared.Count) or (shared[x] = #0) then Continue;
-          { a filter showing one item only leaves out all the others }
-          if (Attr(e, 'h') = '1') or ((k >= 0) and (n <> k)) then Hide(ours[i], shared[x]);
-        end;
-      finally
-        ilist.Free;
-      end;
-      { a field among the filters stays there, though nothing is left out }
-      if Attr(pf, 'axis') = 'axisPage' then
-      begin
-        n := 0;
-        while (n < Length(def.Filters)) and not SameText(def.Filters[n].Field, ours[i]) do Inc(n);
-        if n = Length(def.Filters) then
-        begin
-          SetLength(def.Filters, n + 1);
-          def.Filters[n].Field := ours[i];
-          def.Filters[n].Hidden := PivotAllItems;
-        end;
-      end;
-    end;
-    Result := '';
-  finally
-    fields.Free;
-    pfields.Free;
-    list.Free;
-    shared.Free;
   end;
 end;
 
-procedure ReadPivots(book: TWorkbook; sink: TZipSink; targets: TStrings; left: TStrings);
+function PartText(sink: TZipSink; const path: string): string;
 var
-  i, j, k, n: Integer;
-  rels, prels: TRelList;
-  pt, cache, tdoc: TXMLDocument;
-  tables: TTableRefs;
-  def: TPivotDef;
-  why, cpath: string;
+  m: TStream;
 begin
-  tables := nil;
-  for i := 0 to targets.Count - 1 do
-  begin
-    rels := PartRels(sink, targets[i]);
-    for j := 0 to High(rels) do
-      if (Pos('/table', rels[j].Kind) = Length(rels[j].Kind) - 5) and (sink.Get(rels[j].Target) <> nil) then
-      begin
-        tdoc := ParseXml(sink.Get(rels[j].Target));
-        n := Length(tables);
-        SetLength(tables, n + 1);
-        tables[n].Name := Attr(tdoc.DocumentElement, 'displayName');
-        tables[n].Sheet := i;
-        tables[n].Ref := Attr(tdoc.DocumentElement, 'ref');
-        tdoc.Free;
-      end;
-  end;
-  for i := 0 to targets.Count - 1 do
-  begin
-    rels := PartRels(sink, targets[i]);
-    for j := 0 to High(rels) do
-    begin
-      if (rels[j].Kind <> RelPivot) or (sink.Get(rels[j].Target) = nil) then Continue;
-      prels := PartRels(sink, rels[j].Target);
-      cpath := '';
-      for k := 0 to High(prels) do
-        if prels[k].Kind = RelPivotCache then cpath := prels[k].Target;
-      pt := nil;
-      cache := nil;
-      try
-        why := 'no data';
-        if (cpath <> '') and (sink.Get(cpath) <> nil) then
-        begin
-          pt := ParseXml(sink.Get(rels[j].Target));
-          cache := ParseXml(sink.Get(cpath));
-          why := ReadPivot(book, pt, cache, tables, def);
-        end;
-        if why = '' then
-        begin
-          n := Length(book[i].Layout.Pivots);
-          SetLength(book[i].Layout.Pivots, n + 1);
-          book[i].Layout.Pivots[n] := def;
-        end
-        else LeftOut(left, 'pivot tables with ' + why + ' (their cells are kept)');
-      finally
-        pt.Free;
-        cache.Free;
-      end;
-    end;
-  end;
+  Result := '';
+  m := sink.Get(path);
+  if (m = nil) or (m.Size = 0) then exit;
+  SetLength(Result, m.Size);
+  m.Position := 0;
+  m.ReadBuffer(Result[1], Length(Result));
+  m.Position := 0;
 end;
 
-{ ---- writing ---- }
+{ holds a table that was not read, to be written back; only one made from cells of a sheet }
+function KeepPivot(sh: TSheet; sink: TZipSink; const table, cache: string): Boolean;
+var
+  k: TKeptPivot;
+  doc: TXMLDocument;
+  loc, src: TDOMNode;
+  ref: string;
+  rects: TRects;
+  rels: TRelList;
+  i: Integer;
+begin
+  Result := False;
+  if (cache = '') or (sink.Get(cache) = nil) then exit;
+  k := Default(TKeptPivot);
+  doc := ParseXml(sink.Get(table));
+  try
+    loc := Child(doc.DocumentElement, 'location');
+    if loc = nil then exit;
+    ref := Attr(loc, 'ref');
+  finally
+    doc.Free;
+  end;
+  doc := ParseXml(sink.Get(cache));
+  try
+    src := Child(doc.DocumentElement, 'cacheSource');
+    if (src = nil) or (Attr(src, 'type') <> 'worksheet') then exit;
+    src := Child(src, 'worksheetSource');
+    if (src = nil) or (Attr(src, 'r:id') <> '') then exit;
+  finally
+    doc.Free;
+  end;
+  rects := ReadSqref(ref);
+  if rects = nil then exit;
+  k.R1 := rects[0].R1; k.C1 := rects[0].C1; k.R2 := rects[0].R2; k.C2 := rects[0].C2;
+  k.Table := PartText(sink, table);
+  k.Cache := PartText(sink, cache);
+  rels := PartRels(sink, cache);
+  for i := 0 to High(rels) do
+    if Pos('/pivotCacheRecords', rels[i].Kind) > 0 then k.Records := PartText(sink, rels[i].Target);
+  SetLength(sh.Layout.KeptPivots, Length(sh.Layout.KeptPivots) + 1);
+  sh.Layout.KeptPivots[High(sh.Layout.KeptPivots)] := k;
+  Result := True;
+end;
 
 { whether Excel would take the table: it has to have its data, and every column a heading }
 function PivotWritable(book: TWorkbook; const def: TPivotDef): Boolean;
@@ -1129,3 +889,373 @@ begin
     o.Free;
   end;
 end;
+
+{ one pivot table; why it cannot be used, or '' with def filled and home its sheet }
+function ReadPivot(book: TWorkbook; pt, cache: TXMLDocument; const tables: TTableRefs; out def: TPivotDef): string;
+var
+  bases: array of Integer;
+  cond: TPivotCond;
+  home, holder: TSheet;
+  root, e, src, pf, items, it: TDOMNode;
+  fields, pfields, list, ilist: TList;
+  names, shared: TStringList;
+  ours: TStringArray;
+  i, k, n, x, ncols, sheet, r1, c1, r2, c2: Integer;
+  spanFrom, spanStep: Double;
+  s, sname, ref, sub: string;
+  g: TRange;
+  func, fn: TPivotFunc;
+  dataCount: Integer;
+
+  procedure Hide(const field, item: string);
+  var
+    j, m: Integer;
+  begin
+    m := Length(def.Filters);
+    for j := 0 to m - 1 do
+      if SameText(def.Filters[j].Field, field) then
+      begin
+        def.Filters[j].Hidden := def.Filters[j].Hidden + #10 + item;
+        exit;
+      end;
+    SetLength(def.Filters, m + 1);
+    def.Filters[m].Field := field;
+    def.Filters[m].Hidden := item;
+  end;
+
+  { the fields named under rowFields or colFields }
+  function Axis(const node: string; var into: array of string; out count: Integer; values: Boolean): string;
+  var
+    a: TList;
+    j, idx: Integer;
+    f: TDOMNode;
+  begin
+    Result := '';
+    count := 0;
+    a := NodeChildren(Child(root, node), 'field');
+    try
+      for j := 0 to a.Count - 1 do
+      begin
+        idx := StrToIntDef(Attr(TDOMNode(a[j]), 'x'), -1);
+        if idx = -2 then
+        begin
+          if (not values) and (dataCount > 1) then exit('several values as rows');
+          Continue;
+        end;
+        if (idx < 0) or (idx > High(ours)) then exit('an unknown field');
+        f := TDOMNode(fields[idx]);
+        if (ours[idx] = '') or ((Child(f, 'fieldGroup') <> nil) and (CachePart(f) = ppNone)) then
+          exit('grouped numbers, days or hand-made groups');
+        if Attr(f, 'formula') <> '' then exit('a calculated field');
+        into[count] := ours[idx];
+        Inc(count);
+      end;
+    finally
+      a.Free;
+    end;
+  end;
+
+begin
+  def := Default(TPivotDef);
+  root := pt.DocumentElement;
+  src := Child(cache.DocumentElement, 'cacheSource');
+  if (src = nil) or (Attr(src, 'type') <> 'worksheet') then exit('data from outside the workbook');
+  e := Child(src, 'worksheetSource');
+  if (e = nil) or (Attr(e, 'r:id') <> '') then exit('data from another file');
+  sname := Attr(e, 'sheet');
+  ref := Attr(e, 'ref');
+  sheet := -1;
+  for i := 0 to book.Count - 1 do
+    if SameText(book.Names[i], sname) then sheet := i;
+  if ref = '' then
+  begin
+    { a table or a range name }
+    s := Attr(e, 'name');
+    for i := 0 to High(tables) do
+      if SameText(tables[i].Name, s) then begin sheet := tables[i].Sheet; ref := tables[i].Ref; end;
+  end;
+  if ref <> '' then
+  begin
+    if (sheet < 0) or not ParseArea(ref, r1, c1, r2, c2) then exit('data that cannot be found');
+  end
+  else
+  begin
+    home := book[Max(0, sheet)];
+    if not book.FindName(home, UTF8Encode(Attr(e, 'name')), holder, g) then exit('data that cannot be found');
+    sheet := book.IndexOf(holder);
+    r1 := g.R1; c1 := g.C1; r2 := g.R2; c2 := g.C2;
+  end;
+  if r2 <= r1 then exit('data that cannot be found');
+  def.Name := Attr(root, 'name');
+  def.SourceSheet := book[sheet].SheetId;
+  def.SR1 := r1; def.SC1 := c1; def.SR2 := r2; def.SC2 := c2;
+  e := Child(root, 'location');
+  if (e = nil) or not ParseArea(Attr(e, 'ref'), r1, c1, r2, c2) then exit('no place on its sheet');
+  def.R := r1; def.C := c1; def.Rows := r2 - r1 + 1; def.Cols := c2 - c1 + 1;
+  ours := PivotFieldNames(book[sheet], def.SR1, def.SC1, def.SR2, def.SC2);
+  fields := NodeChildren(Child(cache.DocumentElement, 'cacheFields'), 'cacheField');
+  pfields := NodeChildren(Child(root, 'pivotFields'), 'pivotField');
+  list := NodeChildren(Child(root, 'dataFields'), 'dataField');
+  shared := TStringList.Create;
+  try
+    { fields made by grouping come after those of the data }
+    if (fields.Count < Length(ours)) or (pfields.Count < Length(ours)) then exit('data whose columns have changed');
+    for i := 0 to High(ours) do
+      if not SameText(Attr(TDOMNode(fields[i]), 'name'), Trim(AutoText(book[sheet], def.SR1, def.SC1 + i))) then
+        if Attr(TDOMNode(fields[i]), 'name') <> ours[i] then
+          if Pos(LowerCase(Trim(AutoText(book[sheet], def.SR1, def.SC1 + i))), LowerCase(Attr(TDOMNode(fields[i]), 'name'))) <> 1 then
+            exit('data whose columns have changed');
+
+    { a field grouped by date stands for one part of it; the further parts are fields of their own behind the data's }
+    ncols := Length(ours);
+    SetLength(ours, fields.Count);
+    for i := 0 to fields.Count - 1 do
+    begin
+      e := TDOMNode(fields[i]);
+      if i < ncols then
+      begin
+        if CachePart(e) in [ppDays, ppRange] then ours[i] := SpannedField(ours[i], e)
+        else if CachePart(e) <> ppNone then ours[i] := PivotGrouped(ours[i], CachePart(e));
+      end
+      else
+      begin
+        x := StrToIntDef(Attr(Child(e, 'fieldGroup'), 'base'), -1);
+        if (x >= 0) and (x < ncols) and (CachePart(e) in [ppYear, ppQuarter, ppMonth]) then ours[i] := PivotGrouped(PivotBase(ours[x]), CachePart(e))
+        else ours[i] := '';
+      end;
+    end;
+    if pfields.Count > fields.Count then exit('data whose columns have changed');
+
+    dataCount := list.Count;
+    if dataCount = 0 then exit('no values');
+    SetLength(def.Values, dataCount);
+    bases := nil;
+    for i := 0 to list.Count - 1 do
+    begin
+      e := TDOMNode(list[i]);
+      x := StrToIntDef(Attr(e, 'fld'), -1);
+      if (x < 0) or (x >= ncols) then exit('a calculated field');
+      s := Attr(e, 'showDataAs');
+      if s = 'percentOfTotal' then def.Values[i].Show := shOfTotal
+      else if s = 'percentOfRow' then def.Values[i].Show := shOfRow
+      else if s = 'percentOfCol' then def.Values[i].Show := shOfColumn
+      else if (s = 'runTotal') or ((s = 'difference') and (Attr(e, 'baseItem') = '1048828')) then
+      begin
+        if s = 'runTotal' then def.Values[i].Show := shRunning else def.Values[i].Show := shDifference;
+        SetLength(bases, Length(bases) + 1);
+        bases[High(bases)] := StrToIntDef(Attr(e, 'baseField'), -1);
+      end
+      else if (s <> '') and (s <> 'normal') then exit('values shown as differences from a chosen item, or ranks');
+      sub := Attr(e, 'subtotal');
+      if sub = '' then sub := 'sum';
+      func := pfSum;
+      s := '';
+      for fn := Low(TPivotFunc) to High(TPivotFunc) do
+        if PivotSubtotals[fn] = sub then begin func := fn; s := sub; end;
+      if s = '' then exit('a kind of total mkcalc does not have');
+      def.Values[i].Field := PivotBase(ours[x]);
+      def.Values[i].Func := func;
+      def.Values[i].Title := Attr(e, 'name');
+    end;
+
+    SetLength(def.RowFields, pfields.Count);
+    Result := Axis('rowFields', def.RowFields, n, False);
+    SetLength(def.RowFields, n);
+    if Result <> '' then exit;
+    SetLength(def.ColFields, pfields.Count);
+    Result := Axis('colFields', def.ColFields, n, True);
+    SetLength(def.ColFields, n);
+    if Result <> '' then exit;
+    { running totals and differences are worked down the innermost row field only }
+    for n := 0 to High(bases) do
+      if (Length(def.RowFields) = 0) or (bases[n] < 0) or (bases[n] > High(ours)) or
+        (ours[bases[n]] <> def.RowFields[High(def.RowFields)]) then exit('running totals along another field');
+    if (dataCount > 1) and (Attr(root, 'dataOnRows') = '1') then exit('several values as rows');
+
+    { the filters on labels and on values; "not zero" on the innermost row field is a setting of the table }
+    if Child(root, 'filters') <> nil then
+    begin
+      ilist := NodeChildren(Child(root, 'filters'), 'filter');
+      try
+        for n := 0 to ilist.Count - 1 do
+        begin
+          x := StrToIntDef(Attr(TDOMNode(ilist[n]), 'fld'), -1);
+          if (x < 0) or (x > High(ours)) or (ours[x] = '') then exit('label or value filters on fields it does not group by');
+          if not ReadCond(TDOMNode(ilist[n]), ours[x], cond) then exit('date, percent or sum filters');
+          if (cond.Value < 0) or (cond.Value >= dataCount) then exit('a filter on an unknown value');
+          if IsZeroCond(cond) and (Length(def.RowFields) > 0) and (cond.Field = def.RowFields[High(def.RowFields)]) then
+            def.HideZero := True
+          else
+          begin
+            SetLength(def.Conds, Length(def.Conds) + 1);
+            def.Conds[High(def.Conds)] := cond;
+          end;
+        end;
+      finally
+        ilist.Free;
+      end;
+    end;
+
+    e := Child(Child(root, 'extLst'), 'ext');
+    while e <> nil do
+    begin
+      if (e.NodeType = ELEMENT_NODE) and (Attr(e, 'uri') = PivotZeroExt) then def.HideZero := True;
+      e := e.NextSibling;
+    end;
+
+    { the items left out, and the filters' own choice }
+    for i := 0 to pfields.Count - 1 do
+    begin
+      pf := TDOMNode(pfields[i]);
+      if Attr(pf, 'axis') <> '' then
+        if Child(pf, 'autoSortScope') <> nil then
+        begin
+          if (Attr(pf, 'axis') <> 'axisRow') or not ByFirstValue(Child(pf, 'autoSortScope')) then exit('sorting by another value or by columns');
+          if Attr(pf, 'sortType') = 'descending' then def.Sort := psLargest else def.Sort := psSmallest;
+        end
+        else if Attr(pf, 'sortType') = 'descending' then exit('labels sorted Z to A');
+      if Attr(pf, 'autoShow') = '1' then exit('a top or bottom filter');
+      items := Child(pf, 'items');
+      if (items = nil) or (Attr(pf, 'axis') = '') then Continue;
+      if ours[i] = '' then Continue;
+      shared.Clear;
+      if PivotPart(ours[i]) <> ppNone then
+      begin
+        if Attr(pf, 'axis') = 'axisPage' then exit('a filter on grouped dates or numbers');
+        { the groups: before the first date, each part, after the last }
+        e := Child(Child(TDOMNode(fields[i]), 'fieldGroup'), 'groupItems');
+        it := nil;
+        if e <> nil then it := e.FirstChild;
+        while it <> nil do
+        begin
+          if it.NodeType = ELEMENT_NODE then
+            if PivotPart(ours[i]) = ppYear then shared.Add(Attr(it, 'v'))
+            else if PivotPart(ours[i]) in [ppDays, ppRange] then
+            begin
+              PivotSpan(ours[i], spanFrom, spanStep);
+              shared.Add(Num(spanFrom + (shared.Count - 1) * spanStep));
+            end
+            else shared.Add(IntToStr(shared.Count));
+          it := it.NextSibling;
+        end;
+        { the first group holds the rows with no date }
+        if shared.Count > 1 then begin shared[0] := ''; shared[shared.Count - 1] := #0; end;
+        e := nil;
+      end
+      else e := Child(TDOMNode(fields[i]), 'sharedItems');
+      if e <> nil then
+      begin
+        it := e.FirstChild;
+        while it <> nil do
+        begin
+          if it.NodeType = ELEMENT_NODE then shared.Add(CacheItemText(it));
+          it := it.NextSibling;
+        end;
+      end;
+      k := -1;
+      s := '';
+      ilist := NodeChildren(Child(root, 'pageFields'), 'pageField');
+      for n := 0 to ilist.Count - 1 do
+        if (StrToIntDef(Attr(TDOMNode(ilist[n]), 'fld'), -1) = i) and (Attr(TDOMNode(ilist[n]), 'item') <> '') then
+          k := StrToIntDef(Attr(TDOMNode(ilist[n]), 'item'), -1);
+      ilist.Free;
+      ilist := NodeChildren(items, 'item');
+      try
+        for n := 0 to ilist.Count - 1 do
+        begin
+          e := TDOMNode(ilist[n]);
+          if Attr(e, 't') <> '' then Continue;
+          x := StrToIntDef(Attr(e, 'x'), -1);
+          if (x < 0) or (x >= shared.Count) or (shared[x] = #0) then Continue;
+          { a filter showing one item only leaves out all the others }
+          if (Attr(e, 'h') = '1') or ((k >= 0) and (n <> k)) then Hide(ours[i], shared[x]);
+        end;
+      finally
+        ilist.Free;
+      end;
+      { a field among the filters stays there, though nothing is left out }
+      if Attr(pf, 'axis') = 'axisPage' then
+      begin
+        n := 0;
+        while (n < Length(def.Filters)) and not SameText(def.Filters[n].Field, ours[i]) do Inc(n);
+        if n = Length(def.Filters) then
+        begin
+          SetLength(def.Filters, n + 1);
+          def.Filters[n].Field := ours[i];
+          def.Filters[n].Hidden := PivotAllItems;
+        end;
+      end;
+    end;
+    Result := '';
+  finally
+    fields.Free;
+    pfields.Free;
+    list.Free;
+    shared.Free;
+  end;
+end;
+
+procedure ReadPivots(book: TWorkbook; sink: TZipSink; targets: TStrings; left: TStrings);
+var
+  i, j, k, n: Integer;
+  rels, prels: TRelList;
+  pt, cache, tdoc: TXMLDocument;
+  tables: TTableRefs;
+  def: TPivotDef;
+  why, cpath: string;
+begin
+  tables := nil;
+  for i := 0 to targets.Count - 1 do
+  begin
+    rels := PartRels(sink, targets[i]);
+    for j := 0 to High(rels) do
+      if (Pos('/table', rels[j].Kind) = Length(rels[j].Kind) - 5) and (sink.Get(rels[j].Target) <> nil) then
+      begin
+        tdoc := ParseXml(sink.Get(rels[j].Target));
+        n := Length(tables);
+        SetLength(tables, n + 1);
+        tables[n].Name := Attr(tdoc.DocumentElement, 'displayName');
+        tables[n].Sheet := i;
+        tables[n].Ref := Attr(tdoc.DocumentElement, 'ref');
+        tdoc.Free;
+      end;
+  end;
+  for i := 0 to targets.Count - 1 do
+  begin
+    rels := PartRels(sink, targets[i]);
+    for j := 0 to High(rels) do
+    begin
+      if (rels[j].Kind <> RelPivot) or (sink.Get(rels[j].Target) = nil) then Continue;
+      prels := PartRels(sink, rels[j].Target);
+      cpath := '';
+      for k := 0 to High(prels) do
+        if prels[k].Kind = RelPivotCache then cpath := prels[k].Target;
+      pt := nil;
+      cache := nil;
+      try
+        why := 'no data';
+        if (cpath <> '') and (sink.Get(cpath) <> nil) then
+        begin
+          pt := ParseXml(sink.Get(rels[j].Target));
+          cache := ParseXml(sink.Get(cpath));
+          why := ReadPivot(book, pt, cache, tables, def);
+        end;
+        if why = '' then
+        begin
+          n := Length(book[i].Layout.Pivots);
+          SetLength(book[i].Layout.Pivots, n + 1);
+          book[i].Layout.Pivots[n] := def;
+        end
+        else if KeepPivot(book[i], sink, rels[j].Target, cpath) then
+          LeftOut(left, 'pivot tables with ' + why + ' (not refreshed here; saved back to .xlsx)')
+        else LeftOut(left, 'pivot tables with ' + why + ' (their cells are kept)');
+      finally
+        pt.Free;
+        cache.Free;
+      end;
+    end;
+  end;
+end;
+
+{ ---- writing ---- }
+

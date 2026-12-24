@@ -119,6 +119,14 @@ type
   end;
   TKeptItems = array of TKeptItem;
 
+  { A pivot table of an Excel file that cannot be rebuilt here: its cells are ordinary cells, and its definition and the
+    one of its data are written back as they were }
+  TKeptPivot = record
+    R1, C1, R2, C2: Integer;                { where it stands }
+    Table, Cache, Records: string;          { the parts of the file; Records '' when there were none }
+  end;
+  TKeptPivots = array of TKeptPivot;
+
   { A pivot table: totals of a block of data (Source, whose first row names the fields) grouped by the items of the row
     and column fields.  The result is ordinary cells from (R, C); Rows and Cols are the block filled last (0: not yet).
     Fields are known by their headings, so that columns may be moved. }
@@ -377,6 +385,7 @@ type
     AutoCols: array of Integer;
     AutoVals: array of string;
     Kept: TKeptItems;               { from an Excel file; only written back }
+    KeptPivots: TKeptPivots;
     Pivots: TPivotDefArray;         { a changed array is a new one (SetLength), as Undo holds the old }
     CodeName: string;               { the name macros know the sheet by }
     TabColor: Integer;              { $RRGGBB of the sheet's tab, -1: none }
@@ -748,6 +757,7 @@ begin
   FRich := Copy(src.FRich);
   FButtons := Copy(src.FButtons);
   Kept := Copy(src.Kept);
+  KeptPivots := Copy(src.KeptPivots);
   Pivots := Copy(src.Pivots);
   FreezeRows := src.FreezeRows;
   FreezeCols := src.FreezeCols;
@@ -806,6 +816,7 @@ begin
   FRich := nil;
   FButtons := nil;
   Kept := nil;
+  KeptPivots := nil;
   CodeName := '';
   Visibility := svShown;
   Page := Default(TPageSetup);
@@ -1350,6 +1361,8 @@ var
   i, v, a, b, n: Integer;
   moved: TKeptItems;
   k: TKeptItem;
+  p: TKeptPivot;
+  stay: TKeptPivots;
 
   { where a row or column goes; one that was deleted goes to the place of what went }
   function Place(x: Integer): Integer;
@@ -1378,6 +1391,19 @@ begin
     Inc(n);
   end;
   Kept := moved;
+  { a pivot table moves as one; one that loses a row or column of its own is no longer one, and its cells stay }
+  stay := nil;
+  for i := 0 to High(KeptPivots) do
+  begin
+    p := KeptPivots[i];
+    if isRow then begin a := p.R1; b := p.R2; end else begin a := p.C1; b := p.C2; end;
+    if del and (a <= last) and (b >= at) then Continue;
+    if not del and (at > a) and (at <= b) then Continue;
+    if isRow then begin p.R1 := Place(a); p.R2 := Place(b); end else begin p.C1 := Place(a); p.C2 := Place(b); end;
+    SetLength(stay, Length(stay) + 1);
+    stay[High(stay)] := p;
+  end;
+  KeptPivots := stay;
   for i := 0 to High(FCharts) do
   begin
     if isRow then v := FCharts[i].Row else v := FCharts[i].Col;

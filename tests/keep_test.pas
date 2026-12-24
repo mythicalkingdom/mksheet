@@ -72,6 +72,35 @@ begin
   Check((lay.GroupLevel(True, 4) = 1) and (lay.GroupLevel(True, 5) = 2), 'a row put inside a group joins it');
   lay.DeleteLines(True, 3, 5);
   Check((lay.GroupLevel(True, 3) = 1) and (lay.GroupLevel(True, 4) = 0), 'deleted rows take their groups with them');
+  { a pivot table that cannot be rebuilt: written back, and it moves with its rows }
+  b.Free;
+  b := TWorkbook.Create;
+  b.Add('One');
+  lay := b[0].Layout;
+  SetLength(lay.KeptPivots, 1);
+  with lay.KeptPivots[0] do
+  begin
+    R1 := 3; C1 := 1; R2 := 6; C2 := 2;
+    Table := '<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="P" cacheId="9">' +
+      '<location ref="A3:B6" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="0"/></pivotTableDefinition>';
+    Cache := '<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<cacheSource type="worksheet"><worksheetSource ref="A1:B2" sheet="One"/></cacheSource><cacheFields count="0"/></pivotCacheDefinition>';
+    Records := '';
+  end;
+  lay.InsertLines(True, 1, 2);
+  Check((Length(lay.KeptPivots) = 1) and (lay.KeptPivots[0].R1 = 5) and (lay.KeptPivots[0].R2 = 8), 'a kept pivot table moves');
+  fn := GetTempDir + 'mksheet-keep-pivot.xlsx';
+  SaveXlsx(b, fn);
+  c.Free;
+  c := TWorkbook.Create;
+  c.Add('x');
+  LoadXlsx(c, fn);
+  DeleteFile(fn);
+  lay := c[0].Layout;
+  Check((Length(lay.KeptPivots) = 1) and (lay.KeptPivots[0].R1 = 5) and (Pos('name="P"', lay.KeptPivots[0].Table) > 0),
+    'and is written back');
+  lay.DeleteLines(True, 6, 6);
+  Check(Length(lay.KeptPivots) = 0, 'one that loses a row is only cells');
   { a password: as Excel keeps it, both ways }
   fn := MakeProtection('secret');
   Check(HasPassword(fn) and CheckPassword(fn, 'secret') and not CheckPassword(fn, 'Secret'), 'a password');
