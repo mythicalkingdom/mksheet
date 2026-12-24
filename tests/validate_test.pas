@@ -1,7 +1,7 @@
 { SPDX-License-Identifier: GPL-3.0-or-later }
 program validate_test;
 {$mode objfpc}{$H+}
-uses SysUtils, Classes, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uValidate, uOds, uCsv;
+uses SysUtils, Classes, uLimits, uSheet, uFormula, uCalc, uWorkbook, uFuncLib, uStyles, uValidate, uOds, uCsv, uEditOps;
 var
   Fails, Total: Integer;
 
@@ -119,6 +119,26 @@ begin
   Check((sh.Layout.ValCount = 2) and (sh.Layout.ValAt(100000, 1) >= 0) and (sh.Layout.ValAt(100001, 1) < 0) and
     (sh.Layout.ValAt(2, 2) >= 0), 'a large rule reaches all its cells');
   DeleteFile(f);
+
+  { what a rule refers to moves with those cells }
+  calc.Free;
+  book.Free;
+  book := TWorkbook.Create;
+  sh := book.Add('One');
+  calc := TCalc.CreateBook(book);
+  sh.Put(5, 4, '''a');
+  sh.Put(6, 4, '''b');
+  sh.Layout.AddVal(NewValRule(NormRange(5, 2, 5, 2), 2, 0, 'D5:D6', ''));
+  sh.Layout.AddVal(NewValRule(NormRange(7, 2, 7, 2), 1, 4, '=$D$5', ''));
+  sh.Layout.AddVal(NewValRule(NormRange(8, 2, 8, 2), 2, 0, 'red,green', ''));
+  sh.Layout.AddVal(NewValRule(NormRange(9, 2, 9, 2), 4, 4, '2026-03-01', ''));
+  InsertRows(sh, 2, 1);
+  Check((sh.Layout.Val(0).V1 = 'D6:D7') and (sh.Layout.Val(1).V1 = '=$D$6'), 'inserted row: ' + sh.Layout.Val(0).V1 + ' ' + sh.Layout.Val(1).V1);
+  Check((sh.Layout.Val(2).V1 = 'red,green') and (sh.Layout.Val(3).V1 = '2026-03-01'), 'words and dates are left alone');
+  DeleteRows(sh, 2, 2);
+  Check(sh.Layout.Val(0).V1 = 'D5:D6', 'deleted row: ' + sh.Layout.Val(0).V1);
+  MoveRange(sh, NormRange(5, 4, 6, 4), 5, 6);
+  Check((sh.Layout.Val(0).V1 = 'F5:F6') and (sh.Layout.Val(1).V1 = '=$F$5'), 'moved cells: ' + sh.Layout.Val(0).V1);
 
   calc.Free;
   book.Free;

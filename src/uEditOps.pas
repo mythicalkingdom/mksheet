@@ -196,9 +196,12 @@ begin
 end;
 
 procedure ShiftOwnConds(sh: TSheet; m: TRefMapper); forward;
+procedure ShiftOwnVals(sh: TSheet; m: TRefMapper); forward;
+function RuleText(const v: string; m: TRefMapper): string; forward;
 function BookOf(sh: TSheet): TWorkbook; forward;
 
-{ the formulas of conditional formats follow inserted and deleted lines, like those in cells (after RewriteAll) }
+{ the formulas of conditional formats and validation rules follow inserted and deleted lines, like those in cells
+  (after RewriteAll) }
 procedure ShiftCondFormulas(sh: TSheet; m: TRefMapper);
 var
   book: TWorkbook;
@@ -212,9 +215,83 @@ begin
       begin
         m.Home := book[i].SheetId;
         ShiftOwnConds(book[i], m);
+        ShiftOwnVals(book[i], m);
       end;
   m.Home := home;
   ShiftOwnConds(sh, m);
+  ShiftOwnVals(sh, m);
+end;
+
+{ is a rule's text, written without =, a cell or a block, perhaps of another sheet: D5, $D$5:$D$9, Lists.A1:A4, A:A }
+function RefLike(const s: string): Boolean;
+
+  function Corner(t: string; out letters, digits: Boolean): Boolean;
+  var
+    i, n: Integer;
+  begin
+    i := Length(t);
+    while (i > 0) and not (t[i] in ['.', '!']) do Dec(i);
+    if i = 1 then exit(False);
+    Delete(t, 1, i);
+    i := 1;
+    if (i <= Length(t)) and (t[i] = '$') then Inc(i);
+    n := 0;
+    while (i <= Length(t)) and (t[i] in ['A'..'Z', 'a'..'z']) do begin Inc(i); Inc(n); end;
+    letters := n > 0;
+    if n > 3 then exit(False);
+    if (i <= Length(t)) and (t[i] = '$') then Inc(i);
+    n := 0;
+    while (i <= Length(t)) and (t[i] in ['0'..'9']) do begin Inc(i); Inc(n); end;
+    digits := n > 0;
+    Result := (i > Length(t)) and (letters or digits);
+  end;
+
+var
+  p, i: Integer;
+  quoted, l1, d1, l2, d2: Boolean;
+begin
+  p := 0;
+  quoted := False;
+  for i := 1 to Length(s) do
+    if s[i] = '''' then quoted := not quoted
+    else if not quoted and (s[i] = ',') then exit(False)
+    else if not quoted and (s[i] = ':') then
+    begin
+      if p > 0 then exit(False);
+      p := i;
+    end;
+  if p = 0 then exit(Corner(s, l1, d1) and l1 and d1);
+  Result := Corner(Copy(s, 1, p - 1), l1, d1) and Corner(Copy(s, p + 1, MaxInt), l2, d2) and (l1 = l2) and (d1 = d2);
+end;
+
+{ a value of a rule rewritten: a formula, or a reference written without =; anything else (a number, a date, a list
+  of words) is left as it is }
+function RuleText(const v: string; m: TRefMapper): string;
+begin
+  Result := v;
+  if v = '' then exit;
+  if v[1] = '=' then exit(MappedRaw(v, m));
+  if not RefLike(v) then exit;
+  Result := MappedRaw('=' + v, m);
+  if Copy(Result, 1, 1) = '=' then Delete(Result, 1, 1);
+end;
+
+procedure ShiftOwnVals(sh: TSheet; m: TRefMapper);
+var
+  i: Integer;
+  v: TValRule;
+  a, b: string;
+begin
+  for i := 0 to sh.Layout.ValCount - 1 do
+  begin
+    v := sh.Layout.Val(i);
+    a := RuleText(v.V1, m);
+    b := RuleText(v.V2, m);
+    if (a = v.V1) and (b = v.V2) then continue;
+    v.V1 := a;
+    v.V2 := b;
+    sh.Layout.SetVal(i, v);
+  end;
 end;
 
 procedure ShiftOwnConds(sh: TSheet; m: TRefMapper);
@@ -225,9 +302,18 @@ begin
   for i := 0 to sh.Layout.CondCount - 1 do
   begin
     q := sh.Layout.Cond(i);
-    if (q.Op <> 13) or (q.V1 = '') then continue;
-    if q.V1[1] <> '=' then q.V1 := '=' + q.V1;
-    q.V1 := MappedRaw(q.V1, m);
+    if q.Op = 13 then
+    begin
+      if q.V1 = '' then continue;
+      if q.V1[1] <> '=' then q.V1 := '=' + q.V1;
+      q.V1 := MappedRaw(q.V1, m);
+    end
+    else
+    begin
+      { a condition that compares with a cell, such as "greater than $D$1" }
+      q.V1 := RuleText(q.V1, m);
+      q.V2 := RuleText(q.V2, m);
+    end;
     sh.Layout.SetCond(i, q);
   end;
 end;
@@ -546,9 +632,20 @@ var
   i: Integer;
   q: TCondRule;
   g: TRange;
+  v: TValRule;
 begin
   m.Home := sh.SheetId;
   m.NewHome := sh.SheetId;
+  for i := 0 to sh.Layout.ValCount - 1 do
+  begin
+    v := sh.Layout.Val(i);
+    g := NormRange(v.R1, v.C1, v.R2, v.C2);
+    if (sh.SheetId = m.From) and (g.R1 <= m.Block.R2) and (g.R2 >= m.Block.R1) and (g.C1 <= m.Block.C2) and (g.C2 >= m.Block.C1) then
+      continue;
+    v.V1 := RuleText(v.V1, m);
+    v.V2 := RuleText(v.V2, m);
+    sh.Layout.SetVal(i, v);
+  end;
   for i := 0 to sh.Layout.CondCount - 1 do
   begin
     q := sh.Layout.Cond(i);
@@ -558,8 +655,8 @@ begin
       continue;
     if (sh.SheetId = m.OverSheet) and (g.R1 >= m.Over.R1) and (g.R2 <= m.Over.R2) and (g.C1 >= m.Over.C1) and (g.C2 <= m.Over.C2) then
       continue;
-    q.V1 := RemapText(q.V1, m);
-    q.V2 := RemapText(q.V2, m);
+    q.V1 := RuleText(q.V1, m);
+    q.V2 := RuleText(q.V2, m);
     sh.Layout.SetCond(i, q);
   end;
 end;
@@ -1571,8 +1668,8 @@ var
     c: TValRule;
   begin
     c := v;
-    c.V1 := MappedRaw(Shifted(c.V1, g.R1 - v.R1, g.C1 - v.C1), m);
-    c.V2 := MappedRaw(Shifted(c.V2, g.R1 - v.R1, g.C1 - v.C1), m);
+    c.V1 := RuleText(Shifted(c.V1, g.R1 - v.R1, g.C1 - v.C1), m);
+    c.V2 := RuleText(Shifted(c.V2, g.R1 - v.R1, g.C1 - v.C1), m);
     if move and not m.MapRange(g.R1, g.C1, g.R2, g.C2, False, False, False, False) then exit;
     c.R1 := g.R1; c.C1 := g.C1; c.R2 := g.R2; c.C2 := g.C2;
     SetLength(vals, Length(vals) + 1);
@@ -1793,6 +1890,7 @@ begin
         begin
           m.Home := BookOf(sh)[i].SheetId;
           ShiftOwnConds(BookOf(sh)[i], m);
+          ShiftOwnVals(BookOf(sh)[i], m);
         end;
     if BookOf(sh) <> nil then m.Home := sh.SheetId;
     BlockRules(sh, zone, m);
