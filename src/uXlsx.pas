@@ -1446,7 +1446,6 @@ end;
 { a string item: <t> or runs <r><t> }
 var
   RichStrings: TStringList;       { the parts of the shared texts that have them, by their number }
-  PartlyFormatted: Integer;       { texts whose parts look different from one another, seen since the load began }
 
 { the parts of a text, written again as they were }
 function RunXml(run: TDOMNode): string;
@@ -1505,11 +1504,7 @@ begin
     end;
     c := c.NextSibling;
   end;
-  if (runs > 1) and (looks > 0) then
-  begin
-    Inc(PartlyFormatted);
-    if rich <> nil then rich^ := parts;
-  end;
+  if (runs > 1) and (looks > 0) and (rich <> nil) then rich^ := parts;
 end;
 
 function BuiltinCode(id: Integer): string;
@@ -2374,7 +2369,6 @@ begin
         n := n.NextSibling;
       end;
     end;
-    PartlyFormatted := 0;
     RichStrings.Clear;
     if sink.Get('xl/sharedStrings.xml') <> nil then
     begin
@@ -2478,8 +2472,7 @@ begin
       end;
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
-    if (PartlyFormatted > 0) and (leftOut <> nil) then
-      leftOut.Add('texts formatted in parts, such as one word in bold (shown plain; kept in .xlsx)=' + IntToStr(PartlyFormatted));
+
     if (unread > 0) and (leftOut <> nil) then
       leftOut.Add('formulas that cannot be read (their last results are kept as plain values)=' + IntToStr(unread));
     { after the sheets, as reading one clears its layout }

@@ -277,6 +277,15 @@ type
   end;
   TRichTextArray = array of TRichText;
 
+  { one part of such a text, for showing.  Own: the part says how it looks (else it looks as the cell does);
+    Color $RRGGBB, -1 the cell's (also for a colour of the theme) }
+  TRichPart = record
+    Text: string;
+    Own, Bold, Italic, Underline, Strike: Boolean;
+    Color: Integer;
+  end;
+  TRichPartArray = array of TRichPart;
+
   { a button of an Excel file that runs a macro when clicked: from (R1, C1) to (R2, C2), the offsets in pixels into
     those cells }
   TFormButton = record
@@ -445,6 +454,8 @@ type
     function RichList: TRichTextArray;
     procedure SetRichList(const list: TRichTextArray);
     procedure AddRich(r, c: Integer; const plain, xml: string);
+    { the parts of a cell's text, when it still is the text they were made for }
+    function RichAt(r, c: Integer; const plain: string; out parts: TRichPartArray): Boolean;
     function SparkList: TSparklineArray;
     procedure SetSparkList(const list: TSparklineArray);
     function SparkCount: Integer;
@@ -1393,6 +1404,83 @@ begin
   FRich[i].Col := c;
   FRich[i].Plain := plain;
   FRich[i].Xml := xml;
+end;
+
+{ (the markup is what uXlsx writes: '<r><rPr>...</rPr><t xml:space="preserve">words</t></r>' again and again) }
+function RichParts(const xml: string): TRichPartArray;
+var
+  p, q, a: Integer;
+  run, pr: string;
+  part: TRichPart;
+
+  function Flag(const tag: string): Boolean;
+  var
+    k, e: Integer;
+    one: string;
+  begin
+    k := Pos('<' + tag + '/>', pr);
+    if k > 0 then exit(True);
+    k := Pos('<' + tag + ' ', pr);
+    if k = 0 then exit(False);
+    e := Pos('/>', Copy(pr, k, MaxInt));
+    one := Copy(pr, k, e);
+    Result := (Pos('val="0"', one) = 0) and (Pos('val="false"', one) = 0) and (Pos('val="none"', one) = 0);
+  end;
+
+begin
+  Result := nil;
+  p := Pos('<r>', xml);
+  while p > 0 do
+  begin
+    q := Pos('</r>', Copy(xml, p, MaxInt));
+    if q = 0 then break;
+    run := Copy(xml, p, q - 1);
+    part := Default(TRichPart);
+    part.Color := -1;
+    pr := '';
+    a := Pos('<rPr>', run);
+    if a > 0 then
+    begin
+      pr := Copy(run, a, Pos('</rPr>', run) - a);
+      part.Own := True;
+      part.Bold := Flag('b');
+      part.Italic := Flag('i');
+      part.Underline := Flag('u');
+      part.Strike := Flag('strike');
+      a := Pos('<color rgb="', pr);
+      if a > 0 then part.Color := StrToIntDef('$' + Copy(pr, a + 14, 6), -1);
+    end;
+    a := Pos('<t xml:space="preserve">', run);
+    if a > 0 then
+    begin
+      part.Text := Copy(run, a + 24, Pos('</t>', run) - a - 24);
+      part.Text := StringReplace(part.Text, '&lt;', '<', [rfReplaceAll]);
+      part.Text := StringReplace(part.Text, '&gt;', '>', [rfReplaceAll]);
+      part.Text := StringReplace(part.Text, '&quot;', '"', [rfReplaceAll]);
+      part.Text := StringReplace(part.Text, '&apos;', '''', [rfReplaceAll]);
+      part.Text := StringReplace(part.Text, '&amp;', '&', [rfReplaceAll]);
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := part;
+    end;
+    p := p + q + 3;
+    a := Pos('<r>', Copy(xml, p, MaxInt));
+    if a = 0 then break;
+    p := p + a - 1;
+  end;
+end;
+
+function TSheetLayout.RichAt(r, c: Integer; const plain: string; out parts: TRichPartArray): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  parts := nil;
+  for i := 0 to High(FRich) do
+    if (FRich[i].Row = r) and (FRich[i].Col = c) and (FRich[i].Plain = plain) then
+    begin
+      parts := RichParts(FRich[i].Xml);
+      exit(parts <> nil);
+    end;
 end;
 
 procedure TSheetLayout.RemapRich(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
