@@ -269,6 +269,26 @@ var
   q: Boolean;
 begin
   Result := text;
+  { a formula that only lacks its closing brackets gets them }
+  if (FormulaDialect = fdOpen) and (Length(text) > 1) and (text[1] = '=') then
+  begin
+    perr := 0;
+    q := False;
+    for i := 2 to Length(text) do
+      if text[i] = '"' then q := not q
+      else if not q and (text[i] = '(') then Inc(perr)
+      else if not q and (text[i] = ')') then Dec(perr);
+    if (perr > 0) and not q then
+    begin
+      t := text + StringOfChar(')', perr);
+      if CompileFormula(t, f, perr) then
+      begin
+        f.Free;
+        Result := t;
+      end;
+    end;
+    exit;
+  end;
   if (FormulaDialect = fdOpen) and (Length(text) > 2) and (text[1] = '@') and (text[2] in ['A'..'Z', 'a'..'z']) and (Pos('(', text) > 0) then
   begin
     { the classic way: @SUM(A1..A3) }
