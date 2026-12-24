@@ -736,6 +736,8 @@ var
   keys: TInt64Array;
   body, rowX, cx, ref, t, v, f, sattr: string;
   seen: TStringList;
+  richAt: TStringList;            { cell reference -> its place in rich }
+  rich: TRichTextArray;
   d: Double;
   val: TValue;
   idx: Word;
@@ -823,11 +825,27 @@ var
     end;
     if IsNumberLiteral(cl.Raw, d) then exit('<c r="' + ref + '"' + sattr + '><v>' + Num(d) + '</v></c>');
     if (cl.Raw <> '') and (cl.Raw[1] in LabelPrefixes) then v := Copy(cl.Raw, 2, MaxInt) else v := cl.Raw;
+    { a text the file had in parts goes back with them while it is unchanged (the #1 marks runs among the texts) }
+    if richAt <> nil then
+    begin
+      k := richAt.IndexOf(ref);
+      if (k >= 0) and (rich[PtrInt(richAt.Objects[k])].Plain = v) then v := #1 + rich[PtrInt(richAt.Objects[k])].Xml;
+    end;
     Result := '<c r="' + ref + '"' + sattr + ' t="s"><v>' + IntToStr(Intern(strings, v)) + '</v></c>';
   end;
 
 begin
   lay := sh.Layout;
+  richAt := nil;
+  rich := lay.RichList;
+  if rich <> nil then
+  begin
+    richAt := TStringList.Create;
+    richAt.Sorted := True;
+    richAt.Duplicates := dupIgnore;
+    for k := 0 to High(rich) do
+      richAt.AddObject(ColLetters(rich[k].Col) + IntToStr(rich[k].Row), TObject(PtrInt(k)));
+  end;
   cells := TList.Create;
   seen := TStringList.Create;
   rowsOut := TStringStream.Create('');
@@ -975,6 +993,7 @@ begin
     k := 0;
     if k = 1 then;
   finally
+    richAt.Free;
     rowsOfCells.Free;
     extra.Free;
     seen.Free;
@@ -1282,7 +1301,8 @@ begin
       sst.WriteString('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<sst xmlns="' + NsMain + '" count="' +
         IntToStr(strings.Count) + '" uniqueCount="' + IntToStr(strings.Count) + '">');
       for i := 0 to strings.Count - 1 do
-        sst.WriteString('<si><t xml:space="preserve">' + XmlEsc(strings[i]) + '</t></si>');
+        if (strings[i] <> '') and (strings[i][1] = #1) then sst.WriteString('<si>' + Copy(strings[i], 2, MaxInt) + '</si>')
+        else sst.WriteString('<si><t xml:space="preserve">' + XmlEsc(strings[i]) + '</t></si>');
       sst.WriteString('</sst>'#10);
       ss := sst.DataString;
     finally
@@ -1421,14 +1441,48 @@ end;
 
 { a string item: <t> or runs <r><t> }
 var
+  RichStrings: TStringList;       { the parts of the shared texts that have them, by their number }
   PartlyFormatted: Integer;       { texts whose parts look different from one another, seen since the load began }
 
-function SiText(si: TDOMNode): string;
+{ the parts of a text, written again as they were }
+function RunXml(run: TDOMNode): string;
+var
+  pr, c: TDOMNode;
+  i: Integer;
+begin
+  Result := '<r>';
+  pr := Child(run, 'rPr');
+  if pr <> nil then
+  begin
+    Result := Result + '<rPr>';
+    c := pr.FirstChild;
+    while c <> nil do
+    begin
+      if c.NodeType = ELEMENT_NODE then
+      begin
+        Result := Result + '<' + UTF8Encode(c.NodeName);
+        for i := 0 to Integer(c.Attributes.Length) - 1 do
+          Result := Result + ' ' + UTF8Encode(c.Attributes[i].NodeName) + '="' + XmlEsc(UTF8Encode(c.Attributes[i].NodeValue)) + '"';
+        Result := Result + '/>';
+      end;
+      c := c.NextSibling;
+    end;
+    Result := Result + '</rPr>';
+  end;
+  c := Child(run, 't');
+  if c <> nil then Result := Result + '<t xml:space="preserve">' + XmlEsc(AllText(c)) + '</t>';
+  Result := Result + '</r>';
+end;
+
+function SiText(si: TDOMNode; rich: PString = nil): string;
 var
   c: TDOMNode;
   runs, looks: Integer;
+  parts: string;
 begin
   Result := '';
+  parts := '';
+  if rich <> nil then rich^ := '';
   runs := 0;
   looks := 0;
   c := si.FirstChild;
@@ -1442,11 +1496,16 @@ begin
         Result := Result + AllText(c);
         Inc(runs);
         if Child(c, 'rPr') <> nil then Inc(looks);
+        if rich <> nil then parts := parts + RunXml(c);
       end;
     end;
     c := c.NextSibling;
   end;
-  if (runs > 1) and (looks > 0) then Inc(PartlyFormatted);
+  if (runs > 1) and (looks > 0) then
+  begin
+    Inc(PartlyFormatted);
+    if rich <> nil then rich^ := parts;
+  end;
 end;
 
 function BuiltinCode(id: Integer): string;
@@ -1984,7 +2043,11 @@ begin
               if t = 's' then
               begin
                 idx := StrToIntDef(vtext, -1);
-                if (idx >= 0) and (idx < strings.Count) then cached := '''' + strings[idx];
+                if (idx >= 0) and (idx < strings.Count) then
+                begin
+                  cached := '''' + strings[idx];
+                  if RichStrings.Values[vtext] <> '' then sh.Layout.AddRich(rr, cc, strings[idx], RichStrings.Values[vtext]);
+                end;
               end
               else if t = 'inlineStr' then
               begin
@@ -2245,6 +2308,8 @@ end;
 
 procedure LoadXlsx(book: TWorkbook; const fileName: string; leftOut: TStrings);
 var
+  k_: Integer;
+  runs_: string;
   srels: TRelList;
   media: TStringList;
   sink: TZipSink;
@@ -2290,13 +2355,19 @@ begin
         n := n.NextSibling;
       end;
     end;
+    PartlyFormatted := 0;
+    RichStrings.Clear;
     if sink.Get('xl/sharedStrings.xml') <> nil then
     begin
       ssdoc := ParseXml(sink.Get('xl/sharedStrings.xml'));
       n := ssdoc.DocumentElement.FirstChild;
       while n <> nil do
       begin
-        if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'si') then strings.Add(SiText(n));
+        if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'si') then
+        begin
+          k_ := strings.Add(SiText(n, @runs_));
+          if runs_ <> '' then RichStrings.Values[IntToStr(k_)] := runs_;
+        end;
         n := n.NextSibling;
       end;
     end;
@@ -2347,7 +2418,6 @@ begin
     SetLength(xf, 0);
   dxfs := nil;
     ResetColors;
-    PartlyFormatted := 0;
     if sink.Get('xl/theme/theme1.xml') <> nil then
     begin
       sdoc := ParseXml(sink.Get('xl/theme/theme1.xml'));
@@ -2389,7 +2459,7 @@ begin
     end;
     ReadLeftOut(wdoc, sink, nil, leftOut, media);
     if (PartlyFormatted > 0) and (leftOut <> nil) then
-      leftOut.Add('texts formatted in parts, such as one word in bold (kept as plain text)=' + IntToStr(PartlyFormatted));
+      leftOut.Add('texts formatted in parts, such as one word in bold (shown plain; kept in .xlsx)=' + IntToStr(PartlyFormatted));
     if (unread > 0) and (leftOut <> nil) then
       leftOut.Add('formulas that cannot be read (their last results are kept as plain values)=' + IntToStr(unread));
     { after the sheets, as reading one clears its layout }
@@ -2420,5 +2490,9 @@ begin
   LinkFiles := nil;
 end;
 
+initialization
+  RichStrings := TStringList.Create;
+finalization
+  RichStrings.Free;
 end.
 

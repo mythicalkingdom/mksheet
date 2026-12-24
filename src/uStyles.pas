@@ -269,6 +269,14 @@ type
   end;
   TSparklineArray = array of TSparkline;
 
+  { a text whose parts look different, as an .xlsx file had it: kept to be written back while the cell still holds
+    that text.  Xml: the runs. }
+  TRichText = record
+    Row, Col: Integer;
+    Plain, Xml: string;
+  end;
+  TRichTextArray = array of TRichText;
+
   TInt64Array = array of Int64;
   TIntArray = array of Integer;
   TStyleMap = specialize TDictionary<Int64, Word>;
@@ -291,9 +299,11 @@ type
     FRuns: THelperRunArray;
     FCharts: array of TChartDef;
     FSparks: TSparklineArray;
+    FRich: TRichTextArray;
     FOwnTable: Boolean;
     procedure RemapRuns(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapSparks(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+    procedure RemapRich(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapQueries(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapCells(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
     procedure RemapMerges(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
@@ -419,6 +429,9 @@ type
     function RunAt(r, c: Integer): Integer;
     { charts of this sheet, in drawing order (the last on top); their corner cells move with rows and columns.  Every chart
       given out or taken in is a copy of its own }
+    function RichList: TRichTextArray;
+    procedure SetRichList(const list: TRichTextArray);
+    procedure AddRich(r, c: Integer; const plain, xml: string);
     function SparkList: TSparklineArray;
     procedure SetSparkList(const list: TSparklineArray);
     function SparkCount: Integer;
@@ -658,6 +671,7 @@ begin
   SetLength(FCharts, Length(src.FCharts));
   for i := 0 to High(FCharts) do FCharts[i] := CopyChart(src.FCharts[i]);
   FSparks := Copy(src.FSparks);
+  FRich := Copy(src.FRich);
   Kept := Copy(src.Kept);
   Pivots := Copy(src.Pivots);
   FreezeRows := src.FreezeRows;
@@ -709,6 +723,7 @@ begin
   SetLength(FRuns, 0);
   SetLength(FCharts, 0);
   FSparks := nil;
+  FRich := nil;
   Kept := nil;
   CodeName := '';
   Visibility := svShown;
@@ -1293,6 +1308,56 @@ begin
     else if v >= at then v := at;                          { the chart stays, at the place of what went }
     if isRow then FCharts[i].Row := v else FCharts[i].Col := v;
   end;
+end;
+
+function TSheetLayout.RichList: TRichTextArray;
+begin
+  Result := Copy(FRich);
+end;
+
+procedure TSheetLayout.SetRichList(const list: TRichTextArray);
+begin
+  FRich := Copy(list);
+end;
+
+procedure TSheetLayout.AddRich(r, c: Integer; const plain, xml: string);
+var
+  i: Integer;
+begin
+  i := Length(FRich);
+  { (grown in steps: a file may hold thousands) }
+  SetLength(FRich, i + 1);
+  FRich[i].Row := r;
+  FRich[i].Col := c;
+  FRich[i].Plain := plain;
+  FRich[i].Xml := xml;
+end;
+
+procedure TSheetLayout.RemapRich(isRow: Boolean; at, count: Integer; del: Boolean; last: Integer);
+var
+  i, n, v: Integer;
+  moved: TRichTextArray;
+begin
+  moved := Copy(FRich);
+  n := 0;
+  for i := 0 to High(moved) do
+  begin
+    if isRow then v := moved[i].Row else v := moved[i].Col;
+    if not del then
+    begin
+      if v >= at then Inc(v, count);
+    end
+    else
+    begin
+      if (v >= at) and (v <= last) then continue;
+      if v > last then Dec(v, count);
+    end;
+    if isRow then moved[i].Row := v else moved[i].Col := v;
+    moved[n] := moved[i];
+    Inc(n);
+  end;
+  SetLength(moved, n);
+  FRich := moved;
 end;
 
 function TSheetLayout.SparkList: TSparklineArray;
@@ -2101,6 +2166,7 @@ begin
   RemapQueries(isRow, at, count, False, 0);
   RemapRuns(isRow, at, count, False, 0);
   RemapSparks(isRow, at, count, False, 0);
+  RemapRich(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
   RemapPrint(isRow, at, count, False, 0);
   if isRow then
@@ -2146,6 +2212,7 @@ begin
   RemapQueries(isRow, first, n, True, last);
   RemapRuns(isRow, first, n, True, last);
   RemapSparks(isRow, first, n, True, last);
+  RemapRich(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);
   RemapPrint(isRow, first, n, True, last);
   if isRow then RemapBreaks(RowBreaks, first, last) else RemapBreaks(ColBreaks, first, last);

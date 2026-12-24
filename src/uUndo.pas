@@ -66,6 +66,7 @@ type
     FNotes: array of TNote;
     FKept: TKeptItems;
     FSparks: TSparklineArray;
+    FRich: TRichTextArray;
     FCharts: TChartDefArray;
     FChartsOnly: Boolean;
     FLayoutOnly: Boolean;
@@ -345,6 +346,7 @@ begin
   for i := 0 to lay.NoteCount - 1 do FNotes[i] := lay.NoteItem(i);
   FKept := Copy(lay.Kept);
   FSparks := lay.SparkList;
+  FRich := lay.RichList;
   names := TStringList.Create;
   try
     sh.NameList(names);
@@ -413,6 +415,7 @@ begin
   for i := 0 to High(FNotes) do lay.SetNote(FNotes[i].R, FNotes[i].C, FNotes[i].Text);
   lay.Kept := Copy(FKept);
   lay.SetSparkList(FSparks);
+  lay.SetRichList(FRich);
   sh.ClearNames;
   for i := 0 to High(FNames) do sh.SetName(FNames[i].Name, FNames[i].Rng);
 end;
