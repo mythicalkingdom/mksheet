@@ -16,7 +16,8 @@ const
   PivotMonths: array[1..12] of string = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec');
 
 type
-  TPivotPart = (ppNone, ppYear, ppQuarter, ppMonth);
+  { parts of a date, then spans of days and ranges of numbers, which carry where they start and how wide they are }
+  TPivotPart = (ppNone, ppYear, ppQuarter, ppMonth, ppDays, ppRange);
   TPivotCellKind = (pcEmpty, pcText, pcNumber);
   TPivotCell = record
     Kind: TPivotCellKind;
@@ -40,6 +41,12 @@ function PivotGrowSource(book: TWorkbook; var def: TPivotDef): Integer;
 function PivotBase(const field: string): string;
 function PivotPart(const field: string): TPivotPart;
 function PivotGrouped(const base: string; part: TPivotPart): string;
+{ base grouped into spans of 'step' days (ppDays) or numbers (ppRange) counted from start }
+function PivotRanged(const base: string; part: TPivotPart; start, step: Double): string;
+procedure PivotSpan(const field: string; out start, step: Double);
+function PivotHasNumbers(sh: TSheet; const def: TPivotDef; const field: string): Boolean;
+{ the smallest and largest number of a column of the data; False when it holds none }
+function PivotBounds(sh: TSheet; const def: TPivotDef; const field: string; out low, high: Double): Boolean;
 { "Date (year)" for a grouped field, else the heading }
 function PivotCaption(const field: string): string;
 { what a cell of the data counts as for a field: its value, or the number of the year, quarter or month ('' when it
@@ -164,19 +171,57 @@ begin
     'Y': Result := ppYear;
     'Q': Result := ppQuarter;
     'M': Result := ppMonth;
+    'D': Result := ppDays;
+    'N': Result := ppRange;
   end;
+end;
+
+{ a number as text that reads back the same, whatever the locale }
+function PlainNumber(x: Double): string;
+var
+  fs: TFormatSettings;
+begin
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  Result := FloatToStrF(x, ffGeneral, 15, 0, fs);
+end;
+
+function PivotRanged(const base: string; part: TPivotPart; start, step: Double): string;
+var
+  mark: string;
+begin
+  if part = ppDays then mark := 'D' else mark := 'N';
+  Result := base + PivotGroupMark + mark + PlainNumber(start) + ';' + PlainNumber(step);
+end;
+
+procedure PivotSpan(const field: string; out start, step: Double);
+var
+  p, q: Integer;
+  fs: TFormatSettings;
+begin
+  start := 0;
+  step := 1;
+  if not (PivotPart(field) in [ppDays, ppRange]) then exit;
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  p := Pos(PivotGroupMark, field);
+  q := Pos(';', Copy(field, p, MaxInt));
+  if q = 0 then exit;
+  start := StrToFloatDef(Copy(field, p + 2, q - 3), 0, fs);
+  step := StrToFloatDef(Copy(field, p + q, MaxInt), 1, fs);
+  if step <= 0 then step := 1;
 end;
 
 function PivotGrouped(const base: string; part: TPivotPart): string;
 const
-  Marks: array[TPivotPart] of string = ('', 'Y', 'Q', 'M');
+  Marks: array[ppNone..ppMonth] of string = ('', 'Y', 'Q', 'M');
 begin
   if part = ppNone then Result := base else Result := base + PivotGroupMark + Marks[part];
 end;
 
 function PivotCaption(const field: string): string;
 const
-  Words: array[TPivotPart] of string = ('', ' (year)', ' (quarter)', ' (month)');
+  Words: array[TPivotPart] of string = ('', ' (year)', ' (quarter)', ' (month)', ' (days)', ' (ranges)');
 begin
   Result := PivotBase(field) + Words[PivotPart(field)];
 end;
@@ -186,11 +231,19 @@ var
   cell: TCell;
   x: Double;
   y, m, d: Integer;
+  start, step: Double;
 begin
   if PivotPart(field) = ppNone then exit(AutoText(sh, r, c));
   Result := '';
   cell := sh.Find(r, c);
   if (cell = nil) or not CellNumber(cell, x) then exit;
+  if PivotPart(field) in [ppDays, ppRange] then
+  begin
+    { a group is known by where it begins }
+    if PivotPart(field) = ppDays then x := Floor(x);
+    PivotSpan(field, start, step);
+    exit(PlainNumber(start + Floor((x - start) / step + 1e-9) * step));
+  end;
   if (x < 1) or (x > MaxSerial) or not SerialToDate(Trunc(x), y, m, d) then exit;
   case PivotPart(field) of
     ppYear: Result := IntToStr(y);
@@ -203,8 +256,29 @@ end;
 function PivotItemLabel(const field, item: string): string;
 var
   n: Integer;
+  lo, start, step: Double;
+  fs: TFormatSettings;
+
+  function Day(x: Double): string;
+  var
+    y, m, d: Integer;
+  begin
+    if (x >= 1) and (x <= MaxSerial) and SerialToDate(Trunc(x), y, m, d) then Result := Format('%d/%d/%d', [m, d, y])
+    else Result := PlainNumber(x);
+  end;
+
 begin
   Result := item;
+  if PivotPart(field) in [ppDays, ppRange] then
+  begin
+    fs := DefaultFormatSettings;
+    fs.DecimalSeparator := '.';
+    if not TryStrToFloat(item, lo, fs) then exit;
+    PivotSpan(field, start, step);
+    if PivotPart(field) = ppRange then exit(PlainNumber(lo) + ' to ' + PlainNumber(lo + step));
+    if step = 1 then exit(Day(lo));
+    exit(Day(lo) + ' - ' + Day(lo + step - 1));
+  end;
   n := StrToIntDef(item, 0);
   if (PivotPart(field) = ppQuarter) and (n > 0) then Result := 'Qtr' + item
   else if (PivotPart(field) = ppMonth) and (n >= 1) and (n <= 12) then Result := PivotMonths[n];
@@ -220,6 +294,34 @@ begin
 end;
 
 { the first thing in the column is a number shown as a date }
+function PivotBounds(sh: TSheet; const def: TPivotDef; const field: string; out low, high: Double): Boolean;
+var
+  r, c: Integer;
+  cell: TCell;
+  x: Double;
+begin
+  Result := False;
+  low := 0;
+  high := 0;
+  c := FieldColumn(PivotFieldNames(sh, def.SR1, def.SC1, def.SR2, def.SC2), def, field);
+  if c = 0 then exit;
+  for r := def.SR1 + 1 to def.SR2 do
+  begin
+    cell := sh.Find(r, c);
+    if (cell = nil) or not CellNumber(cell, x) then continue;
+    if not Result or (x < low) then low := x;
+    if not Result or (x > high) then high := x;
+    Result := True;
+  end;
+end;
+
+function PivotHasNumbers(sh: TSheet; const def: TPivotDef; const field: string): Boolean;
+var
+  low, high: Double;
+begin
+  Result := PivotBounds(sh, def, field, low, high) and not PivotHasDates(sh, def, field);
+end;
+
 function PivotHasDates(sh: TSheet; const def: TPivotDef; const field: string): Boolean;
 var
   r, c: Integer;
@@ -655,7 +757,7 @@ var
     fs := DefaultFormatSettings;
     fs.DecimalSeparator := '.';
     if s = '' then PutText(r, c, '(blank)', bold)
-    else if PivotPart(field) in [ppQuarter, ppMonth] then PutText(r, c, PivotItemLabel(field, s), bold)
+    else if PivotPart(field) in [ppQuarter, ppMonth, ppDays, ppRange] then PutText(r, c, PivotItemLabel(field, s), bold)
     else if TryStrToFloat(s, x, fs) then
     begin
       grid[r][c].Kind := pcNumber;

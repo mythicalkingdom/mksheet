@@ -918,6 +918,8 @@ var
         n + '-part="' + IntToStr(Ord(PivotPart(d.Conds[k].Field))) + '"' + n + '-a="' + XmlEsc(d.Conds[k].A) + '"' +
         n + '-b="' + XmlEsc(d.Conds[k].B) + '"';
       if d.Conds[k].ByValue then Result := Result + n + '-value="' + IntToStr(d.Conds[k].Value) + '"';
+      if PivotPart(d.Conds[k].Field) in [ppDays, ppRange] then
+        Result := Result + n + '-span="' + XmlEsc(Copy(d.Conds[k].Field, Pos(PivotGroupMark, d.Conds[k].Field) + 1, MaxInt)) + '"';
     end;
     if d.HideZero then Result := ' mk:hide-zero="true"';
     if d.Sort = psSmallest then Result := Result + ' mk:sort="ascending"'
@@ -927,13 +929,15 @@ var
   { a grouped field says so, with what it leaves out (other programs see the field alone) }
   function GroupAttr(const d: TPivotDef; const field: string): string;
   const
-    Words: array[TPivotPart] of string = ('', 'year', 'quarter', 'month');
+    Words: array[TPivotPart] of string = ('', 'year', 'quarter', 'month', 'span', 'span');
   var
     k: Integer;
   begin
     Result := '';
     if PivotPart(field) = ppNone then exit;
     Result := ' mk:group="' + Words[PivotPart(field)] + '"';
+    if PivotPart(field) in [ppDays, ppRange] then
+      Result := Result + ' mk:span="' + XmlEsc(Copy(field, Pos(PivotGroupMark, field) + 1, MaxInt)) + '"';
     for k := 0 to High(d.Filters) do
       if d.Filters[k].Field = field then
         Result := Result + ' mk:hidden="' + XmlEsc(StringReplace(d.Filters[k].Hidden, #10, ' ', [rfReplaceAll])) + '"';
@@ -3649,6 +3653,7 @@ begin
         for op := Low(TPivotOp) to High(TPivotOp) do
           if OdsCondOps[op] = Attr(t, s) then cond.Op := op;
         cond.Field := PivotGrouped(Attr(t, s + '-field'), TPivotPart(EnsureRange(StrToIntDef(Attr(t, s + '-part'), 0), 0, Ord(High(TPivotPart)))));
+        if Attr(t, s + '-span') <> '' then cond.Field := Attr(t, s + '-field') + PivotGroupMark + Attr(t, s + '-span');
         cond.A := Attr(t, s + '-a');
         cond.B := Attr(t, s + '-b');
         cond.ByValue := Attr(t, s + '-value') <> '';
@@ -3681,7 +3686,8 @@ begin
               s := Attr(f, 'table:orientation');
               if Attr(f, 'mk:group') = 'year' then fn := PivotGrouped(fn, ppYear)
               else if Attr(f, 'mk:group') = 'quarter' then fn := PivotGrouped(fn, ppQuarter)
-              else if Attr(f, 'mk:group') = 'month' then fn := PivotGrouped(fn, ppMonth);
+              else if Attr(f, 'mk:group') = 'month' then fn := PivotGrouped(fn, ppMonth)
+              else if Attr(f, 'mk:group') = 'span' then fn := fn + PivotGroupMark + Attr(f, 'mk:span');
               if Attr(f, 'mk:hidden') <> '' then
                 for hidden in Attr(f, 'mk:hidden').Split([' ']) do Hide(fn, hidden);
               if s = 'row' then Insert(fn, d.RowFields, Length(d.RowFields))

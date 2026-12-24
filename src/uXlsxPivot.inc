@@ -128,7 +128,7 @@ begin
 end;
 
 const
-  PivotGroupBy: array[TPivotPart] of string = ('', 'years', 'quarters', 'months');
+  PivotGroupBy: array[TPivotPart] of string = ('', 'years', 'quarters', 'months', 'days', 'range');
 
 { the part of a date a field of the cache is grouped by; ppNone when by something else, or not at all }
 function CachePart(field: TDOMNode): TPivotPart;
@@ -141,8 +141,43 @@ begin
   r := Child(Child(field, 'fieldGroup'), 'rangePr');
   if r = nil then exit;
   by := Attr(r, 'groupBy');
+  if by = '' then by := 'range';
+  { spans of days and ranges of numbers stand alone: not one of several groupings of a field }
+  if (by = 'range') or (by = 'days') then
+  begin
+    if (Attr(Child(field, 'fieldGroup'), 'par') <> '') or (Attr(field, 'databaseField') = '0') then exit;
+    if by = 'days' then exit(ppDays) else exit(ppRange);
+  end;
   for p := ppYear to ppMonth do
     if by = PivotGroupBy[p] then Result := p;
+end;
+
+{ the name of ours for a field of the cache that groups by spans of days or ranges of numbers }
+function SpannedField(const name: string; field: TDOMNode): string;
+var
+  r: TDOMNode;
+  start, y, m, d: Integer;
+  from, wide: Double;
+  s: string;
+  fs: TFormatSettings;
+begin
+  fs := DefaultFormatSettings;
+  fs.DecimalSeparator := '.';
+  r := Child(Child(field, 'fieldGroup'), 'rangePr');
+  wide := StrToFloatDef(Attr(r, 'groupInterval'), 1, fs);
+  if CachePart(field) = ppDays then
+  begin
+    s := Attr(r, 'startDate');
+    y := StrToIntDef(Copy(s, 1, 4), 1900); m := StrToIntDef(Copy(s, 6, 2), 1); d := StrToIntDef(Copy(s, 9, 2), 1);
+    start := DateToSerial(y, m, d);
+    if start = 0 then start := 1;
+    Result := PivotRanged(name, ppDays, start, wide);
+  end
+  else
+  begin
+    from := StrToFloatDef(Attr(r, 'startNum'), 0, fs);
+    Result := PivotRanged(name, ppRange, from, wide);
+  end;
 end;
 
 { one pivot table; why it cannot be used, or '' with def filled and home its sheet }
@@ -156,6 +191,7 @@ var
   names, shared: TStringList;
   ours: TStringArray;
   i, k, n, x, ncols, sheet, r1, c1, r2, c2: Integer;
+  spanFrom, spanStep: Double;
   s, sname, ref, sub: string;
   g: TRange;
   func, fn: TPivotFunc;
@@ -268,12 +304,13 @@ begin
       e := TDOMNode(fields[i]);
       if i < ncols then
       begin
-        if CachePart(e) <> ppNone then ours[i] := PivotGrouped(ours[i], CachePart(e));
+        if CachePart(e) in [ppDays, ppRange] then ours[i] := SpannedField(ours[i], e)
+        else if CachePart(e) <> ppNone then ours[i] := PivotGrouped(ours[i], CachePart(e));
       end
       else
       begin
         x := StrToIntDef(Attr(Child(e, 'fieldGroup'), 'base'), -1);
-        if (x >= 0) and (x < ncols) and (CachePart(e) <> ppNone) then ours[i] := PivotGrouped(PivotBase(ours[x]), CachePart(e))
+        if (x >= 0) and (x < ncols) and (CachePart(e) in [ppYear, ppQuarter, ppMonth]) then ours[i] := PivotGrouped(PivotBase(ours[x]), CachePart(e))
         else ours[i] := '';
       end;
     end;
@@ -374,7 +411,7 @@ begin
       shared.Clear;
       if PivotPart(ours[i]) <> ppNone then
       begin
-        if Attr(pf, 'axis') = 'axisPage' then exit('a filter on grouped dates');
+        if Attr(pf, 'axis') = 'axisPage' then exit('a filter on grouped dates or numbers');
         { the groups: before the first date, each part, after the last }
         e := Child(Child(TDOMNode(fields[i]), 'fieldGroup'), 'groupItems');
         it := nil;
@@ -382,7 +419,13 @@ begin
         while it <> nil do
         begin
           if it.NodeType = ELEMENT_NODE then
-            if PivotPart(ours[i]) = ppYear then shared.Add(Attr(it, 'v')) else shared.Add(IntToStr(shared.Count));
+            if PivotPart(ours[i]) = ppYear then shared.Add(Attr(it, 'v'))
+            else if PivotPart(ours[i]) in [ppDays, ppRange] then
+            begin
+              PivotSpan(ours[i], spanFrom, spanStep);
+              shared.Add(Num(spanFrom + (shared.Count - 1) * spanStep));
+            end
+            else shared.Add(IntToStr(shared.Count));
           it := it.NextSibling;
         end;
         { the first group holds the rows with no date }
@@ -544,6 +587,7 @@ var
   items: array of TStringList;
   axis, sattr, s, t, title: string;
   i, j, n, f, nv, pages, top, parent, y, m, d: Integer;
+  spanFrom, spanStep: Double;
   x: Double;
   fs: TFormatSettings;
   used, titles: TStringList;
@@ -569,6 +613,52 @@ var
   begin
     if not SerialToDate(Trunc(x), y, m, d) then begin y := 1900; m := 1; d := 1; end;
     Result := Format('%.4d-%.2d-%.2dT00:00:00', [y, m, d]);
+  end;
+
+  { where the spans of a column start (moved down to take in smaller values) and how many there are }
+  procedure Spans(column: Integer; out start, step: Double; out count: Integer);
+  begin
+    PivotSpan(keys[column], start, step);
+    if firstDay[column] < start then start := start - Ceil((start - firstDay[column]) / step - 1e-9) * step;
+    count := Max(1, Floor((lastDay[column] - start) / step + 1e-9) + 1);
+  end;
+
+  { spans of days or ranges of numbers: before the first, each, after the last }
+  function SpanXml(column: Integer; part: TPivotPart): string;
+  var
+    k, count: Integer;
+    start, step, stop, x: Double;
+    whole: Boolean;
+    list, ends: string;
+  begin
+    Spans(column, start, step, count);
+    stop := start + count * step;
+    if part = ppDays then
+    begin
+      list := '<s v="&lt;' + IsoDate(start) + '"/>';
+      for k := 0 to count - 1 do list := list + '<s v="' + IsoDate(start + k * step) + '"/>';
+      list := list + '<s v="&gt;' + IsoDate(stop) + '"/>';
+      ends := '<rangePr autoStart="0" autoEnd="0" groupBy="days" startDate="' + IsoDate(start) + '" endDate="' + IsoDate(stop) + '"';
+    end
+    else
+    begin
+      list := '<s v="&lt;' + uXlsx.Num(start) + '"/>';
+      { Excel's own names, or it takes them for other groups and puts them out of order: with whole numbers a group
+        stops one short of the next, except the last }
+      whole := (Frac(start) = 0) and (Frac(step) = 0);
+      for k := def.SR1 + 1 to def.SR2 do
+        if (src.Find(k, def.SC1 + column) <> nil) and CellNumber(src.Find(k, def.SC1 + column), x) and (Frac(x) <> 0) then whole := False;
+      for k := 0 to count - 1 do
+      begin
+        x := start + (k + 1) * step;
+        if whole and (k < count - 1) then x := x - 1;
+        list := list + '<s v="' + uXlsx.Num(start + k * step) + '-' + uXlsx.Num(x) + '"/>';
+      end;
+      list := list + '<s v="&gt;' + uXlsx.Num(stop) + '"/>';
+      ends := '<rangePr autoStart="0" autoEnd="0" startNum="' + uXlsx.Num(start) + '" endNum="' + uXlsx.Num(stop) + '"';
+    end;
+    Result := '<fieldGroup base="' + IntToStr(column) + '">' + ends + ' groupInterval="' + uXlsx.Num(step) + '"/><groupItems count="' +
+      IntToStr(count + 2) + '">' + list + '</groupItems></fieldGroup>';
   end;
 
   { the dates of a column as groups: before the first, each part, after the last }
@@ -600,7 +690,13 @@ var
   function GroupCount(column: Integer; part: TPivotPart): Integer;
   var
     y1, y2, m, d: Integer;
+    start, step: Double;
   begin
+    if part in [ppDays, ppRange] then
+    begin
+      Spans(column, start, step, y1);
+      exit(y1 + 2);
+    end;
     case part of
       ppMonth: Result := 14;
       ppQuarter: Result := 6;
@@ -795,7 +891,12 @@ begin
           keys[High(keys)] := PivotGrouped(names[i], part);
           baseOf[High(keys)] := i;
         end;
-    if keys[i] <> names[i] then
+    for s in def.RowFields do
+      if SameText(PivotBase(s), names[i]) and (PivotPart(s) in [ppDays, ppRange]) then keys[i] := s;
+    for s in def.ColFields do
+      if SameText(PivotBase(s), names[i]) and (PivotPart(s) in [ppDays, ppRange]) then keys[i] := s;
+    if PivotPart(keys[i]) = ppRange then PivotBounds(src, def, names[i], firstDay[i], lastDay[i])
+    else if keys[i] <> names[i] then
     begin
       firstDay[i] := MaxSerial;
       lastDay[i] := 1;
@@ -818,6 +919,13 @@ begin
       IntToStr(def.SR2) + '" sheet="' + XmlEsc(book.Names[book.IndexOf(src)]) + '"/></cacheSource><cacheFields count="' + IntToStr(Length(keys)) + '">');
     for i := 0 to High(names) do
     begin
+      if PivotPart(keys[i]) = ppRange then
+      begin
+        o.WriteString('<cacheField name="' + XmlEsc(names[i]) + '" numFmtId="0"><sharedItems containsSemiMixedTypes="0" ' +
+          'containsString="0" containsNumber="1" minValue="' + uXlsx.Num(firstDay[i]) + '" maxValue="' + uXlsx.Num(lastDay[i]) + '"/>' +
+          SpanXml(i, ppRange) + '</cacheField>');
+        Continue;
+      end;
       if keys[i] <> names[i] then
       begin
         { dates that are grouped }
@@ -831,7 +939,7 @@ begin
         if blank then sattr := 'containsNonDate="0" containsDate="1" containsString="0" containsBlank="1"'
         else sattr := 'containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0"';
         o.WriteString('<cacheField name="' + XmlEsc(names[i]) + '" numFmtId="14"><sharedItems ' + sattr + ' minDate="' + IsoDate(firstDay[i]) + '" maxDate="' + IsoDate(lastDay[i]) + '"/>' +
-          GroupXml(i, PivotPart(keys[i]), parent) + '</cacheField>');
+          IfThen(PivotPart(keys[i]) = ppDays, SpanXml(i, ppDays), GroupXml(i, PivotPart(keys[i]), parent)) + '</cacheField>');
         Continue;
       end;
       o.WriteString('<cacheField name="' + XmlEsc(names[i]) + '" numFmtId="0">');
@@ -930,16 +1038,22 @@ begin
         for j := 0 to n - 1 do
         begin
           s := '';
+          { the item as ours is named }
+          word := '';
+          if (j > 0) and (j < n - 1) then
+            if PivotPart(keys[i]) = ppYear then word := IntToStr(y + j - 1)
+            else if PivotPart(keys[i]) in [ppDays, ppRange] then
+            begin
+              Spans(baseOf[i], spanFrom, spanStep, f);
+              word := uXlsx.Num(spanFrom + (j - 1) * spanStep);
+            end
+            else word := IntToStr(j);
           for f := 0 to High(hide) do
-            if (j > 0) and (j < n - 1) and (((PivotPart(keys[i]) = ppYear) and (hide[f] = IntToStr(y + j - 1))) or
-               ((PivotPart(keys[i]) <> ppYear) and (hide[f] = IntToStr(j)))) then s := ' h="1"';
+            if (word <> '') and (hide[f] = word) then s := ' h="1"';
           { Excel takes no filter on the labels of grouped dates: what it leaves out is unticked instead }
           for f := 0 to High(def.Conds) do
             if (def.Conds[f].Field = keys[i]) and not def.Conds[f].ByValue then
             begin
-              if j = 0 then word := ''
-              else if PivotPart(keys[i]) = ppYear then word := IntToStr(y + j - 1)
-              else word := IntToStr(j);
               if (j < n - 1) and not PivotGroupPasses(def.Conds[f], word) then s := ' h="1"';
             end;
           f := -1;
