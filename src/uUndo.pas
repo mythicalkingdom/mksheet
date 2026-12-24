@@ -51,7 +51,8 @@ type
     FOutRows, FOutCols: array of record I, Level: Integer; end;
     FTabColor: Integer;
     FTabColorXml, FProtection: string;
-    FSummaryAbove, FSummaryLeft: Boolean;
+    FSummaryAbove, FSummaryLeft, FHideGrid, FHideZeros: Boolean;
+    FRowBreaks, FColBreaks: TIntArray;
     FVisibility, FTitleRow1, FTitleRow2, FTitleCol1, FTitleCol2: Integer;
     FPrintAreas: array of TMerge;
     FPage: TPageSetup;
@@ -307,6 +308,10 @@ begin
   FProtection := lay.Protection;
   FSummaryAbove := lay.SummaryAbove;
   FSummaryLeft := lay.SummaryLeft;
+  FHideGrid := lay.HideGrid;
+  FHideZeros := lay.HideZeros;
+  FRowBreaks := Copy(lay.RowBreaks);
+  FColBreaks := Copy(lay.ColBreaks);
   rows := lay.Grouped(True);
   SetLength(FOutRows, Length(rows));
   for i := 0 to High(rows) do begin FOutRows[i].I := rows[i]; FOutRows[i].Level := lay.GroupLevel(True, rows[i]); end;
@@ -368,6 +373,10 @@ begin
   lay.Protection := FProtection;
   lay.SummaryAbove := FSummaryAbove;
   lay.SummaryLeft := FSummaryLeft;
+  lay.HideGrid := FHideGrid;
+  lay.HideZeros := FHideZeros;
+  lay.RowBreaks := Copy(FRowBreaks);
+  lay.ColBreaks := Copy(FColBreaks);
   lay.ClearLevels;
   for i := 0 to High(FOutRows) do lay.SetGroupLevel(True, FOutRows[i].I, FOutRows[i].Level);
   for i := 0 to High(FOutCols) do lay.SetGroupLevel(False, FOutCols[i].I, FOutCols[i].Level);

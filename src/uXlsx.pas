@@ -594,6 +594,18 @@ function PivotWritable(book: TWorkbook; const def: TPivotDef): Boolean; forward;
 procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; out cacheXml, tableXml: string); forward;
 function NotesVml(sh: TSheet; drawing: Integer): string; forward;
 
+{ a break is written as the last line of the page before it }
+function BreaksXml(const tag: string; const list: TIntArray; far: Integer): string;
+var
+  i: Integer;
+begin
+  if Length(list) = 0 then exit('');
+  Result := '<' + tag + ' count="' + IntToStr(Length(list)) + '" manualBreakCount="' + IntToStr(Length(list)) + '">';
+  for i := 0 to High(list) do
+    Result := Result + '<brk id="' + IntToStr(list[i] - 1) + '" max="' + IntToStr(far) + '" man="1"/>';
+  Result := Result + '</' + tag + '>';
+end;
+
 function SheetXml(book: TWorkbook; sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
   linkRels: string;
@@ -778,7 +790,11 @@ begin
       if lay.CodeName <> '' then Result := Result + ' codeName="' + XmlEsc(lay.CodeName) + '"';
       if props <> '' then Result := Result + '>' + props + '</sheetPr>' else Result := Result + '/>';
     end;
-    Result := Result + '<sheetViews><sheetView workbookViewId="0"' + sel + '>';
+    props := '';
+    if lay.HideGrid then props := props + ' showGridLines="0"';
+    if lay.HideZeros then props := props + ' showZeros="0"';
+    if lay.Zoom > 0 then props := props + ' zoomScale="' + IntToStr(lay.Zoom) + '" zoomScaleNormal="' + IntToStr(lay.Zoom) + '"';
+    Result := Result + '<sheetViews><sheetView' + props + ' workbookViewId="0"' + sel + '>';
     if (lay.FreezeRows > 0) or (lay.FreezeCols > 0) then
     begin
       Result := Result + '<pane';
@@ -786,7 +802,13 @@ begin
       if lay.FreezeRows > 0 then Result := Result + ' ySplit="' + IntToStr(lay.FreezeRows) + '"';
       Result := Result + ' topLeftCell="' + ColLetters(lay.FreezeCols + 1) + IntToStr(lay.FreezeRows + 1) + '" state="frozen"/>';
     end;
-    Result := Result + '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"';
+    Result := Result + '</sheetView></sheetViews><sheetFormatPr';
+    { (48 and 12.8 are the engine's own, 56 and 15 what mkcalc shows when a file says nothing) }
+    if (Abs(lay.DefaultColWidth - 48) > 0.01) and (Abs(lay.DefaultColWidth - 56) > 0.01) then
+      Result := Result + ' defaultColWidth="' + PtStr((lay.DefaultColWidth / 0.75 - 5) / 7) + '"';
+    if (Abs(lay.DefaultRowHeight - 12.8) > 0.01) and (Abs(lay.DefaultRowHeight - 15) > 0.01) then
+      Result := Result + ' defaultRowHeight="' + PtStr(lay.DefaultRowHeight) + '" customHeight="1"'
+    else Result := Result + ' defaultRowHeight="15"';
     k := 0;
     rowsSet := lay.Grouped(True);
     for i := 0 to High(rowsSet) do k := Max(k, lay.GroupLevel(True, rowsSet[i]));
@@ -829,7 +851,8 @@ begin
       Result := Result + '</mergeCells>';
     end;
     linkRels := '';
-    Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page);
+    Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page) +
+      BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575);
     if (lay.ChartCount > 0) or HasPictures(sh) then Result := Result + '<drawing r:id="rId1"/>';
     if lay.NoteCount > 0 then Result := Result + '<legacyDrawing r:id="rId3"/>';
     Result := Result + TablePartsXml(lay) + '</worksheet>'#10;
@@ -984,9 +1007,11 @@ begin
       '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
       '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>';
     wb := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<workbook xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">' + WorkbookPr;
-    { Excel opens at the first sheet: at the first shown one when that is hidden }
+    { Excel opens at the first sheet: the one marked, or the first shown one when that is hidden }
     k := 0;
     while (k < book.Count - 1) and (book[k].Layout.Visibility <> svShown) do Inc(k);
+    for i := 0 to book.Count - 1 do
+      if book[i].Layout.ActiveTab and (book[i].Layout.Visibility = svShown) then k := i;
     if k > 0 then wb := wb + '<bookViews><workbookView activeTab="' + IntToStr(k) + '"/></bookViews>';
     wb := wb + '<sheets>';
     rels := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
@@ -1725,6 +1750,37 @@ begin
       sh.Layout.SummaryLeft := (Attr(n, 'summaryRight') = '0') or (Attr(n, 'summaryRight') = 'false');
     end;
   end;
+  n := Child(root, 'sheetFormatPr');
+  if n <> nil then
+  begin
+    w := StrToFloatDef(Attr(n, 'defaultColWidth'), 0, DefaultFormatSettings);
+    if w > 0 then sh.Layout.DefaultColWidth := (w * 7 + 5) * 0.75;
+    w := StrToFloatDef(Attr(n, 'defaultRowHeight'), 0, DefaultFormatSettings);
+    if (w > 0) and ((Attr(n, 'customHeight') = '1') or (Attr(n, 'customHeight') = 'true')) then sh.Layout.DefaultRowHeight := w;
+  end;
+  n := Child(Child(root, 'sheetViews'), 'sheetView');
+  if n <> nil then
+  begin
+    sh.Layout.HideGrid := (Attr(n, 'showGridLines') = '0') or (Attr(n, 'showGridLines') = 'false');
+    sh.Layout.HideZeros := (Attr(n, 'showZeros') = '0') or (Attr(n, 'showZeros') = 'false');
+    st := StrToIntDef(Attr(n, 'zoomScale'), 0);
+    if (st >= 10) and (st <= 400) and (st <> 100) then sh.Layout.Zoom := st;
+  end;
+  for k := 0 to 1 do
+  begin
+    if k = 0 then n := Child(root, 'rowBreaks') else n := Child(root, 'colBreaks');
+    if n = nil then continue;
+    cell := n.FirstChild;
+    while cell <> nil do
+    begin
+      if (cell.NodeType = ELEMENT_NODE) and (UTF8Encode(cell.NodeName) = 'brk') and (Attr(cell, 'man') <> '') then
+      begin
+        st := StrToIntDef(Attr(cell, 'id'), 0);
+        if st > 0 then sh.Layout.SetBreak(k = 0, st + 1, True);
+      end;
+      cell := cell.NextSibling;
+    end;
+  end;
   n := Child(root, 'sheetProtection');
   if (n <> nil) and ((Attr(n, 'sheet') = '1') or (Attr(n, 'sheet') = 'true')) then sh.Layout.Protection := OtherAttrs(n, ' ');
   n := Child(root, 'cols');
@@ -2206,6 +2262,12 @@ begin
     { after the sheets, as reading one clears its layout }
     for i := 0 to book.Count - 1 do
       if i < Length(states) then book[i].Layout.Visibility := Ord(states[i + 1]) - Ord('0');
+    s := Child(Child(wdoc.DocumentElement, 'bookViews'), 'workbookView');
+    if s <> nil then
+    begin
+      i := StrToIntDef(Attr(s, 'activeTab'), 0);
+      if (i >= 0) and (i < book.Count) then book[i].Layout.ActiveTab := True;
+    end;
     ReadNames(book, wdoc, leftOut);
     ReadPivots(book, sink, targets, leftOut);
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);

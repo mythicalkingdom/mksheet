@@ -32,6 +32,13 @@ begin
   lay.SetRowHidden(4, True);
   lay.SetGroupLevel(False, 3, 1);
   lay.Protection := ' sheet="1" formatCells="0"';
+  lay.HideGrid := True;
+  lay.HideZeros := True;
+  lay.Zoom := 85;
+  lay.DefaultColWidth := 77.25;
+  lay.SetBreak(True, 10, True);
+  lay.SetBreak(True, 4, True);
+  lay.SetBreak(False, 3, True);
   st := lay.StyleOf(2, 1);
   st.Unlocked := True;
   lay.SetStyle(2, 1, st);
@@ -50,6 +57,12 @@ begin
   Check(lay.GroupLevel(False, 3) = 1, 'column groups');
   Check(lay.IsProtected and (Pos('formatCells="0"', lay.Protection) > 0), 'the protection');
   Check(lay.StyleOf(2, 1).Unlocked and not lay.StyleOf(1, 1).Unlocked, 'unlocked cells');
+  Check(lay.HideGrid and lay.HideZeros and (lay.Zoom = 85), 'gridlines, zeros and zoom');
+  Check(Abs(lay.DefaultColWidth - 77.25) < 0.5, 'the usual column width');
+  Check((Length(lay.RowBreaks) = 2) and (lay.RowBreaks[0] = 4) and (lay.RowBreaks[1] = 10) and lay.HasBreak(False, 3), 'page breaks');
+  lay.DeleteLines(True, 2, 2);
+  Check(lay.HasBreak(True, 3) and lay.HasBreak(True, 9), 'a deleted row moves the breaks up');
+  lay.InsertLines(True, 2, 1);
   lay.InsertLines(True, 4, 1);
   Check((lay.GroupLevel(True, 4) = 1) and (lay.GroupLevel(True, 5) = 2), 'a row put inside a group joins it');
   lay.DeleteLines(True, 3, 5);

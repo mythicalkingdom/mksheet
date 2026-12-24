@@ -301,6 +301,11 @@ type
     Protection: string;             { '' not protected, else the attributes of Excel's sheetProtection }
     { the line that sums a group stands above or left of it, not below or right }
     SummaryAbove, SummaryLeft: Boolean;
+    HideGrid, HideZeros: Boolean;   { how the sheet is shown }
+    Zoom: Integer;                  { percent the file asked for, 0: none; only kept }
+    ActiveTab: Boolean;             { the sheet the file opens on }
+    { a new printed page starts with these rows and columns (page breaks set by hand) }
+    RowBreaks, ColBreaks: TIntArray;
     Visibility: Integer;            { svShown, svHidden or svVeryHidden }
     { what is printed (none: the whole sheet) and the rows and columns repeated on every page (0 = none).
       Kept for Excel and .ods files }
@@ -347,6 +352,8 @@ type
     procedure GroupSpan(isRow: Boolean; at: Integer; out first, last: Integer);
     procedure SetFolded(isRow: Boolean; at: Integer; fold: Boolean);
     function IsProtected: Boolean;
+    procedure SetBreak(isRow: Boolean; at: Integer; on_: Boolean);
+    function HasBreak(isRow: Boolean; at: Integer): Boolean;
     function ColHidden(c: Integer): Boolean;
     procedure SetColHidden(c: Integer; hide: Boolean);
     function HiddenRows: TIntArray;                      { ascending }
@@ -605,6 +612,12 @@ begin
   Protection := src.Protection;
   SummaryAbove := src.SummaryAbove;
   SummaryLeft := src.SummaryLeft;
+  HideGrid := src.HideGrid;
+  HideZeros := src.HideZeros;
+  Zoom := src.Zoom;
+  ActiveTab := src.ActiveTab;
+  RowBreaks := Copy(src.RowBreaks);
+  ColBreaks := Copy(src.ColBreaks);
   FMerges := Copy(src.FMerges);
   FConds := Copy(src.FConds);
   FVals := Copy(src.FVals);
@@ -645,6 +658,14 @@ begin
   Protection := '';
   SummaryAbove := False;
   SummaryLeft := False;
+  HideGrid := False;
+  HideZeros := False;
+  Zoom := 0;
+  ActiveTab := False;
+  RowBreaks := nil;
+  ColBreaks := nil;
+  DefaultColWidth := 48;
+  DefaultRowHeight := 12.8;
   AutoR1 := 0;
   SetLength(AutoCols, 0);
   SetLength(AutoVals, 0);
@@ -1885,9 +1906,60 @@ begin
     if isRow then SetRowHidden(i, fold) else SetColHidden(i, fold);
 end;
 
+function TSheetLayout.HasBreak(isRow: Boolean; at: Integer): Boolean;
+var
+  i: Integer;
+begin
+  if isRow then
+  begin
+    for i := 0 to High(RowBreaks) do if RowBreaks[i] = at then exit(True);
+  end
+  else
+    for i := 0 to High(ColBreaks) do if ColBreaks[i] = at then exit(True);
+  Result := False;
+end;
+
+procedure TSheetLayout.SetBreak(isRow: Boolean; at: Integer; on_: Boolean);
+
+  procedure Change(var list: TIntArray);
+  var
+    i, j: Integer;
+  begin
+    j := 0;
+    for i := 0 to High(list) do
+      if list[i] <> at then begin list[j] := list[i]; Inc(j); end;
+    SetLength(list, j);
+    if on_ and (at > 1) then
+    begin
+      SetLength(list, j + 1);
+      while (j > 0) and (list[j - 1] > at) do begin list[j] := list[j - 1]; Dec(j); end;
+      list[j] := at;
+    end;
+  end;
+
+begin
+  if isRow then Change(RowBreaks) else Change(ColBreaks);
+end;
+
 function TSheetLayout.IsProtected: Boolean;
 begin
   Result := Protection <> '';
+end;
+
+{ breaks inside the deleted lines go; those after them move up }
+procedure RemapBreaks(var list: TIntArray; first, last: Integer);
+var
+  i, j, v: Integer;
+begin
+  j := 0;
+  for i := 0 to High(list) do
+  begin
+    v := list[i];
+    if v > last then Dec(v, last - first + 1)
+    else if v > first then continue;
+    if (v > 1) and ((j = 0) or (list[j - 1] <> v)) then begin list[j] := v; Inc(j); end;
+  end;
+  SetLength(list, j);
 end;
 
 procedure TSheetLayout.InsertLines(isRow: Boolean; at, count: Integer);
@@ -1907,6 +1979,10 @@ begin
   RemapRuns(isRow, at, count, False, 0);
   RemapAnchors(isRow, at, count, False, 0);
   RemapPrint(isRow, at, count, False, 0);
+  if isRow then
+    for n := 0 to High(RowBreaks) do begin if RowBreaks[n] >= at then Inc(RowBreaks[n], count); end
+  else
+    for n := 0 to High(ColBreaks) do begin if ColBreaks[n] >= at then Inc(ColBreaks[n], count); end;
   if isRow then RemapSizes(FHidRows, at, count, False, 0, MaxRow) else RemapSizes(FHidCols, at, count, False, 0, MaxCol);
   if isRow then RemapSizes(FOutRows, at, count, False, 0, MaxRow) else RemapSizes(FOutCols, at, count, False, 0, MaxCol);
   { a line put inside a group belongs to it }
@@ -1947,6 +2023,7 @@ begin
   RemapRuns(isRow, first, n, True, last);
   RemapAnchors(isRow, first, n, True, last);
   RemapPrint(isRow, first, n, True, last);
+  if isRow then RemapBreaks(RowBreaks, first, last) else RemapBreaks(ColBreaks, first, last);
   if isRow then RemapSizes(FHidRows, first, n, True, last, MaxRow) else RemapSizes(FHidCols, first, n, True, last, MaxCol);
   if isRow then RemapSizes(FOutRows, first, n, True, last, MaxRow) else RemapSizes(FOutCols, first, n, True, last, MaxCol);
   if AutoOn then
