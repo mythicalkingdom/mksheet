@@ -49,7 +49,7 @@ const
   Cats: array[0..10] of string = ('Math', 'Trigonometry', 'Statistics', 'Logical', 'Text', 'Date and Time',
     'Lookup and Reference', 'Information', 'Financial', 'Database', 'Engineering');
 
-  Table: array[0..463] of string = (
+  Table: array[0..480] of string = (
     'COMPLEX|Math|real;imaginary;suffix|A complex number from its two parts, written with i or j',
     'IMREAL|Math|complex|The real part of a complex number',
     'IMAGINARY|Math|complex|The imaginary part of a complex number',
@@ -76,6 +76,23 @@ const
     'IMPOWER|Math|complex;power|A complex number raised to a power',
     'IMSUM|Math|complex1;complex2|The sum of complex numbers',
     'IMPRODUCT|Math|complex1;complex2|The product of complex numbers',
+    'ANCHORARRAY|Lookup and Reference|first cell|The whole block spilled from a cell, also written A1#',
+    'LAMBDA|Logical|parameter1;parameter2;calculation|A function of your own, to call or to give a name',
+    'ISOMITTED|Information|parameter|Whether a LAMBDA parameter was left out',
+    'MAP|Logical|array1;array2;lambda|A LAMBDA applied to each element',
+    'REDUCE|Logical|start;array;lambda|One value built up over the elements of a block',
+    'SCAN|Logical|start;array;lambda|Each step of building a value up over a block',
+    'BYROW|Logical|array;lambda|A LAMBDA applied to each row',
+    'BYCOL|Logical|array;lambda|A LAMBDA applied to each column',
+    'MAKEARRAY|Logical|rows;columns;lambda|A block made by a LAMBDA of row and column',
+    'BESSELJ|Engineering|x;order|The Bessel function J',
+    'BESSELY|Engineering|x;order|The Bessel function Y',
+    'BESSELI|Engineering|x;order|The modified Bessel function I',
+    'BESSELK|Engineering|x;order|The modified Bessel function K',
+    'FORECAST.ETS|Statistics|target;values;timeline;season;completion;aggregation|A forecast that follows the trend and the season (close to Excel, not the same)',
+    'FORECAST.ETS.CONFINT|Statistics|target;values;timeline;confidence;season;completion;aggregation|How far either side of a forecast the value is likely to fall',
+    'FORECAST.ETS.SEASONALITY|Statistics|values;timeline;completion;aggregation|The length of the season found in a history',
+    'FORECAST.ETS.STAT|Statistics|values;timeline;statistic;season;completion;aggregation|A figure about how a forecast was fitted',
     'LET|Logical|name1;value1;calculation|Gives names to values used in a calculation',
     'TEXTSPLIT|Text|text;column delimiter;row delimiter;ignore empty;match mode;pad|Splits text into cells',
     'EXPAND|Lookup and Reference|array;rows;columns;pad|Makes a block bigger',

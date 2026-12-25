@@ -403,7 +403,7 @@ begin
     PivotSpan(field, start, step);
     exit(PlainNumber(start + Floor((x - start) / step + 1e-9) * step));
   end;
-  if (x < 1) or (x > MaxSerial) or not SerialToDate(Trunc(x), y, m, d) then exit;
+  if (x < 1) or (x > LastSerial) or not SerialToDate(Trunc(x), y, m, d) then exit;
   case PivotPart(field) of
     ppYear: Result := IntToStr(y);
     ppQuarter: Result := IntToStr((m - 1) div 3 + 1);
@@ -422,7 +422,7 @@ var
   var
     y, m, d: Integer;
   begin
-    if (x >= 1) and (x <= MaxSerial) and SerialToDate(Trunc(x), y, m, d) then Result := Format('%d/%d/%d', [m, d, y])
+    if (x >= 1) and (x <= LastSerial) and SerialToDate(Trunc(x), y, m, d) then Result := Format('%d/%d/%d', [m, d, y])
     else Result := PlainNumber(x);
   end;
 

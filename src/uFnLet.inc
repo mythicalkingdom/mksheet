@@ -1,10 +1,91 @@
 { included by uFnOpen: LET, the text splitting and block shaping functions, and a few odds and ends }
 
+{ what a name of LET or a parameter is given: cells, a block of values, a LAMBDA, or nothing }
+type
+  TGiven = record
+    IsRef, Omitted: Boolean;
+    Sheet, R1, C1, R2, C2: Integer;
+    Block: TBlock;
+    Lambda: TObject;
+  end;
+
+function GivenBlock(const b: TBlock): TGiven;
+begin
+  Result := Default(TGiven);
+  Result.Block := b;
+end;
+
+function GivenValue(const v: TValue): TGiven;
+var
+  b: TBlock;
+begin
+  SizeBlock(b, 1, 1);
+  b.V[0] := v;
+  Result := GivenBlock(b);
+end;
+
+{ an argument worked out, before any of the names it may use are covered by new ones }
+function Prepare(node: TNode; s: TCellSource; out g: TGiven): Boolean;
+var
+  parts: TNodeArray;
+  old: Integer;
+begin
+  g := Default(TGiven);
+  Result := True;
+  if IsOmitted(node) then
+  begin
+    g := GivenValue(EmptyValue);
+    g.Omitted := True;
+    exit;
+  end;
+  if LambdaParts(node, s, g.Lambda, parts) then exit;
+  old := s.Active;
+  s.Active := 0;
+  if RectOf(node, s, g.R1, g.C1, g.R2, g.C2) then
+  begin
+    g.IsRef := True;
+    g.Sheet := s.Active;
+  end
+  else Result := ArgBlock(node, s, g.Block);
+  s.Active := old;
+end;
+
+{ the caller puts s.Binds and s.Arrays back to their lengths }
+procedure BindGiven(const name: string; const g: TGiven; s: TCellSource);
+begin
+  if g.Lambda <> nil then s.Bind(name, 0, 1, 1, 1, 1)
+  else if g.IsRef then s.Bind(name, g.Sheet, g.R1, g.C1, g.R2, g.C2)
+  else
+  begin
+    { worked out once, and lent to the source as a block of its own }
+    SetLength(s.Arrays, Length(s.Arrays) + 1);
+    s.Arrays[High(s.Arrays)].Rows := g.Block.Rows;
+    s.Arrays[High(s.Arrays)].Cols := g.Block.Cols;
+    s.Arrays[High(s.Arrays)].V := g.Block.V;
+    s.Bind(name, -Length(s.Arrays), 1, 1, g.Block.Rows, g.Block.Cols);
+  end;
+  s.Binds[High(s.Binds)].Lambda := g.Lambda;
+  s.Binds[High(s.Binds)].Omitted := g.Omitted;
+end;
+
+{ what LET and a call give: the calculation, where its names stand for what they were given }
+function BoundResult(body: TNode; s: TCellSource): TValue;
+var
+  r1, c1, r2, c2: Integer;
+begin
+  s.Active := 0;
+  { a result that is a block of its own gives its first where one cell asks }
+  if not s.ArrayMode and RectOf(body, s, r1, c1, r2, c2) and ((r1 <> r2) or (c1 <> c2)) then
+    Result := s.CellValue(r1, c1)
+  else
+    Result := body.Eval(s);
+end;
+
 { LET(name; value; ... ; result): each name stands for its value in what follows }
 function FnLet(const a: TNodeArray; s: TCellSource): TValue;
 var
-  i, held, arrays, r1, c1, r2, c2, old: Integer;
-  b: TBlock;
+  i, held, arrays, old: Integer;
+  g: TGiven;
   name: string;
 begin
   if not Odd(Length(a)) then exit(ErrValue);
@@ -16,31 +97,271 @@ begin
     begin
       name := NodeName(a[2 * i]);
       if name = '' then exit(ErrValueOf(ecName));
-      s.Active := 0;
-      if RectOf(a[2 * i + 1], s, r1, c1, r2, c2) then
-        s.Bind(name, s.Active, r1, c1, r2, c2)
-      else
-      begin
-        { worked out once, and lent to the source as a block of its own }
-        if not ArgBlock(a[2 * i + 1], s, b) then exit(ErrValue);
-        SetLength(s.Arrays, Length(s.Arrays) + 1);
-        s.Arrays[High(s.Arrays)].Rows := b.Rows;
-        s.Arrays[High(s.Arrays)].Cols := b.Cols;
-        s.Arrays[High(s.Arrays)].V := b.V;
-        s.Bind(name, -Length(s.Arrays), 1, 1, b.Rows, b.Cols);
-      end;
+      if not Prepare(a[2 * i + 1], s, g) then exit(ErrValue);
+      BindGiven(name, g, s);
     end;
-    s.Active := 0;
-    { a result that is a block of its own gives its first where one cell asks }
-    if not s.ArrayMode and RectOf(a[High(a)], s, r1, c1, r2, c2) and ((r1 <> r2) or (c1 <> c2)) then
-      Result := s.CellValue(r1, c1)
-    else
-      Result := a[High(a)].Eval(s);
+    Result := BoundResult(a[High(a)], s);
   finally
     SetLength(s.Binds, held);
     SetLength(s.Arrays, arrays);
     s.Active := old;
   end;
+end;
+
+{ ---------------------------------------------------------------- LAMBDA }
+
+const
+  CallLimit = 512;           { how many calls may be open, one inside another }
+
+{ parts are the arguments of a LAMBDA: its parameters, then its calculation }
+function BindCall(const parts: TNodeArray; const given: array of TGiven; s: TCellSource): Boolean;
+var
+  i: Integer;
+  name: string;
+  g: TGiven;
+begin
+  Result := Length(given) <= High(parts);
+  if not Result then exit;
+  for i := 0 to High(parts) - 1 do
+  begin
+    name := NodeName(parts[i]);
+    if name = '' then exit(False);
+    if i <= High(given) then BindGiven(name, given[i], s)
+    else
+    begin
+      g := GivenValue(EmptyValue);
+      g.Omitted := True;
+      BindGiven(name, g, s);
+    end;
+  end;
+end;
+
+{ a call written in a formula }
+function CallLambda(const parts, args: TNodeArray; s: TCellSource): TValue;
+var
+  given: array of TGiven;
+  i, held, arrays, old: Integer;
+begin
+  if (s.CallDepth >= CallLimit) or (Length(parts) = 0) then exit(ErrValueOf(ecNum));
+  SetLength(given, Length(args));
+  for i := 0 to High(args) do
+    if not Prepare(args[i], s, given[i]) then exit(ErrValue);
+  held := Length(s.Binds);
+  arrays := Length(s.Arrays);
+  old := s.Active;
+  Inc(s.CallDepth);
+  try
+    if not BindCall(parts, given, s) then exit(ErrValue);
+    Result := BoundResult(parts[High(parts)], s);
+  finally
+    Dec(s.CallDepth);
+    SetLength(s.Binds, held);
+    SetLength(s.Arrays, arrays);
+    s.Active := old;
+  end;
+end;
+
+{ a call made by MAP and its like: the whole block the calculation gives }
+function Apply(const parts: TNodeArray; const given: array of TGiven; s: TCellSource; out b: TBlock): Boolean;
+var
+  held, arrays, old: Integer;
+begin
+  b := Default(TBlock);
+  if (s.CallDepth >= CallLimit) or (Length(parts) = 0) then exit(False);
+  held := Length(s.Binds);
+  arrays := Length(s.Arrays);
+  old := s.Active;
+  Inc(s.CallDepth);
+  try
+    Result := BindCall(parts, given, s);
+    if Result then
+    begin
+      s.Active := 0;
+      Result := ArgBlock(parts[High(parts)], s, b);
+    end;
+  finally
+    Dec(s.CallDepth);
+    SetLength(s.Binds, held);
+    SetLength(s.Arrays, arrays);
+    s.Active := old;
+  end;
+end;
+
+{ one value out of a call: a block where one value is wanted is an error }
+function ApplyOne(const parts: TNodeArray; const given: array of TGiven; s: TCellSource): TValue;
+var
+  b: TBlock;
+begin
+  if not Apply(parts, given, s, b) or (Length(b.V) <> 1) then exit(ErrValue);
+  Result := b.V[0];
+end;
+
+function LambdaArg(node: TNode; s: TCellSource; out parts: TNodeArray): Boolean;
+var
+  def: TObject;
+begin
+  Result := LambdaParts(node, s, def, parts);
+end;
+
+{ a LAMBDA that is not called has no value to show }
+function FnLambda(const a: TNodeArray; s: TCellSource): TValue;
+begin
+  Result := ErrValue;
+end;
+
+function FnIsOmitted(const a: TNodeArray; s: TCellSource): TValue;
+var
+  i: Integer;
+  name: string;
+begin
+  name := NodeName(a[0]);
+  for i := High(s.Binds) downto 0 do
+    if SameText(s.Binds[i].Name, name) then exit(NumValue(Ord(s.Binds[i].Omitted)));
+  Result := NumValue(0);
+end;
+
+{ MAP(array; ...; LAMBDA): the calculation for each element }
+function FnMap(const a: TNodeArray; s: TCellSource): TValue;
+var
+  parts: TNodeArray;
+  blocks: array of TBlock;
+  given: array of TGiven;
+  y: TBlock;
+  i, r, c, n: Integer;
+begin
+  n := High(a);
+  if not LambdaArg(a[n], s, parts) then exit(ErrValue);
+  SetLength(blocks, n);
+  SetLength(given, n);
+  for i := 0 to n - 1 do
+    if not ArgBlock(a[i], s, blocks[i]) then exit(ErrValue);
+  SizeBlock(y, blocks[0].Rows, blocks[0].Cols);
+  for r := 0 to y.Rows - 1 do
+    for c := 0 to y.Cols - 1 do
+    begin
+      for i := 0 to n - 1 do
+        if (r < blocks[i].Rows) and (c < blocks[i].Cols) then given[i] := GivenValue(At_(blocks[i], r, c))
+        else given[i] := GivenValue(NAValue);
+      y.V[r * y.Cols + c] := ApplyOne(parts, given, s);
+    end;
+  Result := GiveBlock(s, y);
+end;
+
+{ REDUCE([start]; array; LAMBDA(so far; value)) and SCAN, which keeps what there was at each step }
+function Fold(const a: TNodeArray; s: TCellSource; keep: Boolean): TValue;
+var
+  parts: TNodeArray;
+  x, acc, next, y: TBlock;
+  given: array[0..1] of TGiven;
+  i: Integer;
+begin
+  if not LambdaArg(a[2], s, parts) then exit(ErrValue);
+  if not ArgBlock(a[1], s, x) then exit(ErrValue);
+  if IsOmitted(a[0]) then
+  begin
+    SizeBlock(acc, 1, 1);
+    acc.V[0] := EmptyValue;
+  end
+  else if not ArgBlock(a[0], s, acc) then exit(ErrValue);
+  if keep then SizeBlock(y, x.Rows, x.Cols);
+  for i := 0 to High(x.V) do
+  begin
+    given[0] := GivenBlock(acc);
+    given[1] := GivenValue(x.V[i]);
+    if not Apply(parts, given, s, next) then exit(ErrValue);
+    acc := next;
+    if keep then
+    begin
+      if Length(acc.V) <> 1 then exit(ErrValue);
+      y.V[i] := acc.V[0];
+    end;
+  end;
+  if keep then Result := GiveBlock(s, y)
+  else if Length(acc.V) = 1 then Result := acc.V[0]
+  else Result := GiveBlock(s, acc);
+end;
+
+function FnReduce(const a: TNodeArray; s: TCellSource): TValue; begin Result := Fold(a, s, False); end;
+function FnScan(const a: TNodeArray; s: TCellSource): TValue; begin Result := Fold(a, s, True); end;
+
+{ BYROW(array; LAMBDA(row)) and BYCOL: one answer for each }
+function ByLine(const a: TNodeArray; s: TCellSource; rows: Boolean): TValue;
+var
+  parts: TNodeArray;
+  x, line, y: TBlock;
+  given: array[0..0] of TGiven;
+  i, j, n: Integer;
+begin
+  if not LambdaArg(a[1], s, parts) then exit(ErrValue);
+  if not ArgBlock(a[0], s, x) then exit(ErrValue);
+  if rows then begin n := x.Rows; SizeBlock(y, n, 1); end
+  else begin n := x.Cols; SizeBlock(y, 1, n); end;
+  for i := 0 to n - 1 do
+  begin
+    if rows then SizeBlock(line, 1, x.Cols) else SizeBlock(line, x.Rows, 1);
+    for j := 0 to High(line.V) do
+      if rows then line.V[j] := At_(x, i, j) else line.V[j] := At_(x, j, i);
+    given[0] := GivenBlock(line);
+    y.V[i] := ApplyOne(parts, given, s);
+  end;
+  Result := GiveBlock(s, y);
+end;
+
+function FnByRow(const a: TNodeArray; s: TCellSource): TValue; begin Result := ByLine(a, s, True); end;
+function FnByCol(const a: TNodeArray; s: TCellSource): TValue; begin Result := ByLine(a, s, False); end;
+
+{ MAKEARRAY(rows; columns; LAMBDA(row; column)) }
+function FnMakeArray(const a: TNodeArray; s: TCellSource): TValue;
+var
+  parts: TNodeArray;
+  rows, cols: Double;
+  bad: TValue;
+  y: TBlock;
+  given: array[0..1] of TGiven;
+  r, c: Integer;
+begin
+  if not ArgNumber(a[0], s, rows, bad) or not ArgNumber(a[1], s, cols, bad) then exit(bad);
+  if not LambdaArg(a[2], s, parts) then exit(ErrValue);
+  if (rows < 1) or (cols < 1) or (Trunc(rows) * Trunc(cols) > 100000) then exit(ErrValue);
+  SizeBlock(y, Trunc(rows), Trunc(cols));
+  for r := 0 to y.Rows - 1 do
+    for c := 0 to y.Cols - 1 do
+    begin
+      given[0] := GivenValue(NumValue(r + 1));
+      given[1] := GivenValue(NumValue(c + 1));
+      y.V[r * y.Cols + c] := ApplyOne(parts, given, s);
+    end;
+  Result := GiveBlock(s, y);
+end;
+
+{ A1# : the block spilled from a cell }
+function RefAnchor(const a: TNodeArray; s: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+var
+  rows, cols: Integer;
+begin
+  Result := RectOf(a[0], s, r1, c1, r2, c2) and (r1 = r2) and (c1 = c2) and s.SpillExtent(r1, c1, rows, cols);
+  if not Result then exit;
+  r2 := r1 + rows - 1;
+  c2 := c1 + cols - 1;
+end;
+
+function FnAnchorArray(const a: TNodeArray; s: TCellSource): TValue;
+var
+  t: TTable;
+  b: TBlock;
+  r1, c1, r2, c2, sheet: Integer;
+begin
+  if not RefAnchor(a, s, r1, c1, r2, c2) then exit(ErrValueOf(ecRef));
+  if (r1 = r2) and (c1 = c2) then exit(s.CellValue(r1, c1));
+  sheet := s.Active;
+  SizeBlock(b, r2 - r1 + 1, c2 - c1 + 1);
+  for r2 := 0 to b.Rows - 1 do
+    for c2 := 0 to b.Cols - 1 do
+    begin
+      s.Active := sheet;
+      b.V[r2 * b.Cols + c2] := s.CellValue(r1 + r2, c1 + c2);
+    end;
+  Result := GiveBlock(s, b);
 end;
 
 { a value as the text a cell would join: numbers written out, TRUE and FALSE as words }

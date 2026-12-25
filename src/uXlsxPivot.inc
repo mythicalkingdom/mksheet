@@ -662,10 +662,10 @@ begin
     if PivotPart(keys[i]) = ppRange then PivotBounds(src, def, names[i], firstDay[i], lastDay[i])
     else if keys[i] <> names[i] then
     begin
-      firstDay[i] := MaxSerial;
+      firstDay[i] := ExcelMaxSerial;
       lastDay[i] := 1;
       for j := def.SR1 + 1 to def.SR2 do
-        if (src.Find(j, def.SC1 + i) <> nil) and CellNumber(src.Find(j, def.SC1 + i), x) and (x >= 1) and (x <= MaxSerial) then
+        if (src.Find(j, def.SC1 + i) <> nil) and CellNumber(src.Find(j, def.SC1 + i), x) and (x >= 1) and (x <= LastSerial) then
         begin
           firstDay[i] := Min(firstDay[i], x);
           lastDay[i] := Max(lastDay[i], x);

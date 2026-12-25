@@ -36,7 +36,7 @@ begin
   n := y * 12 + m - 1 + months;
   y := n div 12;
   m := n mod 12 + 1;
-  if (y < 1900) or (y > 2099) then exit(0);
+  if (y < 1900) or (y > LastYear) then exit(0);
   last := LastDay(y, m);
   if atEnd or (d > last) then d := last;
   Result := DateToSerial(y, m, d);

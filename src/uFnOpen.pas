@@ -264,7 +264,15 @@ begin
   if not ArgNumber(a[0], s, x, bad) then exit(bad);
   if not ArgNumber(a[1], s, y, bad) then exit(bad);
   if y = 0 then exit(ErrValueOf(ecDiv0));
-  Result := NumValue(x - y * Floor(x / y));
+  if Abs(x / y) >= 1.125E12 then exit(ErrValueOf(ecNum));           { Excel gives up past this }
+  Result := NumValue(x - y * Int(x / y) + y * Ord((x - y * Int(x / y) <> 0) and ((x < 0) <> (y < 0))));
+end;
+
+{ a number as far as it is shown and compared: 15 significant digits }
+function Digits15(d: Double): Double;
+begin
+  if (Frac(d) = 0) and (Abs(d) < 1E15) then exit(d);
+  Result := StrToFloat(FloatToStrF(d, ffExponent, 15, 4));
 end;
 
 function RoundTo(const a: TNodeArray; s: TCellSource; mode: Integer): TValue;
@@ -282,9 +290,12 @@ begin
   neg := n < 0;
   scale := IntPower(10, Trunc(Abs(n)));        { exact powers of ten }
   if neg then v := Abs(x) / scale else v := Abs(x) * scale;
+  { the digit that decides is taken from the number as it is shown, to 15 digits: 1.005 rounds to 1.01 although it is
+    held a hair below, and 4.35 rounded down to 2 places stays 4.35 }
+  if v < 1E15 then v := Digits15(v);
   case mode of
     0: v := Int(v + 0.5);                      { half away from zero }
-    1: v := Ceil(v - 1E-9 * Max(v, 1));        { up: away from zero }
+    1: if Frac(v) > 0 then v := Int(v) + 1;    { up: away from zero }
     2: v := Int(v);                            { down: towards zero }
   end;
   if x < 0 then v := -v;
@@ -330,13 +341,15 @@ begin
   if not ArgNumber(a[1], s, st, bad) then exit(bad);
   if not ArgNumber(a[2], s, n, bad) then exit(bad);
   if (st < 1) or (n < 0) then exit(ErrValue);
-  Result := StrValue(Copy(t, Trunc(st), Trunc(n)));
+  { places are counted in characters, as LEN counts them, not in the bytes the text is stored in }
+  Result := StrValue(UTF8Encode(Copy(UTF8Decode(t), Trunc(Min(st, MaxInt div 2)), Trunc(Min(n, MaxInt div 2)))));
 end;
 
 { FIND(what; text; start): 1-based position, an error if not found }
 function FnFindO(const a: TNodeArray; s: TCellSource): TValue;
 var
   w, t: string;
+  u: UnicodeString;
   st: Double;
   bad: TValue;
   p: Integer;
@@ -346,10 +359,12 @@ begin
   st := 1;
   if Length(a) > 2 then
     if not ArgNumber(a[2], s, st, bad) then exit(bad);
-  if (st < 1) or (st > Length(t) + 1) then exit(ErrValue);
-  p := Pos(w, Copy(t, Trunc(st), MaxInt));
+  u := UTF8Decode(t);
+  if (st < 1) or (st > Length(u) + 1) then exit(ErrValue);
+  if w = '' then exit(NumValue(Trunc(st)));
+  p := Pos(UTF8Decode(w), u, Trunc(st));
   if p = 0 then exit(ErrValue);
-  Result := NumValue(p + Trunc(st) - 1);
+  Result := NumValue(p);
 end;
 
 { ---------------------------------------------------------------- ranges as tables }
@@ -479,7 +494,7 @@ begin
   x := q.X;
   case q.Kind of
     ckNumber:
-      exit(((v.Kind = vkNum) and not v.IsEmpty and (v.Num = x)) or
+      exit(((v.Kind = vkNum) and not v.IsEmpty and (Digits15(v.Num) = Digits15(x))) or
         { a number typed as text is found too }
         ((v.Kind = vkStr) and IsNumberLiteral(v.Str, y) and (y = x)));
     ckNever: exit(False);
@@ -499,7 +514,7 @@ begin
       begin
         if (v.Kind = vkStr) and ((q.Op = '=') or (q.Op = '<>')) and TextNumber(v.Str, y) then exit((y = x) = (q.Op = '='));
         if (v.Kind <> vkNum) or v.IsEmpty then exit(q.Op = '<>');
-        if v.Num < x then cmp := -1 else if v.Num > x then cmp := 1 else cmp := 0;
+        if Digits15(v.Num) = Digits15(x) then cmp := 0 else if v.Num < x then cmp := -1 else cmp := 1;
       end;
   else
     begin
@@ -577,6 +592,7 @@ var
   procedure Number(d: Double);
   begin
     if d = 0 then d := 0;       { (-0 and 0 are the same number) }
+    d := Digits15(d);
     if not Numbers.TryGetValue(d, l) then
     begin
       l := TRowList.Create;
@@ -642,7 +658,7 @@ begin
     begin
       if not k.Numbers.TryGetValue(0.0, rows) then rows := nil;
     end
-    else if not k.Numbers.TryGetValue(q.X, rows) then rows := nil;
+    else if not k.Numbers.TryGetValue(Digits15(q.X), rows) then rows := nil;
     Result := True;
   end;
 end;
@@ -1158,7 +1174,7 @@ begin
   begin
     if not k.Numbers.TryGetValue(0.0, rows) then exit;
   end
-  else if not k.Numbers.TryGetValue(key.Num, rows) then exit;
+  else if not k.Numbers.TryGetValue(Digits15(key.Num), rows) then exit;
   { (the list of a number also has the texts that read as it, which do not match here) }
   for i := 0 to rows.Count - 1 do
     if SameValue(k.V[rows[i]], key) then exit(rows[i]);
@@ -1248,9 +1264,15 @@ begin
   else if ty > 0 then p := FindIn(t.V, 0, 1, Length(t.V), key, True)
   else
   begin
+    { a list going down: the first equal one, else the last that is larger; values of another kind are passed over }
     p := -1;
     for i := 0 to High(t.V) do
-      if not Less(t.V[i], key) then p := i else break;
+    begin
+      if t.V[i].IsEmpty or (t.V[i].Kind <> key.Kind) then continue;
+      if SameValue(t.V[i], key) then begin p := i; break; end;
+      if Less(t.V[i], key) then break;
+      p := i;
+    end;
   end;
   if p < 0 then exit(NAValue);
   Result := NumValue(p + 1);
@@ -1301,6 +1323,8 @@ begin
   if (r < 0) or (c < 0) or (r >= t.FullRows + 1) or (c >= t.FullCols + 1) then exit(ErrValueOf(ecRef));
   { one number does not say where in a block of rows and columns }
   if (FormulaDialect = fdOpen) and (Length(a) = 2) and (t.FullRows > 1) and (t.FullCols > 1) then exit(ErrValueOf(ecRef));
+  { an array written out stands in no row or column of the sheet: its first }
+  if sheet < 0 then begin if Trunc(r) = 0 then r := 1; if Trunc(c) = 0 then c := 1; end;
   { all of a row or column, where one value is wanted: the one in the formula's own column or row, or the only one }
   if Trunc(r) = 0 then
     if t.FullRows = 1 then r := 1
@@ -1462,63 +1486,6 @@ end;
 function FnLarge(const a: TNodeArray; s: TCellSource): TValue; begin Result := KthOf(a, s, True); end;
 function FnSmall(const a: TNodeArray; s: TCellSource): TValue; begin Result := KthOf(a, s, False); end;
 
-{ XLOOKUP(key; where to look; what to give; [if not found]; [match]; [search]) for one row or column, one value back.
-  match: 0 exact, -1 else the next smaller, 1 else the next larger; search: 1 from the start, -1 from the end }
-function FnXLookup(const a: TNodeArray; s: TCellSource): TValue;
-var
-  look, give: TTable;
-  key, bad: TValue;
-  d: Double;
-  match, dir, i, k, n, p, best: Integer;
-begin
-  key := a[0].Eval(s);
-  if key.Kind in [vkErr, vkNA] then exit(key);
-  if not ReadTable(a[1], s, look) then exit(ErrValue);
-  if not ReadTable(a[2], s, give) then exit(ErrValue);
-  match := 0;
-  dir := 1;
-  if Length(a) > 4 then
-  begin
-    if not ArgNumber(a[4], s, d, bad) then exit(bad);
-    match := Trunc(d);
-  end;
-  if Length(a) > 5 then
-  begin
-    if not ArgNumber(a[5], s, d, bad) then exit(bad);
-    if d < 0 then dir := -1;
-  end;
-  if (match < -1) or (match > 2) or ((look.Rows <> 1) and (look.Cols <> 1)) then exit(ErrValue);
-  n := Length(look.V);
-  if look.Cols = 1 then
-  begin
-    if (give.Cols <> 1) or (give.Rows <> n) then exit(ErrValue);
-  end
-  else if (give.Rows <> 1) or (give.Cols <> n) then exit(ErrValue);
-  p := -1;
-  best := -1;
-  for k := 0 to n - 1 do
-  begin
-    if dir > 0 then i := k else i := n - 1 - k;
-    if (match = 2) and (key.Kind = vkStr) then
-    begin
-      if (look.V[i].Kind = vkStr) and not look.V[i].IsEmpty and WildText(key.Str, look.V[i].Str) then begin p := i; break; end;
-      continue;
-    end;
-    if SameValue(look.V[i], key) then begin p := i; break; end;
-    if (match = 0) or (match = 2) or look.V[i].IsEmpty or (look.V[i].Kind <> key.Kind) then continue;
-    if (match < 0) and Less(look.V[i], key) and ((best < 0) or Less(look.V[best], look.V[i])) then best := i;
-    if (match > 0) and Less(key, look.V[i]) and ((best < 0) or Less(look.V[i], look.V[best])) then best := i;
-  end;
-  if p < 0 then p := best;
-  if p < 0 then
-  begin
-    if Length(a) > 3 then exit(a[3].Eval(s));
-    exit(NAValue);
-  end;
-  Result := give.V[p];
-  if Result.IsEmpty then Result := NumValue(0);
-end;
-
 { ---------------------------------------------------------------- numbers, text, date }
 
 function Num1(const a: TNodeArray; s: TCellSource; out x: Double; out bad: TValue): Boolean;
@@ -1627,6 +1594,7 @@ end;
 function FnSearch(const a: TNodeArray; s: TCellSource): TValue;
 var
   w, t: string;
+  u: UnicodeString;
   st: Double;
   bad: TValue;
   p: Integer;
@@ -1635,15 +1603,18 @@ begin
   if not ArgString(a[1], s, t, bad) then exit(bad);
   st := 1;
   if Length(a) > 2 then if not ArgNumber(a[2], s, st, bad) then exit(bad);
-  if (st < 1) or (st > Length(t) + 1) then exit(ErrValue);
-  p := Pos(LowerCase(w), LowerCase(Copy(t, Trunc(st), MaxInt)));
+  u := UTF8Decode(t);
+  if (st < 1) or (st > Length(u) + 1) then exit(ErrValue);
+  if w = '' then exit(NumValue(Trunc(st)));
+  p := Pos(UnicodeLowerCase(UTF8Decode(w)), UnicodeLowerCase(u), Trunc(st));
   if p = 0 then exit(ErrValue);
-  Result := NumValue(p + Trunc(st) - 1);
+  Result := NumValue(p);
 end;
 
 function FnReplaceO(const a: TNodeArray; s: TCellSource): TValue;
 var
   t, r: string;
+  u: UnicodeString;
   st, n: Double;
   bad: TValue;
 begin
@@ -1652,7 +1623,10 @@ begin
   if not ArgNumber(a[2], s, n, bad) then exit(bad);
   if not ArgString(a[3], s, r, bad) then exit(bad);
   if (st < 1) or (n < 0) then exit(ErrValue);
-  Result := StrValue(Copy(t, 1, Trunc(st) - 1) + r + Copy(t, Trunc(st) + Trunc(n), MaxInt));
+  u := UTF8Decode(t);
+  st := Min(st, Length(u) + 1);
+  n := Min(n, Length(u));
+  Result := StrValue(UTF8Encode(Copy(u, 1, Trunc(st) - 1) + UTF8Decode(r) + Copy(u, Trunc(st) + Trunc(n), MaxInt)));
 end;
 
 function FnToday(const a: TNodeArray; s: TCellSource): TValue;
@@ -1675,6 +1649,7 @@ begin
     1: Result := NumValue(w + 1);
     2: Result := NumValue((w + 6) mod 7 + 1);
     3: Result := NumValue((w + 6) mod 7);
+    11..17: Result := NumValue((w - (Trunc(ty) - 10) mod 7 + 7) mod 7 + 1);    { 11 counts from Monday, 17 from Sunday }
   else
     Result := ErrValueOf(ecNum);
   end;
@@ -1734,16 +1709,39 @@ var
 begin
   key := a[0].Eval(s);
   if key.Kind in [vkErr, vkNA] then exit(key);
-  if not ReadTable(a[1], s, t) then exit(ErrValue);
-  if (Length(a) > 2) or (t.Rows = 1) or (t.Cols = 1) then
+  if not ReadTable(a[1], s, t) then
+  begin
+    { one value is a list of one }
+    t.Rows := 1; t.Cols := 1;
+    SetLength(t.V, 1);
+    t.V[0] := a[1].Eval(s);
+    if t.V[0].Kind in [vkErr, vkNA] then exit(t.V[0]);
+  end;
+  u := t;
+  if Length(a) > 2 then
+  begin
+    if not ReadTable(a[2], s, u) then
+    begin
+      u.Rows := 1; u.Cols := 1;
+      SetLength(u.V, 1);
+      u.V[0] := a[2].Eval(s);
+    end;
+    { the answers have to be in one row or one column }
+    if (u.Rows > 1) and (u.Cols > 1) then exit(NAValue);
+  end;
+  if (t.Rows = 1) or (t.Cols = 1) then
   begin
     look := t.V;
-    res := t.V;
-    if Length(a) > 2 then
-    begin
-      if not ReadTable(a[2], s, u) then exit(ErrValue);
-      res := u.V;
-    end;
+    res := u.V;
+  end
+  else if Length(a) > 2 then
+  begin
+    { a block to search: its first row or column, whichever side is longer; the answer from the list given }
+    if t.Cols > t.Rows then n := t.Cols else n := t.Rows;
+    SetLength(look, n);
+    for i := 0 to n - 1 do
+      if t.Cols > t.Rows then look[i] := t.V[i] else look[i] := t.V[i * t.Cols];
+    res := u.V;
   end
   else
   begin
@@ -1804,8 +1802,10 @@ end;
 function FnN(const a: TNodeArray; s: TCellSource): TValue;
 var
   v: TValue;
+  r1, c1, r2, c2: Integer;
 begin
-  v := a[0].Eval(s);
+  { of a block of cells, its first }
+  if RectOf(a[0], s, r1, c1, r2, c2) then v := s.CellValue(r1, c1) else v := a[0].Eval(s);
   if v.Kind in [vkErr, vkNA] then exit(v);
   if (v.Kind = vkNum) and not v.IsEmpty then Result := NumValue(v.Num) else Result := NumValue(0);
 end;
@@ -2107,6 +2107,8 @@ begin
   if not ArgNumber(a[0], s, d, bad) then exit(bad);
   if (d < 1) or (d > $10FFFF) or ((d >= $D800) and (d < $E000)) then exit(ErrValue);
   c := Trunc(d);
+  { the numbers that are set aside as not being characters }
+  if ((c >= $FDD0) and (c <= $FDEF)) or ((c and $FFFE) = $FFFE) then exit(NAValue);
   if c < $10000 then u := WideChar(c)
   else u := WideChar($D800 + (c - $10000) shr 10) + WideChar($DC00 + (c - $10000) and $3FF);
   Result := StrValue(UTF8Encode(u));
@@ -2323,7 +2325,7 @@ begin
   first := Trunc(v[3]);
   last := Trunc(v[4]);
   due := v[5] <> 0;
-  if (rate <= 0) or (n < 1) or (n > 100000) or (v[2] <= 0) or (first < 1) or (last < first) or (last > n) then exit(ErrValueOf(ecNum));
+  if ((v[5] <> 0) and (v[5] <> 1)) or (rate <= 0) or (n < 1) or (n > 100000) or (v[2] <= 0) or (first < 1) or (last < first) or (last > n) then exit(ErrValueOf(ecNum));
   pay := v[2] * rate / (1 - Power(1 + rate, -n));
   if due then pay := pay / (1 + rate);
   balance := v[2];
@@ -2398,8 +2400,78 @@ end;
 {$I uFnNew.inc}
 {$I uFnStat.inc}
 {$I uFnMatrix.inc}
+
+{ XLOOKUP(key; where to look; what to give; [if not found]; [match]; [search]) for one row or column, one value back.
+  match: 0 exact, -1 else the next smaller, 1 else the next larger; search: 1 from the start, -1 from the end }
+function FnXLookup(const a: TNodeArray; s: TCellSource): TValue;
+var
+  look, give: TTable;
+  key, bad: TValue;
+  d: Double;
+  match, dir, i, k, n, p, best: Integer;
+  binary: Boolean;
+  block: TBlock;
+begin
+  binary := False;
+  key := a[0].Eval(s);
+  if key.Kind in [vkErr, vkNA] then exit(key);
+  if not ReadTable(a[1], s, look) then exit(ErrValue);
+  if not ReadTable(a[2], s, give) then exit(ErrValue);
+  match := 0;
+  dir := 1;
+  if Length(a) > 4 then
+  begin
+    if not ArgNumber(a[4], s, d, bad) then exit(bad);
+    match := Trunc(d);
+  end;
+  if Length(a) > 5 then
+  begin
+    if not ArgNumber(a[5], s, d, bad) then exit(bad);
+    if d < 0 then dir := -1;
+    binary := Abs(d) = 2;
+  end;
+  { wildcards cannot be found by halving a sorted list }
+  if (match < -1) or (match > 2) or (binary and (match = 2)) or ((look.Rows <> 1) and (look.Cols <> 1)) then exit(ErrValue);
+  n := Length(look.V);
+  { what is given back may be several columns (or rows) wide: all of the one found }
+  if look.Cols = 1 then
+  begin
+    if give.Rows <> n then exit(ErrValue);
+  end
+  else if give.Cols <> n then exit(ErrValue);
+  p := -1;
+  best := -1;
+  for k := 0 to n - 1 do
+  begin
+    if dir > 0 then i := k else i := n - 1 - k;
+    if (match = 2) and (key.Kind = vkStr) then
+    begin
+      if (look.V[i].Kind = vkStr) and not look.V[i].IsEmpty and WildText(key.Str, look.V[i].Str) then begin p := i; break; end;
+      continue;
+    end;
+    if SameValue(look.V[i], key) then begin p := i; break; end;
+    if (match = 0) or (match = 2) or look.V[i].IsEmpty or (look.V[i].Kind <> key.Kind) then continue;
+    if (match < 0) and Less(look.V[i], key) and ((best < 0) or Less(look.V[best], look.V[i])) then best := i;
+    if (match > 0) and Less(key, look.V[i]) and ((best < 0) or Less(look.V[i], look.V[best])) then best := i;
+  end;
+  if p < 0 then p := best;
+  if p < 0 then
+  begin
+    if Length(a) > 3 then exit(a[3].Eval(s));
+    exit(NAValue);
+  end;
+  if look.Cols = 1 then SizeBlock(block, 1, give.Cols) else SizeBlock(block, give.Rows, 1);
+  for i := 0 to High(block.V) do
+  begin
+    if look.Cols = 1 then block.V[i] := give.V[p * give.Cols + i] else block.V[i] := give.V[i * give.Cols + p];
+    if block.V[i].IsEmpty then block.V[i] := NumValue(0);
+  end;
+  if Length(block.V) = 1 then Result := block.V[0] else Result := GiveBlock(s, block);
+end;
+
 {$I uFnBond.inc}
 {$I uFnLet.inc}
+{$I uFnEng.inc}
 {$I uFnComplex.inc}
 
 procedure RegisterExtras;
@@ -2550,6 +2622,25 @@ initialization
   RegisterOFFunc('SUMPRODUCT', 1, 255, @FnSumProduct);
   RegisterOFFunc('ARRAYFORMULA', 1, 5, @FnArrayFormula);
   RegisterOFFunc('SPILLFORMULA', 1, 5, @FnSpillFormula);
+  RegisterOFFunc('BESSELJ', 2, 2, @FnBesselJ);
+  RegisterOFFunc('BESSELY', 2, 2, @FnBesselY);
+  RegisterOFFunc('BESSELI', 2, 2, @FnBesselI);
+  RegisterOFFunc('BESSELK', 2, 2, @FnBesselK);
+  RegisterOFFunc('FORECAST.ETS', 3, 6, @FnEts);
+  RegisterOFFunc('FORECAST.ETS.CONFINT', 3, 7, @FnEtsConfint);
+  RegisterOFFunc('FORECAST.ETS.SEASONALITY', 2, 4, @FnEtsSeasonality);
+  RegisterOFFunc('FORECAST.ETS.STAT', 3, 6, @FnEtsStat);
+  RegisterOFFunc('ANCHORARRAY', 1, 1, @FnAnchorArray);
+  SetRefFunc('ANCHORARRAY', @RefAnchor);
+  RegisterOFFunc('LAMBDA', 1, 254, @FnLambda);
+  RegisterOFFunc('ISOMITTED', 1, 1, @FnIsOmitted, True);
+  RegisterOFFunc('MAP', 2, 254, @FnMap);
+  RegisterOFFunc('REDUCE', 3, 3, @FnReduce);
+  RegisterOFFunc('SCAN', 3, 3, @FnScan);
+  RegisterOFFunc('BYROW', 2, 2, @FnByRow);
+  RegisterOFFunc('BYCOL', 2, 2, @FnByCol);
+  RegisterOFFunc('MAKEARRAY', 3, 3, @FnMakeArray);
+  LambdaCall := @CallLambda;
   RegisterOFFunc('SUBTOTAL', 2, 255, @FnSubtotal);
   RegisterOFFunc('XLOOKUP', 3, 6, @FnXLookup);
   RegisterOFFunc('VLOOKUP', 3, 4, @FnVLookup);

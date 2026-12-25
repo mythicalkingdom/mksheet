@@ -24,7 +24,8 @@ unit uDates;
 interface
 
 const
-  MaxSerial = 73050;               { 31-Dec-2099 }
+  MaxSerial = 73050;               { 31-Dec-2099: the last day of the worksheet dialect }
+  ExcelMaxSerial = 2958465;        { 31-Dec-9999: the last day of an Excel workbook }
   Days1904 = 1462;                 { day 0 of a workbook counting from 1904 (1-Jan-1904) in the usual count }
 
 type
@@ -54,14 +55,29 @@ function DateToSerial1900(y, m, d: Integer): Integer;
 procedure ResetIntl;
 
 function SerialToDate(serial: Integer; out y, m, d: Integer): Boolean;
+function LastSerial: Integer;      { MaxSerial or ExcelMaxSerial, by the dialect in use }
+function LastYear: Integer;
 function DateToSerial(y, m, d: Integer): Integer;       { 0 when invalid }
 
 { kind 1..5 = date formats D1..D5, 6..9 = time formats D6..D9 }
 function FormatSerial(value: Double; kind: Integer): string;
 
+var
+  ExcelRange: function: Boolean = nil;     { set by the formulas: whether Excel's dates are wanted }
+
 implementation
 
 uses SysUtils;
+
+function LastSerial: Integer;
+begin
+  if Assigned(ExcelRange) and ExcelRange() then Result := ExcelMaxSerial else Result := MaxSerial;
+end;
+
+function LastYear: Integer;
+begin
+  if Assigned(ExcelRange) and ExcelRange() then Result := 9999 else Result := 2099;
+end;
 
 const
   MonthNames: array[1..12] of string =
@@ -74,11 +90,11 @@ var
 begin
   if DateShift > 0 then
   begin
-    Result := (serial >= 0) and (serial <= MaxSerial - Days1904);
+    Result := (serial >= 0) and (serial <= LastSerial - Days1904);
     serial := serial + Days1904;
   end
   else
-    Result := (serial >= 1) and (serial <= MaxSerial);
+    Result := (serial >= 1) and (serial <= LastSerial);
   y := 0; m := 0; d := 0;
   if not Result then exit;
   if serial = 60 then
@@ -113,10 +129,10 @@ var
 begin
   Result := 0;
   if (y = 1900) and (m = 2) and (d = 29) then exit(60);
-  if (y < 1900) or (y > 2099) or (m < 1) or (m > 12) or (d < 1) then exit;
+  if (y < 1900) or (y > LastYear) or (m < 1) or (m > 12) or (d < 1) then exit;
   if not TryEncodeDate(y, m, d, dt) then exit;
   Result := Trunc(dt);
-  if Result < 60 then Dec(Result);
+  if Result <= 60 then Dec(Result);       { (60 here is 28-Feb: the day numbered 60 is the 29th that never was) }
 end;
 
 function Two(n: Integer): string;

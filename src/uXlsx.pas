@@ -134,7 +134,7 @@ const
   { what lies between the corner of an Excel window and its first cell, in twentieths of a point }
   SplitHeadW = 390;
   SplitHeadH = 300;
-  NewerFunctions = ' LET TEXTSPLIT EXPAND WRAPROWS WRAPCOLS VALUETOTEXT ARRAYTOTEXT ENCODEURL MODE.MULT CEILING.PRECISE FLOOR.PRECISE ISO.CEILING SHEET SHEETS XMATCH TEXTBEFORE TEXTAFTER UNICODE UNICHAR COVARIANCE.P COVARIANCE.S FORECAST.LINEAR XLOOKUP IFS SWITCH IFNA MAXIFS MINIFS TEXTJOIN CONCAT DAYS ISOWEEKNUM STDEV.S STDEV.P VAR.S VAR.P ' +
+  NewerFunctions = ' FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT ANCHORARRAY LAMBDA ISOMITTED MAP REDUCE SCAN BYROW BYCOL MAKEARRAY LET TEXTSPLIT EXPAND WRAPROWS WRAPCOLS VALUETOTEXT ARRAYTOTEXT ENCODEURL MODE.MULT CEILING.PRECISE FLOOR.PRECISE ISO.CEILING SHEET SHEETS XMATCH TEXTBEFORE TEXTAFTER UNICODE UNICHAR COVARIANCE.P COVARIANCE.S FORECAST.LINEAR XLOOKUP IFS SWITCH IFNA MAXIFS MINIFS TEXTJOIN CONCAT DAYS ISOWEEKNUM STDEV.S STDEV.P VAR.S VAR.P ' +
     'PERCENTILE.INC QUARTILE.INC RANK.EQ RANK.AVG CEILING.MATH FLOOR.MATH AGGREGATE PERCENTILE.EXC QUARTILE.EXC MODE.SNGL ' +
     'NETWORKDAYS.INTL WORKDAY.INTL NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV CONFIDENCE.NORM PHI GAUSS SKEW.P BASE DECIMAL ARABIC ' +
     'BITAND BITOR BITXOR BITLSHIFT BITRSHIFT NUMBERVALUE ' +
@@ -281,6 +281,7 @@ var
   names: string;
   i, j, k, depth, arg, start: Integer;
   w: string;
+  lambda: Boolean;
 
   function WordAt(p: Integer; out w_: string): Integer;
   begin
@@ -307,9 +308,10 @@ begin
     else if f[i] in ['A'..'Z', 'a'..'z', '_'] then
     begin
       j := WordAt(i, w);
-      if (SameText(w, 'LET') or SameText(w, '_xlfn.LET')) and (j <= Length(f)) and (f[j] = '(') then
+      lambda := SameText(w, 'LAMBDA') or SameText(w, '_xlfn.LAMBDA');
+      if (lambda or SameText(w, 'LET') or SameText(w, '_xlfn.LET')) and (j <= Length(f)) and (f[j] = '(') then
       begin
-        { the 1st, 3rd, 5th ... arguments are names, but not the last }
+        { LET: the 1st, 3rd, 5th ... arguments are names, but not the last; LAMBDA: all but the last }
         depth := 0;
         arg := 0;
         start := j + 1;
@@ -321,7 +323,7 @@ begin
           else if f[k] in [')', '}', ']'] then Dec(depth);
           if (depth = 1) and (f[k] in [';', ',']) then
           begin
-            if not Odd(arg) then names := names + LowerCase(Trim(Copy(f, start, k - start))) + ' ';
+            if lambda or not Odd(arg) then names := names + LowerCase(Trim(Copy(f, start, k - start))) + ' ';
             Inc(arg);
             start := k + 1;
           end;
@@ -345,7 +347,9 @@ begin
     else if f[i] in ['A'..'Z', 'a'..'z', '_'] then
     begin
       j := WordAt(i, w);
-      if (Pos(' ' + LowerCase(w) + ' ', names) > 0) and not ((j <= Length(f)) and (f[j] in ['(', '!'])) then
+      { (a parameter that is called is marked too, unless a function has its name) }
+      if (Pos(' ' + LowerCase(w) + ' ', names) > 0) and not ((j <= Length(f)) and (f[j] = '!')) and
+         not ((j <= Length(f)) and (f[j] = '(') and (FindOFFunc(UpperCase(w)) >= 0)) then
         Result := Result + '_xlpm.';
       Result := Result + w;
       i := j;
@@ -357,10 +361,56 @@ begin
     end;
 end;
 
+{ A1# is ANCHORARRAY(A1) in a file: f is already in the file's way of writing (Sheet!A1) }
+function MarkSpillRefs(const f: string): string;
+var
+  i, start, n: Integer;
+  quoted: Char;
+begin
+  Result := f;
+  quoted := #0;
+  i := 1;
+  while i <= Length(Result) do
+  begin
+    if quoted <> #0 then
+    begin
+      if Result[i] = quoted then quoted := #0;
+    end
+    else if Result[i] in ['"', ''''] then quoted := Result[i]
+    else if (Result[i] = '#') and (i > 1) and (Result[i - 1] in ['0'..'9']) then
+    begin
+      start := i - 1;
+      while (start > 1) and (Result[start - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '$']) do Dec(start);
+      if (start > 2) and (Result[start - 1] = '!') then
+      begin
+        Dec(start, 2);
+        if Result[start] = '''' then
+        begin
+          Dec(start);
+          while (start > 1) and (Result[start] <> '''') do Dec(start);
+          while (start > 2) and (Result[start - 1] = '''') do
+          begin
+            Dec(start);
+            while (start > 1) and (Result[start - 1] <> '''') do Dec(start);
+            Dec(start);
+          end;
+        end
+        else
+          while (start > 1) and (Result[start - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', #128..#255]) do Dec(start);
+      end;
+      n := i - start;
+      Result := Copy(Result, 1, start - 1) + '_xlfn.ANCHORARRAY(' + Copy(Result, start, n) + ')' + Copy(Result, i + 1, MaxInt);
+      i := start + n + Length('_xlfn.ANCHORARRAY()') - 1;
+    end;
+    Inc(i);
+  end;
+end;
+
 function OpenToExcelFormula(const f: string): string;
 begin
   Result := Translate(f, True);
-  if Pos('LET(', UpperCase(f)) > 0 then Result := MarkLetNames(Result);
+  if (Pos('LET(', UpperCase(f)) > 0) or (Pos('LAMBDA(', UpperCase(f)) > 0) then Result := MarkLetNames(Result);
+  if Pos('#', Result) > 0 then Result := MarkSpillRefs(Result);
 end;
 
 function IsErrorName(const s: string): Boolean;
@@ -2711,6 +2761,21 @@ begin
 end;
 
 { the links of the workbook being read: their files, and the cells kept with them }
+procedure NoteLambdaNames(wdoc: TXMLDocument);
+var
+  list, x: TDOMNode;
+begin
+  list := Child(wdoc.DocumentElement, 'definedNames');
+  if list = nil then exit;
+  x := list.FirstChild;
+  while x <> nil do
+  begin
+    if (x.NodeType = ELEMENT_NODE) and (Pos('LAMBDA(', UpperCase(Copy(AllText(x), 1, 40))) > 0) then
+      NoteLambdaName(Attr(x, 'name'));
+    x := x.NextSibling;
+  end;
+end;
+
 procedure ReadExternals(book: TWorkbook; wdoc: TXMLDocument; sink: TZipSink; rels: TStringList; const fileName: string);
 var
   refs, n, eb, sd, rw, cl, x: TDOMNode;
@@ -3055,6 +3120,8 @@ begin
       xf := ReadStyles(sdoc, book.Styles);
       dxfs := ReadDxfs(sdoc);
     end;
+    { names defined by a LAMBDA are called like functions: the cells' formulas have to know them }
+    NoteLambdaNames(wdoc);
     for i := 0 to names.Count - 1 do
     begin
       if sink.Get(targets[i]) = nil then continue;

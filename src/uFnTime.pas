@@ -497,10 +497,17 @@ function FnDateValue(const a: TNodeArray; s: TCellSource): TValue;
 var
   t: string;
   bad: TValue;
-  n: Integer;
+  n, p: Integer;
+  f: Double;
 begin
   if not ArgString(a[0], s, t, bad) then exit(bad);
-  if not ParseDate(t, n) then exit(ErrValue);
+  if not ParseDate(t, n) then
+  begin
+    { a date with a time after it: the date counts }
+    p := Pos(' ', Trim(t));
+    if (p = 0) or not ParseTime(Copy(Trim(t), p + 1, MaxInt), f) or not ParseDate(Copy(Trim(t), 1, p - 1), n) then
+      exit(ErrValue);
+  end;
   Result := NumValue(n);
 end;
 

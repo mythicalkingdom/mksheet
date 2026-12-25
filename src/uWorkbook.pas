@@ -321,6 +321,8 @@ begin
     exit('A name has up to 64 letters, digits and underscores, starts with a letter, and is not a cell address');
   for i := 0 to Count - 1 do
     if Sheets[i].FindName(name, taken) then exit(UpperCase(name) + ' already names cells');
+  { a name for a LAMBDA is called like a function, from its own calculation too }
+  if SameText(Copy(typed, 1, 8), '=LAMBDA(') then NoteLambdaName(name);
   if not CompileFormula(typed, f, at) then exit('That formula cannot be read');
   giver := TSheetGiver.Create;
   try

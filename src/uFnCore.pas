@@ -22,7 +22,8 @@ interface
 
 implementation
 
-uses SysUtils, Math, uFormula, uSheet, uCharsets;
+uses {$IFDEF UNIX}cwstring,{$ENDIF}        { upper and lower case of every letter }
+  SysUtils, Math, uFormula, uSheet, uCharsets;
 
 { ------------------------------------------------------------------ helpers }
 
@@ -277,7 +278,7 @@ var
   bad: TValue;
 begin
   if not ArgString(a[0], s, t, bad) then exit(bad);
-  Result := StrValue(FromU(UpperCase(U(t))));
+  Result := StrValue(FromU(UnicodeUpperCase(U(t))));       { (accented and other letters too) }
 end;
 
 function FnLower(const a: TNodeArray; s: TCellSource): TValue;
@@ -286,13 +287,13 @@ var
   bad: TValue;
 begin
   if not ArgString(a[0], s, t, bad) then exit(bad);
-  Result := StrValue(FromU(LowerCase(U(t))));
+  Result := StrValue(FromU(UnicodeLowerCase(U(t))));
 end;
 
 function FnProper(const a: TNodeArray; s: TCellSource): TValue;
 var
   t: string;
-  w: UnicodeString;
+  w, up, low: UnicodeString;
   bad: TValue;
   i: Integer;
   startOfWord: Boolean;
@@ -302,14 +303,16 @@ begin
   startOfWord := True;
   for i := 1 to Length(w) do
   begin
-    if (w[i] < #128) and (Chr(Ord(w[i])) in ['A'..'Z', 'a'..'z']) then
+    { a letter is what has two cases; anything else starts a new word (a letter of a script without cases does not) }
+    up := UnicodeUpperCase(w[i]);
+    low := UnicodeLowerCase(w[i]);
+    if (up <> low) and (Length(up) = 1) and (Length(low) = 1) then
     begin
-      if startOfWord then w[i] := WideChar(Ord(w[i]) and $DF)
-      else w[i] := WideChar(Ord(w[i]) or $20);
+      if startOfWord then w[i] := up[1] else w[i] := low[1];
       startOfWord := False;
     end
     else
-      startOfWord := not (w[i] >= #128);           { anything but a letter starts a new word }
+      startOfWord := not (w[i] >= #$2E80);
   end;
   Result := StrValue(FromU(w));
 end;
@@ -343,15 +346,19 @@ end;
 { removes the non-printing characters }
 function FnClean(const a: TNodeArray; s: TCellSource): TValue;
 var
-  t, r: string;
+  t: string;
+  w, r: UnicodeString;
   bad: TValue;
   i: Integer;
 begin
   if not ArgString(a[0], s, t, bad) then exit(bad);
+  w := U(t);
   r := '';
-  for i := 1 to Length(t) do
-    if (t[i] >= ' ') and (t[i] <> #127) then r := r + t[i];
-  Result := StrValue(r);
+  { the control characters; Excel leaves DEL in, the worksheet dialect does not }
+  for i := 1 to Length(w) do
+    if (w[i] >= ' ') and ((w[i] < #$80) or (w[i] > #$9F)) and ((w[i] <> #127) or (FormulaDialect = fdOpen)) then
+      r := r + w[i];
+  Result := StrValue(FromU(r));
 end;
 
 function FnExact(const a: TNodeArray; s: TCellSource): TValue;

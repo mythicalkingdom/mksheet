@@ -536,7 +536,8 @@ var x: array[0..4] of Double; bad: TValue; k, n, hit, total: Double; i: Integer;
 begin
   if not Numbers_(a, s, x, bad) then exit(bad);
   k := Int(x[0]); n := Int(x[1]); hit := Int(x[2]); total := Int(x[3]);
-  if (k < 0) or (n < 0) or (hit < 0) or (total <= 0) or (n > total) or (hit > total) or (k > n) or (k > hit) then exit(NumErr);
+  if (k < 0) or (n < 0) or (hit < 0) or (total <= 0) or (n > total) or (hit > total) then exit(NumErr);
+  if (old or (x[4] = 0)) and ((k > n) or (k > hit)) then exit(NumValue(0));        { more than there are to draw }
   if old or (x[4] = 0) then exit(NumValue(HypMass(k, n, hit, total)));
   sum := 0;
   for i := 0 to Trunc(Min(k, 10000000)) do sum := sum + HypMass(i, n, hit, total);
@@ -699,19 +700,22 @@ end;
 
 { CHISQ.TEST(actual; expected) }
 function FnChiTest(const a: TNodeArray; s: TCellSource): TValue;
-var got, want: TTable; i, df: Integer; sum: Double;
+var got, want: TTable; i, df, pairs: Integer; sum: Double;
 begin
   if not ReadTable(a[0], s, got) or not ReadTable(a[1], s, want) then exit(ErrValue);
   if (got.Rows <> want.Rows) or (got.Cols <> want.Cols) then exit(NAValue);
   sum := 0;
+  pairs := 0;
   for i := 0 to High(got.V) do
   begin
+    if got.V[i].IsEmpty and want.V[i].IsEmpty then continue;
+    Inc(pairs);
     if (got.V[i].Kind <> vkNum) or (want.V[i].Kind <> vkNum) then exit(ErrValue);
     if want.V[i].Num = 0 then exit(ErrValueOf(ecDiv0));
     if want.V[i].Num < 0 then exit(NumErr);
     sum := sum + Sqr(got.V[i].Num - want.V[i].Num) / want.V[i].Num;
   end;
-  if (got.Rows = 1) or (got.Cols = 1) then df := Length(got.V) - 1
+  if (got.Rows = 1) or (got.Cols = 1) then df := pairs - 1
   else df := (got.Rows - 1) * (got.Cols - 1);
   if df < 1 then exit(NAValue);
   Result := NumValue(ChiRight(sum, df));
@@ -1147,7 +1151,7 @@ type
   end;
 
 const
-  UnitCount = 90;
+  UnitCount = 106;
   Units: array[0..UnitCount - 1] of TUnit = (
     { mass, grams }
     (Name: 'g'; Kind: 'm'; Size: 1; Metric: True), (Name: 'sg'; Kind: 'm'; Size: 14593.9029372064; Metric: False),
@@ -1164,6 +1168,7 @@ const
     (Name: 'pica'; Kind: 'd'; Size: 0.0254 / 6; Metric: False), (Name: 'ell'; Kind: 'd'; Size: 1.143; Metric: False),
     (Name: 'ly'; Kind: 'd'; Size: 9.4607304725808e15; Metric: True), (Name: 'parsec'; Kind: 'd'; Size: 3.08567758128155e16; Metric: True),
     (Name: 'survey_mi'; Kind: 'd'; Size: 1609.34721869444; Metric: False),
+    (Name: 'Picapt'; Kind: 'd'; Size: 0.0254 / 72; Metric: False),
     { time, seconds }
     (Name: 'yr'; Kind: 't'; Size: 31557600; Metric: False), (Name: 'day'; Kind: 't'; Size: 86400; Metric: False),
     (Name: 'd'; Kind: 't'; Size: 86400; Metric: False), (Name: 'hr'; Kind: 't'; Size: 3600; Metric: False),
@@ -1197,12 +1202,22 @@ const
     (Name: 'lt'; Kind: 'v'; Size: 1; Metric: True), (Name: 'm3'; Kind: 'v'; Size: 1000; Metric: True),
     (Name: 'ft3'; Kind: 'v'; Size: 28.316846592; Metric: False), (Name: 'in3'; Kind: 'v'; Size: 0.016387064; Metric: False),
     (Name: 'yd3'; Kind: 'v'; Size: 764.554857984; Metric: False), (Name: 'barrel'; Kind: 'v'; Size: 158.987294928; Metric: False),
+    (Name: 'uk_gal'; Kind: 'v'; Size: 4.54609; Metric: False), (Name: 'uk_qt'; Kind: 'v'; Size: 1.1365225; Metric: False),
+    (Name: 'tspm'; Kind: 'v'; Size: 0.005; Metric: False), (Name: 'bushel'; Kind: 'v'; Size: 35.23907016688; Metric: False),
+    (Name: 'regton'; Kind: 'v'; Size: 2831.6846592; Metric: False), (Name: 'GRT'; Kind: 'v'; Size: 2831.6846592; Metric: False),
+    (Name: 'MTON'; Kind: 'v'; Size: 1132.67386368; Metric: False),
     { area, square metres }
+    (Name: 'Morgen'; Kind: 'a'; Size: 2500; Metric: False),
     (Name: 'uk_acre'; Kind: 'a'; Size: 4046.8564224; Metric: False), (Name: 'us_acre'; Kind: 'a'; Size: 4046.87260987425; Metric: False),
     (Name: 'ha'; Kind: 'a'; Size: 10000; Metric: False), (Name: 'ar'; Kind: 'a'; Size: 100; Metric: True),
     (Name: 'm2'; Kind: 'a'; Size: 1; Metric: True), (Name: 'ft2'; Kind: 'a'; Size: 0.09290304; Metric: False),
     (Name: 'in2'; Kind: 'a'; Size: 0.00064516; Metric: False), (Name: 'mi2'; Kind: 'a'; Size: 2589988.110336; Metric: False),
     (Name: 'yd2'; Kind: 'a'; Size: 0.83612736; Metric: False),
+    { other spellings }
+    (Name: 'shweight'; Kind: 'm'; Size: 45359.237; Metric: False), (Name: 'lcwt'; Kind: 'm'; Size: 50802.34544; Metric: False),
+    (Name: 'hweight'; Kind: 'm'; Size: 50802.34544; Metric: False), (Name: 'brton'; Kind: 'm'; Size: 1016046.9088; Metric: False),
+    (Name: 'LTON'; Kind: 'm'; Size: 1016046.9088; Metric: False), (Name: 'hh'; Kind: 'e'; Size: 2684519.53769617; Metric: False),
+    (Name: 'h'; Kind: 'w'; Size: 745.699871582270; Metric: False),
     { information, bits }
     (Name: 'bit'; Kind: 'i'; Size: 1; Metric: True), (Name: 'byte'; Kind: 'i'; Size: 8; Metric: True),
     { speed, metres a second }
@@ -1225,12 +1240,24 @@ var
 begin
   Result := False;
   n := StringReplace(name, '^', '', []);
+  if n = 'pc' then n := 'parsec';
   for i := 0 to UnitCount - 1 do
     if Units[i].Name = n then
     begin
       kind := Units[i].Kind; size := Units[i].Size;
       exit(True);
     end;
+  { a length with 2 after it is an area, with 3 a volume (held in litres) }
+  if (Length(n) > 1) and (n[Length(n)] in ['2', '3']) then
+  begin
+    rest := Copy(n, 1, Length(n) - 1);
+    if (rest <> 'm') and FindUnit(rest, kind, size) and (kind = 'd') then
+    begin
+      if n[Length(n)] = '2' then begin kind := 'a'; size := size * size; end
+      else begin kind := 'v'; size := size * size * size * 1000; end;
+      exit(True);
+    end;
+  end;
   for i := 0 to High(Binary) do
     if Copy(n, 1, 2) = Binary[i] then
     begin

@@ -9,6 +9,7 @@ type
     P: Integer;
     Pool: TList;
     H: TParser;                  { the classic reader's pieces: cell addresses and numbers }
+    Locals: array of string;     { the names of the LET and LAMBDA being read, which may be called }
     procedure Fail(at: Integer);
     function New(n: TNode): TNode;
     procedure SkipWs;
@@ -21,6 +22,8 @@ type
     function ParsePow: TNode;
     function ParseUnary: TNode;
     function ParsePostfix: TNode;
+    function ParseArgs: TNodeArray;
+    function IsLocal(const name: string): Boolean;
     function ParsePrimary: TNode;
     function SpanAt(out first, last: Integer): Boolean;
     function LinesAt(out rg: TRangeNode; bracket: Boolean): Boolean;
@@ -30,6 +33,8 @@ type
     function ParseBracket: TNode;
     function TableName(start, bracket: Integer): TNode;
     function CallFunc(const name: string; start: Integer): TNode;
+    function MayJoin(node: TNode): Boolean;
+    function Anchored(node: TNode): TNode;
     function RefAt(out ref: TRefNode; bracket: Boolean): Boolean;
     function FuncNamed(const name: string): TFuncNode;
   public
@@ -190,11 +195,102 @@ begin
   Result := ParsePostfix;
 end;
 
+function TOParser.MayJoin(node: TNode): Boolean;
+begin
+  Result := (node is TRefNode) or (node is TRangeNode) or (node is TNameNode) or (node is TJoinNode) or
+    ((node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref));
+end;
+
+function TOParser.Anchored(node: TNode): TNode;
+var
+  f: TFuncNode;
+begin
+  f := FuncNamed('ANCHORARRAY');
+  if f = nil then Fail(P);
+  SetLength(f.Args, 1);
+  f.Args[0] := node;
+  Result := f;
+end;
+
+function TOParser.IsLocal(const name: string): Boolean;
+var
+  i: Integer;
+begin
+  for i := High(Locals) downto 0 do
+    if SameText(Locals[i], name) then exit(True);
+  Result := False;
+end;
+
+{ the arguments of a call, P just past the ( }
+function TOParser.ParseArgs: TNodeArray;
+var
+  arg: TNode;
+begin
+  Result := nil;
+  if Peek = ')' then
+  begin
+    Inc(P);
+    exit;
+  end;
+  repeat
+    if (Peek = ';') or (Peek = ',') or (Peek = ')') then
+    begin
+      arg := TOmittedNode.Create;
+      New(arg);
+    end
+    else
+      arg := ParseCmp;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := arg;
+    if (Peek = ';') or (Peek = ',') then
+      Inc(P)
+    else if Peek = ')' then
+    begin
+      Inc(P);
+      break;
+    end
+    else
+      Fail(P);
+  until False;
+end;
+
 function TOParser.ParsePostfix: TNode;
 var
   u: TUnaryNode;
+  join: TJoinNode;
+  call: TCallNode;
 begin
   Result := ParsePrimary;
+  repeat
+    { A1# : the block spilled from A1 (no space before the #) }
+    if (P <= Length(S)) and (S[P] = '#') and (Result is TRefNode) then
+    begin
+      Inc(P);
+      Result := Anchored(Result);
+    end
+    { a reference joined to another: A1:INDEX(A:A;5), INDEX(..):INDEX(..) }
+    else if (Peek = ':') and MayJoin(Result) then
+    begin
+      Inc(P);
+      join := TJoinNode.Create;
+      New(join);
+      join.Left := Result;
+      join.Right := ParsePrimary;
+      if not MayJoin(join.Right) then Fail(P);
+      Result := join;
+    end
+    { LAMBDA(x; x+1)(2) }
+    else if (Peek = '(') and ((Result is TCallNode) or (LambdaNode(Result) <> nil)) then
+    begin
+      call := TCallNode.Create;
+      New(call);
+      call.Target := Result;
+      Inc(P);
+      call.Args := ParseArgs;
+      Result := call;
+    end
+    else break;
+  until False;
   while Peek = '%' do
   begin
     Inc(P);
@@ -258,9 +354,25 @@ function TOParser.CallFunc(const name: string; start: Integer): TNode;
 var
   f: TFuncNode;
   arg: TNode;
+  call: TCallNode;
+  lambda, naming: Boolean;
+  held: Integer;
 begin
   f := FuncNamed(name);
-  if f = nil then Fail(start);
+  if f = nil then
+  begin
+    { not a function: a LAMBDA, when a name of that kind is known here }
+    if not (IsLocal(name) or LambdaNoted(name)) then Fail(start);
+    call := TCallNode.Create;
+    New(call);
+    call.Name := name;
+    Inc(P);
+    call.Args := ParseArgs;
+    exit(call);
+  end;
+  lambda := Funcs[f.Def].OFName = 'LAMBDA';
+  naming := lambda or (Funcs[f.Def].OFName = 'LET');
+  held := Length(Locals);
   { P is at the ( }
   Inc(P);
   if Peek = ')' then
@@ -277,7 +389,15 @@ begin
       SetLength(f.Args, Length(f.Args) + 1);
       f.Args[High(f.Args)] := arg;
       if (Peek = ';') or (Peek = ',') then
-        Inc(P)
+      begin
+        Inc(P);
+        { what LAMBDA and LET name may be called further on }
+        if naming and (arg is TNameNode) and (lambda or Odd(Length(f.Args))) then
+        begin
+          SetLength(Locals, Length(Locals) + 1);
+          Locals[High(Locals)] := TNameNode(arg).Name;
+        end;
+      end
       else if Peek = ')' then
       begin
         Inc(P);
@@ -286,6 +406,7 @@ begin
       else
         Fail(P);
     until False;
+  SetLength(Locals, held);
   if (Length(f.Args) < Funcs[f.Def].MinArgs) or (Length(f.Args) > Funcs[f.Def].MaxArgs) then Fail(start);
   Result := f;
 end;
@@ -490,8 +611,14 @@ begin
   begin
     if Peek = ':' then
     begin
+      q := P;
       Inc(P);
-      if not RefAt(ref2, False) then Fail(P);
+      { (not a second cell: a function that gives a reference, joined further out) }
+      if not RefAt(ref2, False) then
+      begin
+        P := q;
+        exit(ref);
+      end;
       if (ref2.Sheet <> 0) and (ref2.Sheet <> ref.Sheet) then Fail(start);
       ref2.Sheet := ref.Sheet;
       rg := TRangeNode.Create;

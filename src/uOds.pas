@@ -3487,6 +3487,20 @@ begin
   Result := (c > 0) and (r > 0) and (c <= MaxCol) and (r <= MaxRow);
 end;
 
+procedure NoteLambdaNames(list: TDOMNode);
+var
+  n: TDOMNode;
+begin
+  n := list.FirstChild;
+  while n <> nil do
+  begin
+    if (n.NodeType = ELEMENT_NODE) and (UTF8Encode(n.NodeName) = 'table:named-expression') and
+       (Pos('LAMBDA(', UpperCase(Copy(Attr(n, 'table:expression'), 1, 40))) > 0) then
+      NoteLambdaName(Attr(n, 'table:name'));
+    n := n.NextSibling;
+  end;
+end;
+
 procedure ReadNames(book: TWorkbook; owner: TSheet; list: TDOMNode);
 var
   n: TDOMNode;
@@ -4539,6 +4553,9 @@ begin
       if sh = nil then sh := book.Add('');
     end;
     book.AnyName := False;
+    { names defined by a LAMBDA are called like functions: the cells' formulas have to know them }
+    n := ss.FindNode('table:named-expressions');
+    if n <> nil then NoteLambdaNames(n);
     for i := 0 to tables.Count - 1 do
     begin
       row := 0;

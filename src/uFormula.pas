@@ -87,6 +87,8 @@ type
   TNameBind = record
     Name: string;
     Sheet, R1, C1, R2, C2: Integer;
+    Lambda: TObject;       { a name of LET or a parameter that stands for a LAMBDA: its node, else nil }
+    Omitted: Boolean;      { a parameter nothing was given for }
   end;
 
   TFormula = class;
@@ -96,6 +98,8 @@ type
     Binds: array of TNameBind;
     { how deep a name that stands for a formula is inside others }
     NameDepth: Integer;
+    { how many LAMBDAs are being worked out, one inside another }
+    CallDepth: Integer;
     { set to have the next function that gives a block hand all of it over, not one element }
     Capture, CapturedOk: Boolean;
     Captured: TArrayValues;
@@ -138,6 +142,10 @@ type
     { a name of LET first, then a defined one }
     function FindName(const name: string; out r1, c1, r2, c2: Integer): Boolean;
     function FromFormula(const name: string; out r1, c1, r2, c2: Integer): Boolean;
+    { the LAMBDA a name stands for (of LET, a parameter, or a defined name), or nil }
+    function LambdaNamed(const name: string): TObject;
+    { the size of the block spilled from (r, c) on the sheet being looked at; False when none starts there }
+    function SpillExtent(r, c: Integer; out rows, cols: Integer): Boolean; virtual;
     { where the sheet (0: the formula's own; or the one called name) stands, from 1, and how many there are }
     function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; virtual;
     { the formula a cell holds, '' when it holds none }
@@ -374,6 +382,15 @@ var
   { set once a spilling formula has been read: there is something to look for after a calculation }
   SpillSeen: Boolean;
 
+{ what node stands for, when it is a LAMBDA (written out or named): its node, and its parameters and calculation }
+function LambdaParts(node: TNode; src: TCellSource; out def: TObject; out parts: TNodeArray): Boolean;
+{ a name defined by a LAMBDA may be called like a function: the reader of formulas has to be told of it }
+procedure NoteLambdaName(const name: string);
+
+var
+  { works out a call of a LAMBDA (set by the functions) }
+  LambdaCall: function(const parts, args: TNodeArray; src: TCellSource): TValue = nil;
+
 { is the node a function whose result is a block of values }
 function GivesBlock(node: TNode): Boolean;
 
@@ -510,6 +527,30 @@ type
   public
     Rows, Cols: Integer;
     V: array of TValue;        { row by row }
+    function Eval(src: TCellSource): TValue; override;
+    function ToText: string; override;
+    function Mapped(m: TRefMapper): string; override;
+    procedure Emit(w: TRpnWriter); override;
+  end;
+
+  { a call of a LAMBDA: by name, or of the one written just before the arguments }
+  TCallNode = class(TNode)
+  public
+    Name: string;
+    Target: TNode;             { nil: by name }
+    Args: TNodeArray;
+    procedure Refs(c: TRefCollector); override;
+    function Eval(src: TCellSource): TValue; override;
+    function ToText: string; override;
+    function Mapped(m: TRefMapper): string; override;
+    procedure Emit(w: TRpnWriter); override;
+  end;
+
+  { two references joined into the block from the one to the other: A1:INDEX(A:A;5) }
+  TJoinNode = class(TNode)
+  public
+    Left, Right: TNode;
+    procedure Refs(c: TRefCollector); override;
     function Eval(src: TCellSource): TValue; override;
     function ToText: string; override;
     function Mapped(m: TRefMapper): string; override;
@@ -925,7 +966,7 @@ function HasArray(node: TNode): Boolean;
 var
   i: Integer;
 begin
-  if (node is TArrayNode) or GivesBlock(node) then exit(True);
+  if (node is TArrayNode) or (node is TCallNode) or GivesBlock(node) then exit(True);
   if node is TParenNode then exit(HasArray(TParenNode(node).Inner));
   if node is TUnaryNode then exit(HasArray(TUnaryNode(node).Operand));
   if node is TBinaryNode then exit(HasArray(TBinaryNode(node).Left) or HasArray(TBinaryNode(node).Right));
@@ -943,6 +984,11 @@ begin
   if Pos(' ' + ofName + ' ', ' MATCH XMATCH VLOOKUP HLOOKUP RANK RANK.EQ RANK.AVG ') > 0 then exit(i = 1);
   if ofName = 'XLOOKUP' then exit((i = 1) or (i = 2));
   if ofName = 'LOOKUP' then exit(i >= 1);
+  if (ofName = 'NETWORKDAYS') or (ofName = 'WORKDAY') then exit(i = 2);
+  { the history of a forecast is taken whole, the date asked about element by element }
+  if (ofName = 'FORECAST.ETS') or (ofName = 'FORECAST.ETS.CONFINT') then exit((i = 1) or (i = 2));
+  if (ofName = 'FORECAST.ETS.STAT') or (ofName = 'FORECAST.ETS.SEASONALITY') then exit(i <= 1);
+  if (ofName = 'NETWORKDAYS.INTL') or (ofName = 'WORKDAY.INTL') then exit(i = 3);
   Result := True;
 end;
 
@@ -1080,8 +1126,12 @@ begin
   end;
 
   if not (Numeric(l, x) and Numeric(r, y)) then exit(ErrValue);
-  if Op = '+' then z := x + y
-  else if Op = '-' then z := x - y
+  if (Op = '+') or (Op = '-') then
+  begin
+    if Op = '+' then z := x + y else z := x - y;
+    { what is left of two numbers that all but cancel is rounding, not a value: =0.1+0.2-0.3 is 0, as in Excel }
+    if (FormulaDialect = fdOpen) and (z <> 0) and (Abs(z) < Abs(x) * 3.5E-15) then z := 0;
+  end
   else if Op = '*' then z := x * y
   else if Op = '/' then
   begin
@@ -1192,7 +1242,8 @@ function GivesBlock(node: TNode): Boolean;
 begin
   Result := (node is TFuncNode) and (Pos(' ' + Funcs[TFuncNode(node).Def].OFName + ' ', ' SEQUENCE SORT SORTBY UNIQUE FILTER ' +
     'TRANSPOSE TEXTSPLIT VSTACK HSTACK TAKE DROP CHOOSECOLS CHOOSEROWS TOCOL TOROW MMULT MINVERSE MUNIT LINEST LOGEST ' +
-    'TREND GROWTH FREQUENCY MODE.MULT WRAPROWS WRAPCOLS EXPAND ') > 0);
+    'TREND GROWTH FREQUENCY MODE.MULT WRAPROWS WRAPCOLS EXPAND XLOOKUP ANCHORARRAY MAP REDUCE SCAN BYROW BYCOL ' +
+    'MAKEARRAY ') > 0);
 end;
 
 { functions that take a whole array, not one element of it }
@@ -1204,7 +1255,9 @@ const
     'AVERAGEIF SLOPE INTERCEPT CORREL PEARSON RSQ STEYX COVAR COVARIANCE.P COVARIANCE.S FORECAST FORECAST.LINEAR SUMX2MY2 SUMX2PY2 ' +
     'SUMXMY2 GEOMEAN HARMEAN AVEDEV DEVSQ TRIMMEAN MIRR ' +
     'Z.TEST ZTEST T.TEST TTEST F.TEST FTEST CHISQ.TEST CHITEST PERCENTRANK PERCENTRANK.INC PERCENTRANK.EXC PROB VARA VARPA ' +
-    'STDEVA STDEVPA MULTINOMIAL SERIESSUM FVSCHEDULE MODE.SNGL MODE.MULT GCD LCM KURT SKEW SKEW.P ';
+    'STDEVA STDEVPA MULTINOMIAL SERIESSUM FVSCHEDULE MODE.SNGL MODE.MULT GCD LCM KURT SKEW SKEW.P ' +
+    'NETWORKDAYS NETWORKDAYS.INTL WORKDAY WORKDAY.INTL QUARTILE.EXC PERCENTILE.EXC N ' +
+    'FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT ';
 begin
   Result := (ofName <> '') and (Pos(' ' + ofName + ' ', Names) > 0);
 end;
@@ -1352,6 +1405,8 @@ begin
   inArray := src.ArrayMode;
   written := False;
   Inc(src.Depth);
+  { LOOKUP works out an expression over ranges by itself, without being entered as an array }
+  if Funcs[Def].OFName = 'LOOKUP' then written := True;
   { ROWS and COLUMNS take an array written out too }
   if TakesArrays(Funcs[Def].OFName) or (Funcs[Def].OFName = 'ROWS') or (Funcs[Def].OFName = 'COLUMNS') then
     for i := 0 to High(Args) do
@@ -1366,7 +1421,7 @@ begin
       if not WholeArg(Funcs[Def].OFName, i) then continue;
       made := nil;
       if Args[i] is TArrayNode then made := ArrayRange(TArrayNode(Args[i]), src)
-      else if inArray or HasArray(Args[i]) then
+      else if inArray or HasArray(Args[i]) or (Funcs[Def].OFName = 'LOOKUP') then
       begin
         src.ArrayMode := True;
         made := Spread(Args[i], src);
@@ -1402,6 +1457,7 @@ const
     'RANK.EQ RANK.AVG CEILING FLOOR CEILING.MATH FLOOR.MATH XMATCH TEXTBEFORE TEXTAFTER AGGREGATE PERCENTILE.EXC ' +
     'QUARTILE.EXC MODE.SNGL NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV CONFIDENCE.NORM SKEW.P ' +
     'BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE BINOM.INV CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT ' +
+    'FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT ANCHORARRAY LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY ISOMITTED ' +
     'SORT SORTBY UNIQUE FILTER SEQUENCE VSTACK HSTACK TAKE DROP CHOOSECOLS CHOOSEROWS TOCOL TOROW LET TEXTSPLIT EXPAND WRAPROWS WRAPCOLS VALUETOTEXT ARRAYTOTEXT ENCODEURL MODE.MULT CEILING.PRECISE FLOOR.PRECISE ISO.CEILING ' +
     'CHISQ.TEST CONFIDENCE.T ERF.PRECISE ERFC.PRECISE EXPON.DIST F.DIST F.DIST.RT F.INV ' +
     'F.INV.RT F.TEST GAMMA.DIST GAMMA.INV GAMMALN.PRECISE HYPGEOM.DIST LOGNORM.DIST ' +
@@ -1415,6 +1471,9 @@ function TFuncNode.ToText: string;
 var
   i: Integer;
 begin
+  { the spilled block is written after its first cell: A1# }
+  if (FormulaDialect = fdOpen) and not FileForm and (Funcs[Def].OFName = 'ANCHORARRAY') and (Args[0] is TRefNode) then
+    exit(Args[0].ToText + '#');
   if (FormulaDialect = fdOpen) and (Funcs[Def].OFName <> '') then
   begin
     Result := Funcs[Def].OFName + '(';
@@ -1803,6 +1862,23 @@ begin
   Result := not IsCellAddress(s);
 end;
 
+{ the block that reaches from one reference to another: both on one sheet }
+function JoinedRange(j: TJoinNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
+var
+  a1, b1, a2, b2, sheet: Integer;
+begin
+  Result := False;
+  r1 := 0; c1 := 0; r2 := 0; c2 := 0;
+  if not RectOf(j.Left, src, r1, c1, r2, c2) then exit;
+  sheet := src.Active;
+  if not RectOf(j.Right, src, a1, b1, a2, b2) then exit;
+  if (sheet < 0) or (src.Active < 0) or ((src.Active <> 0) and (sheet <> 0) and (src.Active <> sheet)) then exit;
+  if src.Active = 0 then src.Active := sheet;
+  r1 := Min(r1, a1); c1 := Min(c1, b1);
+  r2 := Max(r2, a2); c2 := Max(c2, b2);
+  Result := True;
+end;
+
 { the rectangle an argument stands for, if it is a range or a multi-cell name }
 function RangeOf(node: TNode; src: TCellSource; out r1, c1, r2, c2: Integer): Boolean;
 begin
@@ -1818,7 +1894,9 @@ begin
   else if node is TNameNode then
     Result := src.FindName(TNameNode(node).Name, r1, c1, r2, c2)
   else if (node is TFuncNode) and Assigned(Funcs[TFuncNode(node).Def].Ref) then
-    Result := Funcs[TFuncNode(node).Def].Ref(TFuncNode(node).Args, src, r1, c1, r2, c2);
+    Result := Funcs[TFuncNode(node).Def].Ref(TFuncNode(node).Args, src, r1, c1, r2, c2)
+  else if node is TJoinNode then
+    Result := JoinedRange(TJoinNode(node), src, r1, c1, r2, c2);
 end;
 
 function IsCellRef(node: TNode): Boolean;
@@ -1857,6 +1935,176 @@ begin
     exit(True);
   end;
   Result := RangeOf(node, src, r1, c1, r2, c2);
+end;
+
+{ ------------------------------------------------------------------ calls and joined ranges }
+
+var
+  LambdaNames: TStringList = nil;
+
+procedure NoteLambdaName(const name: string);
+begin
+  if LambdaNames = nil then
+  begin
+    LambdaNames := TStringList.Create;
+    LambdaNames.Sorted := True;
+    LambdaNames.Duplicates := dupIgnore;
+    LambdaNames.CaseSensitive := False;
+  end;
+  LambdaNames.Add(name);
+end;
+
+function LambdaNoted(const name: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := (LambdaNames <> nil) and LambdaNames.Find(name, i);
+end;
+
+{ node itself, when it is a LAMBDA written out }
+function LambdaNode(node: TNode): TFuncNode;
+begin
+  while node is TParenNode do node := TParenNode(node).Inner;
+  if (node is TFuncNode) and (Funcs[TFuncNode(node).Def].OFName = 'LAMBDA') then Result := TFuncNode(node)
+  else Result := nil;
+end;
+
+function TCellSource.LambdaNamed(const name: string): TObject;
+var
+  i: Integer;
+  f: TFormula;
+begin
+  for i := High(Binds) downto 0 do
+    if SameText(Binds[i].Name, name) then exit(Binds[i].Lambda);
+  f := NamedFormula(name);
+  if f = nil then exit(nil);
+  Result := LambdaNode(f.FRoot);
+end;
+
+function TCellSource.SpillExtent(r, c: Integer; out rows, cols: Integer): Boolean;
+begin
+  rows := 0;
+  cols := 0;
+  Result := False;
+end;
+
+function LambdaParts(node: TNode; src: TCellSource; out def: TObject; out parts: TNodeArray): Boolean;
+begin
+  parts := nil;
+  if node is TNameNode then def := src.LambdaNamed(TNameNode(node).Name)
+  else def := LambdaNode(node);
+  Result := def <> nil;
+  if Result then parts := TFuncNode(def).Args;
+end;
+
+procedure TCallNode.Refs(c: TRefCollector);
+var
+  i: Integer;
+begin
+  if Target <> nil then Target.Refs(c) else c.AddName(Name);
+  for i := 0 to High(Args) do Args[i].Refs(c);
+end;
+
+function TCallNode.Eval(src: TCellSource): TValue;
+var
+  def: TObject;
+  parts: TNodeArray;
+  found: Boolean;
+begin
+  if Target <> nil then found := LambdaParts(Target, src, def, parts)
+  else
+  begin
+    def := src.LambdaNamed(Name);
+    found := def <> nil;
+    if found then parts := TFuncNode(def).Args;
+  end;
+  if not found or (LambdaCall = nil) then exit(ErrValueOf(ecName));
+  Result := LambdaCall(parts, Args, src);
+end;
+
+function CallText(const head: string; const args: array of string): string;
+var
+  i: Integer;
+begin
+  Result := head + '(';
+  for i := 0 to High(args) do
+  begin
+    if i > 0 then Result := Result + ';';
+    Result := Result + args[i];
+  end;
+  Result := Result + ')';
+end;
+
+function TCallNode.ToText: string;
+var
+  texts: array of string;
+  i: Integer;
+begin
+  SetLength(texts, Length(Args));
+  for i := 0 to High(Args) do texts[i] := Args[i].ToText;
+  if Target <> nil then Result := CallText(Target.ToText, texts) else Result := CallText(Name, texts);
+end;
+
+function TCallNode.Mapped(m: TRefMapper): string;
+var
+  texts: array of string;
+  i: Integer;
+begin
+  SetLength(texts, Length(Args));
+  for i := 0 to High(Args) do texts[i] := Args[i].Mapped(m);
+  if Target <> nil then Result := CallText(Target.Mapped(m), texts) else Result := CallText(Name, texts);
+end;
+
+procedure TCallNode.Emit(w: TRpnWriter);
+begin
+  raise Exception.Create('LAMBDA has no place in a worksheet file');
+end;
+
+procedure TJoinNode.Refs(c: TRefCollector);
+begin
+  c.AddVolatile;               { the cells between are not named }
+  Left.Refs(c);
+  Right.Refs(c);
+end;
+
+function TJoinNode.Eval(src: TCellSource): TValue;
+var
+  r1, c1, r2, c2, old: Integer;
+  cells: TRangeNode;
+begin
+  old := src.Active;
+  src.Active := 0;
+  if not JoinedRange(Self, src, r1, c1, r2, c2) then Result := ErrValueOf(ecRef)
+  else if (r1 = r2) and (c1 = c2) then Result := src.CellValue(r1, c1)
+  else if src.ArrayMode then
+  begin
+    cells := TRangeNode.Create;
+    cells.A := TRefNode.Create;
+    cells.B := TRefNode.Create;
+    cells.A.Sheet := src.Active; cells.B.Sheet := src.Active;
+    cells.A.Row := r1; cells.A.Col := c1; cells.B.Row := r2; cells.B.Col := c2;
+    Result := cells.Eval(src);
+    cells.A.Free;
+    cells.B.Free;
+    cells.Free;
+  end
+  else Result := ErrValue;
+  src.Active := old;
+end;
+
+function TJoinNode.ToText: string;
+begin
+  Result := Left.ToText + ':' + Right.ToText;
+end;
+
+function TJoinNode.Mapped(m: TRefMapper): string;
+begin
+  Result := Left.Mapped(m) + ':' + Right.Mapped(m);
+end;
+
+procedure TJoinNode.Emit(w: TRpnWriter);
+begin
+  raise Exception.Create('a joined range has no place in a worksheet file');
 end;
 
 { a number or truth value as the text & makes of it }
@@ -1998,7 +2246,7 @@ end;
 
 function TFormula.CanSpill: Boolean;
 begin
-  Result := GivesBlock(FRoot) or (((FRoot is TBinaryNode) or (FRoot is TUnaryNode) or (FRoot is TParenNode)) and HasArray(FRoot));
+  Result := GivesBlock(FRoot) or (FRoot is TCallNode) or (((FRoot is TBinaryNode) or (FRoot is TUnaryNode) or (FRoot is TParenNode)) and HasArray(FRoot));
 end;
 
 procedure TFormula.SpillSize(src: TCellSource; out rows, cols: Integer);
@@ -2088,7 +2336,7 @@ begin
   n := UpperCase(FuncName(Def));
   if Copy(n, 1, 3) = 'OF:' then Delete(n, 1, 3);
   if (n = 'NOW') or (n = 'TODAY') or (n = 'RAND') or (n = 'RANDBETWEEN') or (n = 'CELLPOINTER') or (n = 'CELL') or
-     (n = 'OFFSET') or (n = 'INDIRECT') or (n = 'SUBTOTAL') or (n = 'GETPIVOTDATA') then c.AddVolatile;   { hiding rows changes a subtotal }
+     (n = 'OFFSET') or (n = 'INDIRECT') or (n = 'ANCHORARRAY') or (n = 'SUBTOTAL') or (n = 'GETPIVOTDATA') then c.AddVolatile;   { hiding rows changes a subtotal }
   { OFFSET counts from its reference without reading it: the cell may well be its own, or one that depends on it }
   i := 0;
   if (n = 'OFFSET') and (Length(Args) > 0) and ((Args[0] is TRefNode) or (Args[0] is TRangeNode)) then i := 1;
@@ -2162,6 +2410,12 @@ function TFuncNode.Mapped(m: TRefMapper): string;
 var
   i: Integer;
 begin
+  if (FormulaDialect = fdOpen) and not FileForm and (Funcs[Def].OFName = 'ANCHORARRAY') and (Args[0] is TRefNode) then
+  begin
+    Result := Args[0].Mapped(m);
+    if Pos('#', Result) = 0 then Result := Result + '#';       { (a lost reference stays as it is) }
+    exit;
+  end;
   if (FormulaDialect = fdOpen) and (Funcs[Def].OFName <> '') then
   begin
     Result := Funcs[Def].OFName + '(';
@@ -2964,8 +3218,15 @@ begin
   end;
 end;
 
+{ Excel's dates go on to 9999; the worksheet dialect stops at 2099, as the original program did }
+function OpenDialect: Boolean;
+begin
+  Result := FormulaDialect = fdOpen;
+end;
+
 initialization
   DateIs1904 := @DirectoryDates;
+  ExcelRange := @OpenDialect;
   { divide-by-zero, overflow etc. must give ERR, not raise }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
 end.

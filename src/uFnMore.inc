@@ -57,7 +57,8 @@ begin
   begin
     v := a[i].Eval(s);
     if v.Kind in [vkErr, vkNA] then exit(v);
-    if SameValue(v, key) then exit(a[i + 1].Eval(s));
+    { (TRUE is not 1 here) }
+    if (v.IsBool = key.IsBool) and SameValue(v, key) then exit(a[i + 1].Eval(s));
     Inc(i, 2);
   end;
   if i = High(a) then Result := a[i].Eval(s) else Result := NAValue;
@@ -121,7 +122,9 @@ var
   bad: TValue;
   list: TStringList;
 begin
-  if not ArgString(a[0], s, sep, bad) then exit(bad);
+  sep := '';
+  if not IsOmitted(a[0]) then
+    if not ArgString(a[0], s, sep, bad) then exit(bad);
   if not ArgBool(a, 1, s, True, skip, bad) then exit(bad);
   list := TStringList.Create;
   try
@@ -195,6 +198,11 @@ begin
   Result := NumValue(d);
 end;
 
+const
+  Windows1252: array[128..159] of Word = ($20AC, 0, $201A, $0192, $201E, $2026, $2020, $2021, $02C6, $2030, $0160,
+    $2039, $0152, 0, $017D, 0, 0, $2018, $2019, $201C, $201D, $2022, $2013, $2014, $02DC, $2122, $0161, $203A, $0153, 0,
+    $017E, $0178);
+
 function FnChar(const a: TNodeArray; s: TCellSource): TValue;
 var
   d: Double;
@@ -204,7 +212,10 @@ begin
   if not ArgNumber(a[0], s, d, bad) then exit(bad);
   n := Trunc(d);
   if (n < 1) or (n > 255) then exit(ErrValue);
-  if n < 128 then Result := StrValue(Chr(n)) else Result := StrValue(UTF8Encode(WideString(WideChar(n))));
+  if n < 128 then exit(StrValue(Chr(n)));
+  { as Windows has them, which is what a workbook made there means: 128 to 159 are not the control characters }
+  if (FormulaDialect = fdOpen) and (n <= 159) and (Windows1252[n] <> 0) then n := Windows1252[n];
+  Result := StrValue(UTF8Encode(WideString(WideChar(n))));
 end;
 
 function FnCode(const a: TNodeArray; s: TCellSource): TValue;
@@ -212,10 +223,14 @@ var
   t: string;
   bad: TValue;
   w: WideString;
+  n: Integer;
 begin
   if not ArgString(a[0], s, t, bad) then exit(bad);
   w := UTF8Decode(t);
   if w = '' then exit(ErrValue);
+  if FormulaDialect = fdOpen then
+    for n := 128 to 159 do
+      if Windows1252[n] = Ord(w[1]) then exit(NumValue(n));
   Result := NumValue(Ord(w[1]));
 end;
 
@@ -559,12 +574,17 @@ function MonthsOn(serial, months: Integer; toEnd: Boolean): TValue;
 var
   y, m, d, n, r: Integer;
 begin
-  if not SerialToDate(serial, y, m, d) or (Abs(months) > 100000) then exit(ErrValueOf(ecNum));
+  { day 0 is the "0 January" 1900 an empty cell stands for }
+  if (serial = 0) and (DateShift = 0) then begin y := 1900; m := 1; d := 0; end
+  else if not SerialToDate(serial, y, m, d) then exit(ErrValueOf(ecNum));
+  if Abs(months) > 100000 then exit(ErrValueOf(ecNum));
   n := y * 12 + m - 1 + months;
   y := n div 12;
   m := n mod 12 + 1;
-  if (y < 1900) or (y > 2099) then exit(ErrValueOf(ecNum));
+  if (y < 1900) or (y > LastYear) then exit(ErrValueOf(ecNum));
   if toEnd or (d > LastDay(y, m)) then d := LastDay(y, m);
+  { counted from day 0, Excel's EOMONTH takes February 1900 to end on the 28th }
+  if (serial = 0) and (y = 1900) and (m = 2) then d := 28;
   r := DateToSerial(y, m, d);
   if r = 0 then exit(ErrValueOf(ecNum));
   Result := NumValue(r);
@@ -596,13 +616,33 @@ end;
 
 function HolidayList(const a: TNodeArray; i: Integer; s: TCellSource; list: TStrings; out bad: TValue): Boolean;
 var
-  v: TDoubles;
-  k: Integer;
+  r1, c1, r2, c2, r, c: Integer;
+
+  function Take(const v: TValue): Boolean;
+  var
+    n: Integer;
+    d: Double;
+  begin
+    Result := True;
+    if v.IsEmpty then exit;
+    if v.Kind = vkNum then list.Add(IntToStr(Trunc(v.Num)))
+    else if (v.Kind = vkStr) and ParseDate(v.Str, n) then list.Add(IntToStr(n))       { dates written as text count }
+    else if (v.Kind = vkStr) and TextNumber(v.Str, d) then list.Add(IntToStr(Trunc(d)))
+    else
+    begin
+      if v.Kind = vkNA then bad := NAValue else if v.Kind = vkErr then bad := v else bad := ErrValue;
+      Result := False;
+    end;
+  end;
+
 begin
   Result := True;
   if i > High(a) then exit;
-  if not Sorted(a, s, v, i, i) then begin bad := ErrValue; exit(False); end;
-  for k := 0 to High(v) do list.Add(IntToStr(Trunc(v[k])));
+  if not RectOf(a[i], s, r1, c1, r2, c2) then exit(Take(a[i].Eval(s)));
+  ClipLines(s, r1, c1, r2, c2);
+  for r := r1 to r2 do
+    for c := c1 to c2 do
+      if not Take(s.CellValue(r, c)) then exit(False);
 end;
 
 function IsWorkDay(serial: Integer; holidays: TStringList): Boolean;
@@ -730,6 +770,7 @@ var
 begin
   if not ArgDate(a[0], s, d, bad) then exit(bad);
   thursday := d - (DayOfWeekOf(d) + 6) mod 7 + 3;
+  if (thursday < 1) and (DateShift = 0) then exit(NumValue(52));      { the first days Excel counts are in 1899's week 52 }
   if not SerialToDate(thursday, y, m, day) then exit(ErrValueOf(ecNum));
   Result := NumValue((thursday - DateToSerial(y, 1, 1)) div 7 + 1);
 end;
@@ -939,15 +980,32 @@ var
   bad: TValue;
   acc: TCollectAcc;
   sub: TNodeArray;
-  i: Integer;
+  i, r1, c1, r2, c2, row, col: Integer;
+  v: TValue;
 begin
   if not ArgNumber(a[0], s, rate, bad) then exit(bad);
   if rate = -1 then exit(ErrValueOf(ecDiv0));
-  SetLength(sub, High(a));
-  for i := 1 to High(a) do sub[i - 1] := a[i];
+  SetLength(sub, 1);
   acc := TCollectAcc.Create;
   try
-    if not Gather(sub, s, acc) then exit(ErrValue);
+    { the payments follow each other along the rows of a block, not down its columns }
+    for i := 1 to High(a) do
+      if RectOf(a[i], s, r1, c1, r2, c2) then
+      begin
+        ClipLines(s, r1, c1, r2, c2);
+        for row := r1 to r2 do
+          for col := c1 to c2 do
+          begin
+            v := s.CellValue(row, col);
+            if v.Kind in [vkErr, vkNA] then exit(v);
+            if (v.Kind = vkNum) and not v.IsEmpty then acc.Add(v);
+          end;
+      end
+      else
+      begin
+        sub[0] := a[i];
+        if not Gather(sub, s, acc) then exit(ErrValue);
+      end;
     r := 0;
     for i := 0 to High(acc.Vals) do r := r + acc.Vals[i] / Power(1 + rate, i + 1);
     Result := Money(r);
@@ -1163,17 +1221,29 @@ var
 begin
   if not ArgNumber(a[0], s, row, bad) or not ArgNumber(a[1], s, col, bad) or not Opt(a, 2, s, 1, kind, bad) or
      not ArgBool(a, 3, s, True, a1, bad) then exit(bad);
-  if (row < 1) or (row > MaxRow) or (col < 1) or (col > MaxCol) or (kind < 1) or (kind > 4) or not a1 then exit(ErrValue);
-  letters := '';
-  n := Trunc(col);
-  while n > 0 do
+  if (kind < 1) or (kind > 4) then exit(ErrValue);
+  { R1C1: a part that is not fixed is a distance, which may be 0 or backwards, in square brackets }
+  if a1 and ((row < 1) or (col < 1)) then exit(ErrValue);
+  if not a1 and (((Trunc(kind) in [1, 2]) and (row < 1)) or ((Trunc(kind) in [1, 3]) and (col < 1))) then exit(ErrValue);
+  if (row > MaxRow) or (col > MaxCol) or (row < -MaxRow) or (col < -MaxCol) then exit(ErrValue);
+  if a1 then
   begin
-    letters := Chr(65 + (n - 1) mod 26) + letters;
-    n := (n - 1) div 26;
+    letters := '';
+    n := Trunc(col);
+    while n > 0 do
+    begin
+      letters := Chr(65 + (n - 1) mod 26) + letters;
+      n := (n - 1) div 26;
+    end;
+    if Trunc(kind) in [1, 3] then r := '$' + letters else r := letters;
+    if Trunc(kind) in [1, 2] then r := r + '$';
+    r := r + IntToStr(Trunc(row));
+  end
+  else
+  begin
+    if Trunc(kind) in [1, 2] then r := 'R' + IntToStr(Trunc(row)) else r := 'R[' + IntToStr(Trunc(row)) + ']';
+    if Trunc(kind) in [1, 3] then r := r + 'C' + IntToStr(Trunc(col)) else r := r + 'C[' + IntToStr(Trunc(col)) + ']';
   end;
-  if Trunc(kind) in [1, 3] then r := '$' + letters else r := letters;
-  if Trunc(kind) in [1, 2] then r := r + '$';
-  r := r + IntToStr(Trunc(row));
   if Length(a) > 4 then
   begin
     if not ArgString(a[4], s, sheet, bad) then exit(bad);

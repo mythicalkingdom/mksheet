@@ -112,6 +112,7 @@ type
     function NamedFormula(const name: string): TFormula; override;
     function CellInfo(const attr: string; r, c: Integer): TValue; override;
     function FormulaText(r, c: Integer): string; override;
+    function SpillExtent(r, c: Integer; out rows, cols: Integer): Boolean; override;
     function PivotData(r, c: Integer; const dataField: string; const fields, items: array of string): TValue; override;
     function SheetPosition(sheet: Integer; const name: string; out count: Integer): Integer; override;
     procedure PointerCell(out r, c: Integer); override;
@@ -315,6 +316,31 @@ begin
   if sh = nil then exit;
   cell := sh.Find(r, c);
   if (cell <> nil) and (cell.Formula <> nil) then Result := cell.Raw;
+end;
+
+function TCalcSource.SpillExtent(r, c: Integer; out rows, cols: Integer): Boolean;
+var
+  cell: TCell;
+  sh: TSheet;
+  row, col: Integer;
+  text, fileText: string;
+begin
+  rows := 1;
+  cols := 1;
+  Result := False;
+  if Active < 0 then exit;
+  sh := Cur;
+  if sh = nil then exit;
+  cell := sh.Find(r, c);
+  if (cell = nil) or (cell.Formula = nil) then exit;
+  { (an .ods file holds a spilled block as an array, so those count as well) }
+  if not cell.Formula.ArrayParts(rows, cols, row, col, text, fileText) then
+  begin
+    rows := 1; cols := 1;
+    exit(cell.Formula.CanSpill);                                  { (a block of one is held as it was typed) }
+  end;
+  if (row <> 0) or (col <> 0) then exit;
+  Result := (rows > 0) and (cols > 0);                                { (0: something is in its way) }
 end;
 
 function TCalcSource.CellInfo(const attr: string; r, c: Integer): TValue;
