@@ -106,7 +106,7 @@ begin
   end;
   { the buttons that run macros }
   buttons := sh.Layout.ButtonList;
-  if buttons <> nil then
+  if (buttons <> nil) or (ControlCount(sh) > 0) then
     Result := Result + '<v:shapetype id="_x0000_t201" coordsize="21600,21600" o:spt="201" path="m,l,21600r21600,l21600,xe">' +
       '<v:stroke joinstyle="miter"/><v:path shadowok="f" o:extrusionok="f" strokeok="f" fillok="f" o:connecttype="rect"/>' +
       '<o:lock v:ext="edit" shapetype="t"/></v:shapetype>';

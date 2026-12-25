@@ -40,7 +40,7 @@ function NumbersToSheets(book: TWorkbook; const s: string): string;
 
 implementation
 
-uses uSlicer, uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal, uOfficeCrypt, uControls;
+uses uSlicer, uPictures, uTable, uPageSetup, uArray, uSafeFile, DOM, XMLRead, XMLWrite, Zipper, zstream, Math, uLimits, uFormula, uStyles, uNumFmt, uDates, uChart, uCondFmt, uValidate, uEditOps, StrUtils, contnrs, uPivot, uFilter, uCellFmt, uExternal, uOfficeCrypt, uControls, md5;
 
 type
   TRelList = array of TKeptRel;
@@ -848,7 +848,7 @@ function FilterColumnXml(colId: Integer; const value: string): string; forward;
 function ReadFilterColumn(node: TDOMNode; out value: string): Boolean; forward;
 function HasPictures(sh: TSheet): Boolean; forward;
 function PicturesXml(sh: TSheet; next: Integer; var rels: string; var files: TRelList; var mediaCount: Integer;
-  exts: TStringList): string; forward;
+  exts, seen: TStringList): string; forward;
 function MediaType(const ext: string): string; forward;
 function PivotWritable(book: TWorkbook; const def: TPivotDef): Boolean; forward;
 type
@@ -864,6 +864,14 @@ function SlicerParts(book: TWorkbook; pivotIds: TStrings): TSlicerOut; forward;
 function HasSlicers(book: TWorkbook; sh: TSheet): Boolean; forward;
 procedure PivotXml(book: TWorkbook; const def: TPivotDef; cacheId: Integer; sliced: TStrings; extId: Integer; out cacheXml, tableXml: string); forward;
 function NotesVml(sh: TSheet; drawing: Integer): string; forward;
+function SharedMedia(const data: RawByteString; const ext: string; var files: TRelList; var mediaCount: Integer;
+  exts, seen: TStringList): string; forward;
+function ControlCount(sh: TSheet): Integer; forward;
+function HasOldDrawing(sh: TSheet): Boolean; forward;
+function OldDrawingNumber(book: TWorkbook; i: Integer): Integer; forward;
+function ControlsXml(sh: TSheet; block: Integer): string; forward;
+procedure WriteControls(sh: TSheet; block: Integer; var parts, mediaCount: Integer; exts, seen: TStringList;
+  var files: TRelList; var srels, vrels, vml, anchors, types: string); forward;
 
 function ScenariosXml(lay: TSheetLayout): string;
 var
@@ -915,7 +923,7 @@ end;
 
 function SheetXml(book: TWorkbook; sh: TSheet; strings, dxfs: TStringList; const sel: string): string;
 var
-  linkRels, newer, condExt: string;
+  linkRels, newer, condExt, controls: string;
   cells, extra: TList;
   lay: TSheetLayout;
   i, k, r, lastRow, c, mi: Integer;
@@ -1122,7 +1130,15 @@ begin
       rowsOut.WriteString('<row r="' + IntToStr(lastRow) + '"' + RowAttr(lastRow) + '>' + rowX + '</row>');
     end;
     body := rowsOut.DataString;
-    Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '">';
+    Result := '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'#10'<worksheet xmlns="' + NsMain + '" xmlns:r="' + NsRel + '"';
+    controls := '';
+    if ControlCount(sh) > 0 then
+    begin
+      controls := ControlsXml(sh, OldDrawingNumber(book, book.IndexOf(sh)));
+      Result := Result + ' xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"' +
+        ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"';
+    end;
+    Result := Result + '>';
     props := '';
     if lay.TabColor >= 0 then props := props + '<tabColor rgb="' + ArgbColor(lay.TabColor) + '"/>';
     if lay.SummaryAbove or lay.SummaryLeft then
@@ -1221,8 +1237,10 @@ begin
     linkRels := '';
     Result := Result + CondXml(sh, dxfs) + ValidationsXml(sh) + LinksXml(book, sh, linkRels) + PageXml(lay.Page) +
       BreaksXml('rowBreaks', lay.RowBreaks, 16383) + BreaksXml('colBreaks', lay.ColBreaks, 1048575) + lay.IgnoredXml;
-    if (lay.ChartCount > 0) or HasPictures(sh) or HasSlicers(book, sh) then Result := Result + '<drawing r:id="rId1"/>';
-    if (lay.NoteCount > 0) or (lay.ButtonList <> nil) then Result := Result + '<legacyDrawing r:id="rId3"/>';
+    if (lay.ChartCount > 0) or HasPictures(sh) or (ControlCount(sh) > 0) or HasSlicers(book, sh) then
+      Result := Result + '<drawing r:id="rId1"/>';
+    if HasOldDrawing(sh) then Result := Result + '<legacyDrawing r:id="rId3"/>';
+    Result := Result + controls;
     { sparklines and newer conditional formats share the list of extensions }
     newer := SparkXml(book, sh);
     condExt := CondExtXml(sh);
@@ -1372,8 +1390,10 @@ var
   strings, dxfs: TStringList;
   i, k, drawings, charts, notes, mediaCount: Integer;
   ct, wb, rels, ss, drels, dxml, pictures: string;
-  exts: TStringList;
+  exts, seenMedia: TStringList;
   files: TRelList;
+  vml, vrels, anchors: string;
+  controlParts: Integer = 0;
   withMacros: Boolean;
   pivots: Integer;
   pcaches, cx, tx: string;
@@ -1433,6 +1453,7 @@ begin
   strings := TTextTable.Create;
   dxfs := TStringList.Create;
   exts := TStringList.Create;
+  seenMedia := TStringList.Create;
   mediaCount := 0;
   withMacros := AsMacroFile and (book.Macros <> '');
   try
@@ -1597,9 +1618,17 @@ begin
       { the addresses of the sheet's links }
       LinksXml(book, book[i], drels);
       drels := drels + prels[i];
-      if (book[i].Layout.ChartCount > 0) or HasPictures(book[i]) or (slicers.Anchors[i] <> '') then drels := drels + RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
+      { the ActiveX controls, with shapes in both drawings }
+      files := nil;
+      vml := '';
+      vrels := '';
+      anchors := '';
+      if ControlCount(book[i]) > 0 then
+        WriteControls(book[i], OldDrawingNumber(book, i), controlParts, mediaCount, exts, seenMedia, files, drels, vrels, vml,
+          anchors, ct);
+      if (book[i].Layout.ChartCount > 0) or HasPictures(book[i]) or (ControlCount(book[i]) > 0) or (slicers.Anchors[i] <> '') then drels := drels + RelXml(1, RelDrawing, '../drawings/drawing' + IntToStr(drawings + 1) + '.xml');
       { notes and buttons share the old kind of drawing }
-      if (book[i].Layout.NoteCount > 0) or (book[i].Layout.ButtonList <> nil) then
+      if HasOldDrawing(book[i]) then
       begin
         Inc(notes);
         if book[i].Layout.NoteCount > 0 then
@@ -1608,19 +1637,31 @@ begin
           AddText('xl/comments' + IntToStr(notes) + '.xml', CommentsXml(book[i]));
           drels := drels + RelXml(2, RelComments, '../comments' + IntToStr(notes) + '.xml');
         end;
-        AddText('xl/drawings/vmlDrawing' + IntToStr(notes) + '.vml', NotesVml(book[i], notes));
+        dxml := NotesVml(book[i], notes);
+        if vml <> '' then
+        begin
+          if Pos('#_x0000_t75', vml) > 0 then
+            vml := '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" ' +
+              'filled="f" stroked="f"/>' + vml;
+          Insert(vml, dxml, Pos('</xml>', dxml));
+          AddText('xl/drawings/_rels/vmlDrawing' + IntToStr(notes) + '.vml.rels', RelsHead + vrels + '</Relationships>');
+        end;
+        AddText('xl/drawings/vmlDrawing' + IntToStr(notes) + '.vml', dxml);
         drels := drels + RelXml(3, RelVml, '../drawings/vmlDrawing' + IntToStr(notes) + '.vml');
       end;
       if drels <> '' then AddText('xl/worksheets/_rels/sheet' + IntToStr(i + 1) + '.xml.rels', RelsHead + drels + '</Relationships>');
-      if (book[i].Layout.ChartCount = 0) and not HasPictures(book[i]) and (slicers.Anchors[i] = '') then continue;
+      if (book[i].Layout.ChartCount = 0) and not HasPictures(book[i]) and (ControlCount(book[i]) = 0) and (slicers.Anchors[i] = '') then
+      begin
+        for k := 0 to High(files) do AddText(files[k].Target, files[k].Data);
+        continue;
+      end;
       Inc(drawings);
       ct := ct + '<Override PartName="/xl/drawings/drawing' + IntToStr(drawings) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
       drels := RelsHead;
-      files := nil;
-      pictures := PicturesXml(book[i], book[i].Layout.ChartCount + 1, drels, files, mediaCount, exts);
+      pictures := PicturesXml(book[i], book[i].Layout.ChartCount + 1, drels, files, mediaCount, exts, seenMedia);
       for k := 0 to High(files) do AddText(files[k].Target, files[k].Data);
       dxml := DrawingXml(book[i]);
-      Insert(pictures + slicers.Anchors[i], dxml, Pos('</xdr:wsDr>', dxml));
+      Insert(pictures + slicers.Anchors[i] + anchors, dxml, Pos('</xdr:wsDr>', dxml));
       AddText('xl/drawings/drawing' + IntToStr(drawings) + '.xml', dxml);
       for k := 0 to book[i].Layout.ChartCount - 1 do
       begin
@@ -1703,6 +1744,7 @@ begin
     strings.Free;
     dxfs.Free;
     exts.Free;
+    seenMedia.Free;
     z.Free;
   end;
 end;
@@ -2704,6 +2746,7 @@ end;
 {$I uXlsxChartRead.inc}
 
 {$I uXlsxKept.inc}
+{$I uXlsxActiveX.inc}
 {$I uXlsxTables.inc}
 {$I uXlsxSpark.inc}
 {$I uXlsxPivot.inc}
@@ -2735,7 +2778,8 @@ begin
     if Pos('objectType="' + kind + '"', text) > 0 then Result := True;
 end;
 
-procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil);
+procedure ReadLeftOut(wdoc: TXMLDocument; sink: TZipSink; doc: TXMLDocument; left: TStrings; media: TStringList = nil;
+  taken: TStringList = nil);
 var
   n: TDOMNode;
   k, j: Integer;
@@ -2753,7 +2797,11 @@ begin
     if sink.Names[k] = 'xl/vbaProject.bin' then LeftOut(left, 'macros (run one with Helpers, Run Macro; they are kept when saved as .xlsm)');
     { buttons are read and kept; other controls are not }
     if (Pos('xl/ctrlProps/', sink.Names[k]) = 1) and not IsButtonProp(sink.Get(sink.Names[k])) then
-      LeftOut(left, 'ActiveX and other controls');
+      LeftOut(left, 'controls of a kind that will be LOST if the workbook is saved');
+    { ActiveX controls that could not be taken along }
+    if (Pos('xl/activeX/', sink.Names[k]) = 1) and (Pos('_rels/', sink.Names[k]) = 0) and
+       SameText(ExtractFileExt(sink.Names[k]), '.xml') and ((taken = nil) or (taken.IndexOf(sink.Names[k]) < 0)) then
+      LeftOut(left, 'ActiveX controls that will be LOST if the workbook is saved');
     { kinds of things that are not read and not written again: better said than lost without a word }
     for j := 0 to High(Unkept) do
       if (Pos(Unkept[j].Part, sink.Names[k]) = 1) and (Pos('_rels/', sink.Names[k]) = 0) then LeftOut(left, Unkept[j].What);
@@ -2951,7 +2999,7 @@ var
   k_: Integer;
   runs_: string;
   srels: TRelList;
-  media: TStringList;
+  media, taken: TStringList;
   sink: TZipSink;
   uz: TUnZipper;
   wdoc, rdoc, sdoc, ssdoc, shdoc: TXMLDocument;
@@ -2988,6 +3036,7 @@ var
 
 begin
   media := TStringList.Create;
+  taken := TStringList.Create;
   if FormulaDialect <> fdOpen then raise Exception.Create('Excel files need the OpenFormula dialect');
   sink := TZipSink.Create;
   uz := TUnZipper.Create;
@@ -3144,11 +3193,12 @@ begin
         ReadPictures(book[i], sink, targets[i], shdoc, srels, media, leftOut);
         ReadComments(book[i], sink, targets[i]);
         ReadButtons(book[i], sink, targets[i]);
+        ReadControls(book[i], sink, targets[i], shdoc, srels, taken, media, leftOut);
       finally
         shdoc.Free;
       end;
     end;
-    ReadLeftOut(wdoc, sink, nil, leftOut, media);
+    ReadLeftOut(wdoc, sink, nil, leftOut, media, taken);
 
 
     if (unread > 0) and (leftOut <> nil) then
@@ -3169,6 +3219,7 @@ begin
     for i := 0 to names.Count - 1 do ReadSheetCharts(book, book[i], sink, targets[i]);
   finally
     media.Free;
+    taken.Free;
     sdoc.Free;
     ssdoc.Free;
     rdoc.Free;

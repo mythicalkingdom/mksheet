@@ -54,7 +54,7 @@ end;
 
 function IsPicture(const k: TKeptItem): Boolean;
 begin
-  Result := (not k.IsLink) and (ImageRel(k) >= 0) and (Pos(':pic', k.Xml) > 0);
+  Result := (not k.IsLink) and not k.Control and (ImageRel(k) >= 0) and (Pos(':pic', k.Xml) > 0);
 end;
 
 function PictureCount(lay: TSheetLayout): Integer;

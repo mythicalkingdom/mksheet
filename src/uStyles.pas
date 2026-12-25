@@ -110,6 +110,7 @@ type
     of cells, or a picture or shape anchored to cells.  It moves with rows and columns. }
   TKeptItem = record
     IsLink: Boolean;
+    Control: Boolean;                       { an ActiveX control (see uXlsxActiveX.inc for what its fields hold) }
     R1, C1, R2, C2: Integer;                { the cells of a link; the corner cells of a picture }
     Target, Location, Display, Tip: string; { a link: outside address, place in the workbook (sheets as numbers) }
     OneCell: Boolean;                       { a picture of a fixed size at R1, C1 }

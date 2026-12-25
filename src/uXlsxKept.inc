@@ -293,7 +293,7 @@ var
   i: Integer;
 begin
   Result := False;
-  for i := 0 to High(sh.Layout.Kept) do Result := Result or not sh.Layout.Kept[i].IsLink;
+  for i := 0 to High(sh.Layout.Kept) do Result := Result or not (sh.Layout.Kept[i].IsLink or sh.Layout.Kept[i].Control);
 end;
 
 { the links of a sheet; rels collects the outside addresses, numbered from rId10 }
@@ -331,7 +331,7 @@ end;
 { the anchors of a sheet's pictures for its drawing part; next: the first free rId.  The files are added to the package
   to files (Target the name in the package) and the drawing's relationships to rels }
 function PicturesXml(sh: TSheet; next: Integer; var rels: string; var files: TRelList; var mediaCount: Integer;
-  exts: TStringList): string;
+  exts, seen: TStringList): string;
 var
   i, j, p, q, id: Integer;
   k: TKeptItem;
@@ -349,7 +349,7 @@ begin
   for i := 0 to High(sh.Layout.Kept) do
   begin
     k := sh.Layout.Kept[i];
-    if k.IsLink then Continue;
+    if k.IsLink or k.Control then Continue;
     x := k.Xml;
     { new relationship ids, by way of marks so that an old one is not taken for a new one }
     for j := 0 to High(k.Rels) do
@@ -364,12 +364,7 @@ begin
       else
       begin
         ext := LowerCase(Copy(ExtractFileExt(k.Rels[j].Target), 2, MaxInt));
-        if exts.IndexOf(ext) < 0 then exts.Add(ext);
-        Inc(mediaCount);
-        name := 'image' + IntToStr(mediaCount) + '.' + ext;
-        SetLength(files, Length(files) + 1);
-        files[High(files)].Target := 'xl/media/' + name;
-        files[High(files)].Data := k.Rels[j].Data;
+        name := SharedMedia(k.Rels[j].Data, ext, files, mediaCount, exts, seen);
         rels := rels + '<Relationship Id="rId' + IntToStr(next) + '" Type="' + k.Rels[j].Kind + '" Target="../media/' + name + '"/>';
       end;
       Inc(next);
