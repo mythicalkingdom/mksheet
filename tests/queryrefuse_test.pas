@@ -95,9 +95,16 @@ const
 var
   i: Integer;
   res: TQueryResult;
+  made: Boolean;
 begin
-  Check(Outside('drop table if exists ' + Table) and Outside('create table ' + Table + '(i int)') and
-    Outside('insert into ' + Table + ' values (1)'), name + ': test data');
+  made := Outside('drop table if exists ' + Table) and Outside('create table ' + Table + '(i int)');
+  { a server's user may be allowed to read only, which leaves nothing to try the refusals on }
+  if not made and (dialect <> sdSqlite) and Outside('select 1') then
+  begin
+    WriteLn(name, ': this user cannot create a table, refusal tests skipped');
+    exit;
+  end;
+  Check(made and Outside('insert into ' + Table + ' values (1)'), name + ': test data');
   for i := 0 to High(Writing) do
   begin
     res := Run(Writing[i]);
