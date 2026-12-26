@@ -14,11 +14,11 @@
   You should have received a copy of the GNU General Public License
   along with this program.  If not, see <https://www.gnu.org/licenses/>. }
 
-{ A query on a MariaDB or MySQL server through the client library, which is loaded when first used.
+{ A query on a MariaDB or MySQL server, through mkdb.
 
   Only a statement that reads is sent (SELECT, WITH, VALUES, SHOW), one at a time, in a read-only session
   and transaction that is rolled back.  The library's way of sending parameters apart needs its internal
-  records, which differ between the two, so each value is written into the SQL in a form that cannot be
+  records, which differ between MariaDB and MySQL, so each value is written into the SQL in a form that cannot be
   anything but a value: a text as hexadecimal digits, a number from the number itself. }
 unit uQueryMy;
 {$mode objfpc}{$H+}
@@ -45,106 +45,7 @@ function MysqlSql(const sql: string; const values: TQueryValues): string;
 
 implementation
 
-uses SysUtils, dynlibs, {$IFDEF UNIX}BaseUnix,{$ELSE}WinSock,{$ENDIF} uCellHelper, uFormula, uSheet;
-
-type
-  PMysql = Pointer;
-  PRes = Pointer;
-  PRow = ^PAnsiChar;
-  PLongs = ^PtrUInt;
-  {$PACKRECORDS C}
-  { the start of MYSQL_FIELD, the same in both libraries }
-  PField = ^TField;
-  TField = record
-    Name, OrgName, Table, OrgTable, Db, Catalog, Def: PAnsiChar;
-    Length, MaxLength: PtrUInt;
-    NameLength, OrgNameLength, TableLength, OrgTableLength, DbLength, CatalogLength, DefLength: LongWord;
-    Flags, Decimals, Charset: LongWord;
-    Kind: LongInt;
-  end;
-  {$PACKRECORDS DEFAULT}
-
-var
-  Lib: TLibHandle = NilHandle;
-  mysql_init: function(h: PMysql): PMysql; cdecl;
-  mysql_options: function(h: PMysql; option: LongInt; arg: Pointer): LongInt; cdecl;
-  mysql_real_connect: function(h: PMysql; host, user, password, db: PAnsiChar; port: LongWord; socket: PAnsiChar; flags: PtrUInt): PMysql; cdecl;
-  mysql_errno: function(h: PMysql): LongWord; cdecl;
-  mysql_error: function(h: PMysql): PAnsiChar; cdecl;
-  mysql_close: procedure(h: PMysql); cdecl;
-  mysql_real_query: function(h: PMysql; q: PAnsiChar; len: PtrUInt): LongInt; cdecl;
-  mysql_send_query: function(h: PMysql; q: PAnsiChar; len: PtrUInt): LongInt; cdecl;
-  mysql_read_query_result: function(h: PMysql): ByteBool; cdecl;
-  mysql_ssl_set: function(h: PMysql; key, cert, ca, capath, cipher: PAnsiChar): ByteBool; cdecl;
-  mysql_get_socket: function(h: PMysql): PtrInt; cdecl;
-  mysql_get_ssl_cipher: function(h: PMysql): PAnsiChar; cdecl;
-  mysql_thread_id: function(h: PMysql): PtrUInt; cdecl;
-  mysql_use_result: function(h: PMysql): PRes; cdecl;
-  mysql_field_count: function(h: PMysql): LongWord; cdecl;
-  mysql_fetch_row: function(r: PRes): PRow; cdecl;
-  mysql_fetch_lengths: function(r: PRes): PLongs; cdecl;
-  mysql_fetch_field_direct: function(r: PRes; i: LongWord): PField; cdecl;
-  mysql_free_result: procedure(r: PRes); cdecl;
-
-const
-  OptConnectTimeout = 0;
-  OptCharset = 7;
-  OptLocalInfile = 8;
-  OptVerifyServerCert = 21;
-  AccessDenied = 1045;
-  AccessDeniedNoPassword = 1698;
-
-function LoadLib(out err: string): Boolean;
-var
-  missing: Boolean;
-
-  function P(const name: string): Pointer;
-  begin
-    Result := GetProcedureAddress(Lib, name);
-    if Result = nil then missing := True;
-  end;
-
-begin
-  err := '';
-  if Lib <> NilHandle then exit(True);
-  {$IFDEF WINDOWS}
-  Lib := LoadLibrary('libmariadb.dll');
-  {$ELSE}{$IFDEF DARWIN}
-  Lib := LoadLibrary('libmariadb.3.dylib');
-  {$ELSE}
-  Lib := LoadLibrary('libmariadb.so.3');      { also speaks to MySQL servers }
-  {$ENDIF}{$ENDIF}
-  missing := Lib = NilHandle;
-  if not missing then
-  begin
-    Pointer(mysql_init) := P('mysql_init');
-    Pointer(mysql_options) := P('mysql_options');
-    Pointer(mysql_real_connect) := P('mysql_real_connect');
-    Pointer(mysql_errno) := P('mysql_errno');
-    Pointer(mysql_error) := P('mysql_error');
-    Pointer(mysql_close) := P('mysql_close');
-    Pointer(mysql_real_query) := P('mysql_real_query');
-    Pointer(mysql_send_query) := P('mysql_send_query');
-    Pointer(mysql_read_query_result) := P('mysql_read_query_result');
-    Pointer(mysql_thread_id) := P('mysql_thread_id');
-    Pointer(mysql_use_result) := P('mysql_use_result');
-    Pointer(mysql_ssl_set) := P('mysql_ssl_set');
-    Pointer(mysql_get_socket) := P('mysql_get_socket');
-    Pointer(mysql_get_ssl_cipher) := P('mysql_get_ssl_cipher');
-    Pointer(mysql_field_count) := P('mysql_field_count');
-    Pointer(mysql_fetch_row) := P('mysql_fetch_row');
-    Pointer(mysql_fetch_lengths) := P('mysql_fetch_lengths');
-    Pointer(mysql_fetch_field_direct) := P('mysql_fetch_field_direct');
-    Pointer(mysql_free_result) := P('mysql_free_result');
-  end;
-  if missing then
-  begin
-    if Lib <> NilHandle then UnloadLibrary(Lib);
-    Lib := NilHandle;
-    err := 'The MariaDB client library (libmariadb) is not installed.';
-  end;
-  Result := not missing;
-end;
+uses SysUtils, uCellHelper, uFormula, uSheet, uDbTypes, uDbSession, uDbMy, uQueryDb;
 
 function MysqlSql(const sql: string; const values: TQueryValues): string;
 const
@@ -257,250 +158,121 @@ begin
   end;
 end;
 
-{ something to read on the socket within a hundredth of a second }
-function Readable(socket: PtrInt): Boolean;
-var
-{$IFDEF UNIX}
-  p: tpollfd;
-begin
-  p.fd := socket;
-  p.events := POLLIN;
-  p.revents := 0;
-  Result := FpPoll(@p, 1, 10) <> 0;
-end;
-{$ELSE}
-  fds: TFDSet;
-  t: TTimeVal;
-begin
-  FD_ZERO(fds);
-  FD_SET(socket, fds);
-  t.tv_sec := 0;
-  t.tv_usec := 10000;
-  Result := select(0, @fds, nil, nil, @t) <> 0;
-end;
-{$ENDIF}
-
-function Open(const server: TMyServer): PMysql;
-var
-  timeout, off, verify: LongWord;
-
-  function Z(const s: AnsiString): PAnsiChar;
-  begin
-    if s = '' then Result := nil else Result := PAnsiChar(s);
+type
+  TMyRun = class(TQueryRun)
+  protected
+    procedure Describe; override;
+    function Cell(const v: TDbValue; col: Integer): THelperValue; override;
   end;
 
+procedure TMyRun.Describe;
+var
+  i: Integer;
 begin
-  Result := mysql_init(nil);
-  timeout := 10;
-  off := 0;
-  mysql_options(Result, OptConnectTimeout, @timeout);
-  mysql_options(Result, OptCharset, PAnsiChar('utf8mb4'));
-  mysql_options(Result, OptLocalInfile, @off);      { a server must not be able to ask for our files }
-  if (server.SslMode = 'require') or (server.SslMode = 'verify-full') then
-    mysql_ssl_set(Result, nil, nil, nil, nil, nil);
-  if server.SslMode <> '' then
-  begin
-    verify := Ord(server.SslMode = 'verify-full');
-    mysql_options(Result, OptVerifyServerCert, @verify);
+  for i := 0 to High(FCols) do
+    case FCols[i].Kind of
+      dkDate: FResult.ColFormats[i] := 'YYYY-MM-DD';
+      dkTimestamp, dkTimestampTz: FResult.ColFormats[i] := 'YYYY-MM-DD HH:MM:SS';
+    end;
+end;
+
+function TMyRun.Cell(const v: TDbValue; col: Integer): THelperValue;
+var
+  s: string;
+  d: Double;
+  code: Integer;
+  hasTime: Boolean;
+begin
+  Result := Default(THelperValue);
+  s := v.Text;
+  Result.Kind := hvText;
+  Result.Text := s;
+  case v.Kind of
+    dkBool:                                     { BOOLEAN is TINYINT(1); a single bit too }
+      begin
+        Result.Kind := hvBool;
+        Result.Num := Ord(s <> '0');
+      end;
+    dkInteger, dkDecimal, dkFloat:
+      begin
+        Val(s, d, code);
+        if (code = 0) and (Digits(s) <= 17) and ((Digits(s) <= 15) or (v.Kind = dkFloat)) then
+        begin
+          Result.Kind := hvNumber;
+          Result.Num := d;
+        end;
+      end;
+    dkDate:
+      if DateNumber(s, d, hasTime) then
+      begin
+        Result.Kind := hvNumber;
+        Result.Num := d;
+      end;
+    dkTimestamp, dkTimestampTz:
+      if DateNumber(Copy(s, 1, 19), d, hasTime) then
+      begin
+        Result.Kind := hvNumber;
+        Result.Num := d;
+      end;
+    { mkdb gives bits as noughts and ones, one for each }
+    dkBits: Result.Text := '(binary, ' + IntToStr((Length(s) + 7) div 8) + ' bytes)';
+    dkBinary: Result.Text := '(binary, ' + IntToStr(Length(s)) + ' bytes)';
   end;
-  { no flags: in particular not the one for several statements }
-  if mysql_real_connect(Result, Z(server.Host), Z(server.User), Z(server.Password), Z(server.Database),
-    server.Port, nil, 0) = nil then exit;
 end;
 
 function RunMysql(const server: TMyServer; const sql: string; const values: TQueryValues; limit: Integer;
   cancel: TCancelCheck; out needPassword: Boolean): TQueryResult;
+const
+  OnlyReading = 'Only queries that read (SELECT) can be run.';
 var
-  h: PMysql;
-  res: PRes;
-  row: PRow;
-  lens: PLongs;
-  f: array of PField;
-  stopped, over: Boolean;
-  text: AnsiString;
+  session: TMySession;
+  run: TMyRun;
+  conn: TDbConn;
   word: string;
-  n, cols, j: Integer;
-  one: THelperRow;
-
-  function Problem: string;
-  begin
-    Result := Trim(StrPas(mysql_error(h)));
-  end;
-
-  function Exec(const q: AnsiString): Boolean;
-  begin
-    Result := mysql_real_query(h, PAnsiChar(q), Length(q)) = 0;
-  end;
-
-  { stops the running statement, over a connection of its own }
-  procedure Kill;
-  var
-    other: PMysql;
-    q: AnsiString;
-  begin
-    other := Open(server);
-    if mysql_errno(other) = 0 then
-    begin
-      q := 'KILL QUERY ' + IntToStr(mysql_thread_id(h));
-      mysql_real_query(other, PAnsiChar(q), Length(q));
-    end;
-    mysql_close(other);
-  end;
-
-  procedure Ask;
-  begin
-    if not stopped and Assigned(cancel) and cancel() then
-    begin
-      stopped := True;
-      Kill;
-    end;
-  end;
-
-  function Value(j: Integer): THelperValue;
-  var
-    s: string;
-    d: Double;
-    code: Integer;
-    hasTime: Boolean;
-  begin
-    Result := Default(THelperValue);
-    if row[j] = nil then exit;
-    SetString(s, row[j], lens[j]);
-    Result.Kind := hvText;
-    Result.Text := s;
-    case f[j]^.Kind of
-      0, 1, 2, 3, 4, 5, 8, 9, 13, 246:        { decimals, integers, floats, year }
-        if (f[j]^.Kind = 1) and (f[j]^.Length = 1) then
-        begin
-          Result.Kind := hvBool;              { BOOLEAN is TINYINT(1) }
-          Result.Num := Ord(s <> '0');
-        end
-        else
-        begin
-          Val(s, d, code);
-          if (code = 0) and (Digits(s) <= 17) and ((Digits(s) <= 15) or (f[j]^.Kind in [4, 5])) then
-          begin
-            Result.Kind := hvNumber;
-            Result.Num := d;
-          end;
-        end;
-      10, 14:                                 { date }
-        if DateNumber(s, d, hasTime) then
-        begin
-          Result.Kind := hvNumber;
-          Result.Num := d;
-        end;
-      7, 12:                                  { timestamp, datetime }
-        if DateNumber(Copy(s, 1, 19), d, hasTime) then
-        begin
-          Result.Kind := hvNumber;
-          Result.Num := d;
-        end;
-      16:                                     { bits }
-        if f[j]^.Length = 1 then
-        begin
-          Result.Kind := hvBool;
-          Result.Num := Ord((s <> '') and (s[1] <> #0));
-        end
-        else Result.Text := '(binary, ' + IntToStr(Length(s)) + ' bytes)';
-      249..254:                               { texts and blobs: character set 63 is bytes }
-        if f[j]^.Charset = 63 then Result.Text := '(binary, ' + IntToStr(Length(s)) + ' bytes)';
-    end;
-  end;
-
 begin
   Result := Default(TQueryResult);
   needPassword := False;
-  if not LoadLib(Result.Error) then exit;
   word := FirstWord(sql);
   if not ((word = 'select') or (word = 'with') or (word = 'values') or (word = 'show')) or WritesFile(sql) then
   begin
-    Result.Error := 'Only queries that read (SELECT) can be run.';
+    Result.Error := OnlyReading;
     exit;
   end;
-  h := Open(server);
-  res := nil;
+  session := TMySession.Create;
+  run := TMyRun.Create(session, limit, cancel);
   try
-    if mysql_errno(h) <> 0 then
-    begin
-      needPassword := (mysql_errno(h) = AccessDenied) or (mysql_errno(h) = AccessDeniedNoPassword);
-      Result.Error := Problem;
-      exit;
-    end;
-    if ((server.SslMode = 'require') or (server.SslMode = 'verify-full')) and
-       (mysql_get_ssl_cipher(h) = nil) then
-    begin
-      Result.Error := 'The connection asks for encryption, which this server does not give.';
-      exit;
-    end;
-    { the quoting rules the SQL was read with, and nothing that writes }
-    if not (Exec('SET SESSION sql_mode = REPLACE(REPLACE(@@sql_mode, ''NO_BACKSLASH_ESCAPES'', ''''), ''ANSI_QUOTES'', '''')') and
-       Exec('SET SESSION TRANSACTION READ ONLY') and Exec('START TRANSACTION READ ONLY')) then
-    begin
-      Result.Error := Problem;
-      exit;
-    end;
-    text := MysqlSql(sql, values);
-    stopped := False;
-    over := False;
-    if mysql_send_query(h, PAnsiChar(text), Length(text)) <> 0 then begin Result.Error := Problem; exit; end;
-    while not Readable(mysql_get_socket(h)) do Ask;
-    if mysql_read_query_result(h) then
-    begin
-      if not stopped then Result.Error := Problem;
-      Result.Cancelled := stopped;
-      exit;
-    end;
-    res := mysql_use_result(h);
-    if res = nil then
-    begin
-      if mysql_field_count(h) = 0 then Result.Error := 'Only queries that read (SELECT) can be run.'
-      else Result.Error := Problem;
-      exit;
-    end;
-    cols := mysql_field_count(h);
-    SetLength(f, cols);
-    SetLength(Result.Columns, cols);
-    SetLength(Result.ColFormats, cols);
-    for j := 0 to cols - 1 do
-    begin
-      f[j] := mysql_fetch_field_direct(res, j);
-      Result.Columns[j] := StrPas(f[j]^.Name);
-      if f[j]^.Kind in [10, 14] then Result.ColFormats[j] := 'YYYY-MM-DD';
-      if f[j]^.Kind in [7, 12] then Result.ColFormats[j] := 'YYYY-MM-DD HH:MM:SS';
-    end;
-    n := 0;
-    repeat
-      row := mysql_fetch_row(res);
-      if row = nil then break;
-      if over or stopped then continue;           { the rest has to be read before the connection is free }
-      if n >= limit then
+    try
+      conn := Default(TDbConn);
+      conn.Kind := skMysql;
+      conn.Host := server.Host;
+      conn.Port := server.Port;
+      conn.Database := server.Database;
+      conn.User := server.User;
+      conn.SslMode := server.SslMode;
+      session.Connect(conn, server.Password, True);    { a read-only session, one statement at a time }
+      session.BeginRead;
+      run.Run(MysqlSql(sql, values), nil);
+      Result := run.Outcome;
+      if not Result.Cancelled then
+        if Length(Result.Columns) = 0 then Result.Error := OnlyReading
+        else Result.Ok := True;
+    except
+      on E: EDbError do
       begin
-        over := True;
-        Result.Truncated := True;
-        Kill;
-        continue;
+        { the server refused the login }
+        needPassword := not session.Connected and ((E.Code = '1045') or (E.Code = '1698'));
+        Result := run.Outcome;
+        if not Result.Cancelled then Result.Error := E.Message;
       end;
-      lens := mysql_fetch_lengths(res);
-      SetLength(one, 0);
-      SetLength(one, cols);
-      for j := 0 to cols - 1 do one[j] := Value(j);
-      if n >= Length(Result.Rows) then SetLength(Result.Rows, n * 2 + 64);
-      Result.Rows[n] := one;
-      Inc(n);
-      if n mod 200 = 0 then Ask;
-    until False;
-    SetLength(Result.Rows, n);
-    Result.Cancelled := stopped;
-    if not stopped then
-    begin
-      if (mysql_errno(h) <> 0) and not over then Result.Error := Problem
-      else Result.Ok := True;
     end;
+    if session.Connected then
+      try
+        session.Rollback;
+      except
+        on EDbError do ;
+      end;
   finally
-    if res <> nil then mysql_free_result(res);
-    if mysql_errno(h) = 0 then Exec('ROLLBACK');
-    mysql_close(h);
+    run.Free;
   end;
 end;
 
