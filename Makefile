@@ -1,10 +1,12 @@
 # mksheet - the spreadsheet layer of the MK programs (Free Pascal, no GUI, no terminal)
 #   make test    build and run the unit tests (tests/*_test.pas) and the corpus test
 #   make clean
+# mkdb (the database connections) is a git submodule (MKDB=../mkdb for a sibling checkout).
 # The corpus test reads real .WK1 / .WKS files from private-samples/ or from the folder SAMPLES= (it is skipped when there is none).
 FPC   = fpc
-FLAGS = -Mobjfpc -Sh -O2 -Fusrc -FEbuild -FUbuild
-SRCS  = $(wildcard src/*.pas) $(wildcard src/*.inc)
+MKDB ?= mkdb
+FLAGS = -Mobjfpc -Sh -O2 -Fusrc -Fu$(MKDB)/src -FEbuild -FUbuild
+SRCS  = $(wildcard src/*.pas) $(wildcard src/*.inc) $(wildcard $(MKDB)/src/*.pas)
 TESTS = $(filter-out build/corpus_test,$(patsubst tests/%.pas,build/%,$(wildcard tests/*_test.pas)))
 
 all: test

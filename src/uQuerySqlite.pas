@@ -30,71 +30,29 @@ function RunSqlite(const fileName, sql: string; const values: TQueryValues; limi
 
 implementation
 
-uses SysUtils, ctypes, sqlite3dyn, uCellHelper;
-
-var
-  Loaded: Boolean = False;
-
-function LoadLib(out err: string): Boolean;
-begin
-  err := '';
-  if not Loaded then
-    try
-      {$IFDEF UNIX}
-      InitializeSqlite('libsqlite3.so.0');
-      {$ELSE}
-      InitializeSqlite;
-      {$ENDIF}
-      Loaded := Assigned(sqlite3_open_v2);
-    except
-      on E: Exception do err := E.Message;
-    end;
-  Result := Loaded;
-  if not Result then err := 'The SQLite library is not installed. ' + err;
-end;
-
-function Allow(user: pointer; code: cint; s1, s2, s3, s4: PAnsiChar): cint; cdecl;
-begin
-  case code of
-    SQLITE_SELECT, SQLITE_READ, SQLITE_FUNCTION, SQLITE_RECURSIVE: Result := SQLITE_OK;
-  else
-    Result := SQLITE_DENY;
-  end;
-end;
+uses SysUtils, uCellHelper, uDbTypes, uDbSession, uDbLite, uQueryDb;
 
 type
-  TCancelBox = record
-    Check: TCancelCheck;
-    Stopped: Boolean;
+  TLiteRun = class(TQueryRun)
+  protected
+    function Cell(const v: TDbValue; col: Integer): THelperValue; override;
   end;
-  PCancelBox = ^TCancelBox;
 
-function Progress(user: pointer): cint; cdecl;
-var
-  box: PCancelBox;
-begin
-  box := PCancelBox(user);
-  if Assigned(box^.Check) and box^.Check() then box^.Stopped := True;
-  Result := Ord(box^.Stopped);
-end;
-
-function ColumnValue(st: psqlite3_stmt; i: Integer): THelperValue;
+function TLiteRun.Cell(const v: TDbValue; col: Integer): THelperValue;
 var
   n: Int64;
-  s: string;
-  p: PAnsiChar;
+  point: TFormatSettings;
 begin
   Result := Default(THelperValue);
-  case sqlite3_column_type(st, i) of
-    SQLITE_NULL: ;
-    SQLITE_INTEGER:
+  case v.Kind of
+    dkInteger, dkBool:
       begin
-        n := sqlite3_column_int64(st, i);
+        n := StrToInt64(v.Text);
         { more digits than a cell's number holds: keep them as text }
         if (n > 999999999999999) or (n < -999999999999999) then
         begin
           Result.Kind := hvText;
-          Result.Text := IntToStr(n);
+          Result.Text := v.Text;
         end
         else
         begin
@@ -102,111 +60,83 @@ begin
           Result.Num := n;
         end;
       end;
-    SQLITE_FLOAT:
+    dkFloat:
       begin
+        point := DefaultFormatSettings;
+        point.DecimalSeparator := '.';
         Result.Kind := hvNumber;
-        Result.Num := sqlite3_column_double(st, i);
+        Result.Num := StrToFloat(v.Text, point);
       end;
-    SQLITE_BLOB:
+    dkBinary:
       begin
         Result.Kind := hvText;
-        Result.Text := '(binary, ' + IntToStr(sqlite3_column_bytes(st, i)) + ' bytes)';
+        Result.Text := '(binary, ' + IntToStr(Length(v.Text)) + ' bytes)';
       end;
   else
     begin
-      p := PAnsiChar(sqlite3_column_text(st, i));
-      SetString(s, p, sqlite3_column_bytes(st, i));
       Result.Kind := hvText;
-      Result.Text := s;
+      Result.Text := v.Text;
     end;
+  end;
+end;
+
+{ a parameter from a cell, as SQLite is to bind it }
+function Param(const v: THelperValue): TDbValue;
+var
+  point: TFormatSettings;
+begin
+  case v.Kind of
+    hvEmpty: Result := DbNull;
+    hvNumber:
+      if (Frac(v.Num) = 0) and (Abs(v.Num) < 1e15) then Result := DbText(IntToStr(Trunc(v.Num)), dkInteger)
+      else
+      begin
+        point := DefaultFormatSettings;
+        point.DecimalSeparator := '.';
+        Result := DbText(FloatToStrF(v.Num, ffGeneral, 17, 0, point), dkFloat);
+      end;
+    hvBool: Result := DbText(IntToStr(Ord(v.Num <> 0)), dkBool);
+  else
+    Result := DbText(v.Text);
   end;
 end;
 
 function RunSqlite(const fileName, sql: string; const values: TQueryValues; limit: Integer; cancel: TCancelCheck;
   ownSql: Boolean): TQueryResult;
 var
-  db: psqlite3;
-  st: psqlite3_stmt;
-  tail: PAnsiChar;
-  box: TCancelBox;
-  i, n, cols, rc: Integer;
-  row: THelperRow;
-
-  function Fail: string;
-  begin
-    if box.Stopped then begin Result := ''; exit; end;
-    Result := StrPas(sqlite3_errmsg(db));
-    if Pos('not authorized', Result) > 0 then Result := 'Only queries that read (SELECT) can be run.';
-  end;
-
+  session: TLiteSession;
+  run: TLiteRun;
+  conn: TDbConn;
+  params: TDbValues;
+  i: Integer;
+  msg: string;
 begin
-  Result := Default(TQueryResult);
-  if not LoadLib(Result.Error) then exit;
-  if not FileExists(fileName) then
-  begin
-    Result.Error := 'There is no database file ' + fileName + '.';
-    exit;
-  end;
-  db := nil;
-  st := nil;
-  box.Check := cancel;
-  box.Stopped := False;
+  session := TLiteSession.Create;
+  run := TLiteRun.Create(session, limit, cancel);
   try
-    if sqlite3_open_v2(PAnsiChar(AnsiString(fileName)), @db, SQLITE_OPEN_READONLY, nil) <> SQLITE_OK then
-    begin
-      Result.Error := 'Could not open ' + fileName + '.';
-      exit;
-    end;
-    sqlite3_busy_timeout(db, 5000);
-    if not ownSql then sqlite3_set_authorizer(db, @Allow, nil);
-    sqlite3_progress_handler(db, 1000, @Progress, @box);
-    tail := nil;
-    if sqlite3_prepare_v2(db, PAnsiChar(AnsiString(sql)), -1, @st, @tail) <> SQLITE_OK then
-    begin
-      Result.Error := Fail;
-      exit;
-    end;
-    for i := 0 to High(values) do
-      case values[i].Kind of
-        hvEmpty: sqlite3_bind_null(st, i + 1);
-        hvNumber:
-          if (Frac(values[i].Num) = 0) and (Abs(values[i].Num) < 1e15) then sqlite3_bind_int64(st, i + 1, Trunc(values[i].Num))
-          else sqlite3_bind_double(st, i + 1, values[i].Num);
-        hvBool: sqlite3_bind_int64(st, i + 1, Ord(values[i].Num <> 0));
-      else
-        { the values outlive the statement, so SQLite need not copy them (nil) }
-        sqlite3_bind_text(st, i + 1, PAnsiChar(values[i].Text), Length(values[i].Text), nil);
-      end;
-    cols := sqlite3_column_count(st);
-    SetLength(Result.Columns, cols);
-    SetLength(Result.ColFormats, cols);
-    for i := 0 to cols - 1 do Result.Columns[i] := StrPas(sqlite3_column_name(st, i));
-    n := 0;
-    repeat
-      rc := sqlite3_step(st);
-      if rc <> SQLITE_ROW then break;
-      if n >= limit then
+    try
+      conn := Default(TDbConn);
+      conn.Kind := skSqlite;
+      conn.Database := fileName;
+      session.Connect(conn, '', True);                    { read-only }
+      if not ownSql then session.SelectOnly := True;      { nothing but reading: no ATTACH, PRAGMA or writes }
+      params := nil;
+      SetLength(params, Length(values));
+      for i := 0 to High(values) do params[i] := Param(values[i]);
+      run.Run(sql, params);
+      Result := run.Outcome;
+      Result.Ok := not Result.Cancelled;
+    except
+      on E: EDbError do
       begin
-        Result.Truncated := True;
-        rc := SQLITE_DONE;
-        break;
+        msg := E.Message;
+        if Pos('not authorized', msg) > 0 then msg := 'Only queries that read (SELECT) can be run.';
+        Result := run.Outcome;
+        if not Result.Cancelled then Result.Error := msg;
       end;
-      SetLength(row, cols);
-      for i := 0 to cols - 1 do row[i] := ColumnValue(st, i);
-      if n >= Length(Result.Rows) then SetLength(Result.Rows, n * 2 + 64);
-      Result.Rows[n] := Copy(row);
-      Inc(n);
-    until False;
-    SetLength(Result.Rows, n);
-    Result.Cancelled := box.Stopped;
-    if not box.Stopped then
-    begin
-      if rc <> SQLITE_DONE then Result.Error := Fail
-      else Result.Ok := True;
     end;
   finally
-    if st <> nil then sqlite3_finalize(st);
-    if db <> nil then sqlite3_close(db);
+    run.Free;
   end;
 end;
 

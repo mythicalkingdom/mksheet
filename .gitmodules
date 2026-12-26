@@ -1,0 +1,3 @@
+[submodule "mkdb"]
+	path = mkdb
+	url = https://github.com/mythicalkingdom/mkdb
