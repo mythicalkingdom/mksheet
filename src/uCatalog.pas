@@ -62,18 +62,7 @@ function TableRef(dialect: TSqlDialect; const t: TDbTable): string;
 
 implementation
 
-uses SysUtils, uCellHelper;
-
-const
-  { words that cannot be a name as they stand in at least one of the databases }
-  Reserved = ' add all alter analyse analyze and any array as asc authorization between binary both by case cast check ' +
-    'collate column condition constraint create cross current current_date current_time current_timestamp current_user ' +
-    'database default deferrable delete desc describe distinct div do drop else end except exists explain false fetch ' +
-    'filter for foreign freeze from full grant group having if ilike in index initially inner insert intersect interval ' +
-    'into is isnull join key keys lateral leading left like limit localtime localtimestamp lock natural not notnull null ' +
-    'offset on only or order outer over overlaps placing primary range rank read references returning right row rows ' +
-    'schema select session_user set show similar some symmetric table tablesample then to trailing transaction trigger ' +
-    'true union unique update usage user using values variadic verbose when where window with write ';
+uses SysUtils, uCellHelper, uSqlText;
 
 function CatalogSql(dialect: TSqlDialect): string;
 begin
@@ -219,18 +208,8 @@ begin
 end;
 
 function SqlName(dialect: TSqlDialect; const name: string): string;
-var
-  i: Integer;
-  plain: Boolean;
-  q: Char;
 begin
-  plain := (name <> '') and not (name[1] in ['0'..'9']) and (Pos(' ' + LowerCase(name) + ' ', Reserved) = 0);
-  for i := 1 to Length(name) do
-    { PostgreSQL reads a name without quotes as small letters }
-    if not ((name[i] in ['a'..'z', '0'..'9', '_']) or ((dialect <> sdPostgres) and (name[i] in ['A'..'Z']))) then plain := False;
-  if plain then exit(name);
-  if dialect = sdMysql then q := '`' else q := '"';
-  Result := q + StringReplace(name, q, q + q, [rfReplaceAll]) + q;
+  Result := uSqlText.SqlName(dialect, name);
 end;
 
 function TableRef(dialect: TSqlDialect; const t: TDbTable): string;

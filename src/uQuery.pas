@@ -24,14 +24,18 @@ unit uQuery;
 
 interface
 
-uses Classes, SysUtils, uSheet, uWorkbook, uStyles, uCellHelper;
+uses Classes, SysUtils, uSheet, uWorkbook, uStyles, uCellHelper, uSqlText;
 
 const
   DefaultRowLimit = 5000;
-  ParamMark = #1;
+  ParamMark = uSqlText.ParamMark;
+  { the dialects are mkdb's; named here too, so that who asks a query needs no other unit }
+  sdSqlite = uSqlText.sdSqlite;
+  sdPostgres = uSqlText.sdPostgres;
+  sdMysql = uSqlText.sdMysql;
 
 type
-  TSqlDialect = (sdSqlite, sdPostgres, sdMysql);
+  TSqlDialect = uSqlText.TSqlDialect;
   { for MySQL a parameter's place in the SQL is this character, its number, and this character again }
   TQueryValues = array of THelperValue;         { hvEmpty is NULL }
 
@@ -107,160 +111,14 @@ begin
   end;
 end;
 
-function IsNameStart(c: Char): Boolean; inline;
-begin
-  Result := c in ['A'..'Z', 'a'..'z', '_'];
-end;
-
 function IsNameChar(c: Char): Boolean; inline;
 begin
   Result := c in ['A'..'Z', 'a'..'z', '0'..'9', '_'];
 end;
 
 function PrepareSql(const sql: string; dialect: TSqlDialect; out native: string; names: TStrings; out err: string): Boolean;
-var
-  i, n, j, k, depth: Integer;
-  c, q: Char;
-  ended, any, backslash: Boolean;
-  tag, name: string;
-
-  function At(p: Integer): Char;
-  begin
-    if p <= n then Result := sql[p] else Result := #0;
-  end;
-
-  { the text from i up to and including position last goes over unchanged }
-  procedure Keep(last: Integer);
-  begin
-    if last > n then last := n;
-    native := native + Copy(sql, i, last - i + 1);
-    i := last + 1;
-  end;
-
-  function Token: Boolean;            { something other than space and comments: not allowed after ';' }
-  begin
-    Result := not ended;
-    any := True;
-  end;
-
 begin
-  Result := False;
-  native := '';
-  err := '';
-  names.Clear;
-  n := Length(sql);
-  if Pos(ParamMark, sql) > 0 then begin err := 'The SQL holds a control character.'; exit; end;
-  i := 1;
-  ended := False;
-  any := False;
-  while i <= n do
-  begin
-    c := sql[i];
-    { MySQL runs what is in /*! */ and /*M! */ although it looks like a comment }
-    if (dialect = sdMysql) and (c = '/') and (At(i + 1) = '*') and ((At(i + 2) = '!') or ((UpCase(At(i + 2)) = 'M') and (At(i + 3) = '!'))) then
-    begin
-      err := 'Comments that MySQL runs (/*! ... */) are not allowed.';
-      exit;
-    end;
-    { '--' starts a comment in MySQL only with a space behind it; '#' starts one too }
-    if ((c = '-') and (At(i + 1) = '-') and ((dialect <> sdMysql) or (At(i + 2) <= ' '))) or ((dialect = sdMysql) and (c = '#')) then
-    begin
-      j := i;
-      while (j <= n) and (sql[j] <> #10) do Inc(j);
-      Keep(j);
-    end
-    else if (c = '/') and (At(i + 1) = '*') then
-    begin
-      { PostgreSQL comments nest }
-      depth := 1;
-      j := i + 2;
-      while (j <= n) and (depth > 0) do
-        if (sql[j] = '*') and (At(j + 1) = '/') then begin Dec(depth); Inc(j, 2); end
-        else if (dialect = sdPostgres) and (sql[j] = '/') and (At(j + 1) = '*') then begin Inc(depth); Inc(j, 2); end
-        else Inc(j);
-      if depth > 0 then begin err := 'A comment is not closed.'; exit; end;
-      Keep(j - 1);
-    end
-    else if c in [' ', #9, #10, #13] then Keep(i)
-    else if c = ';' then
-    begin
-      ended := True;
-      Inc(i);
-    end
-    else
-    begin
-      if not Token then
-      begin
-        err := 'Only one statement can be run.';
-        exit;
-      end;
-      if (c in ['''', '"']) or ((dialect = sdSqlite) and (c in ['`', '['])) or ((dialect = sdMysql) and (c = '`')) then
-      begin
-        if c = '[' then q := ']' else q := c;
-        { E'...' in PostgreSQL takes \' as a quote }
-        backslash := ((dialect = sdPostgres) and (c = '''') and (i > 1) and (UpCase(sql[i - 1]) = 'E') and
-                      ((i = 2) or not IsNameChar(sql[i - 2]))) or ((dialect = sdMysql) and (c <> '`'));
-        j := i + 1;
-        while j <= n do
-          if backslash and (sql[j] = '\') then Inc(j, 2)
-          else if sql[j] = q then
-          begin
-            if (At(j + 1) = q) and (q <> ']') then Inc(j, 2) else break;
-          end
-          else Inc(j);
-        if j > n then begin err := 'A quote is not closed.'; exit; end;
-        Keep(j);
-      end
-      else if (dialect = sdPostgres) and (c = '$') and ((i = 1) or not IsNameChar(sql[i - 1])) then
-      begin
-        { $tag$ ... $tag$ }
-        j := i + 1;
-        while (j <= n) and IsNameChar(sql[j]) do Inc(j);
-        if (At(j) <> '$') or ((j > i + 1) and (sql[i + 1] in ['0'..'9'])) then
-        begin
-          err := 'Write parameters as :name, not as $1.';
-          exit;
-        end;
-        tag := Copy(sql, i, j - i + 1);
-        k := Pos(tag, sql, j + 1);
-        if k = 0 then begin err := 'A ' + tag + ' quote is not closed.'; exit; end;
-        Keep(k + Length(tag) - 1);
-      end
-      else if ((dialect = sdSqlite) and (c in ['?', '$', '@'])) or ((dialect = sdMysql) and (c = '?')) then
-      begin
-        err := 'Write parameters as :name.';
-        exit;
-      end
-      else if (c = ':') and (At(i + 1) = ':') then Keep(i + 1)          { a cast }
-      else if (c = ':') and IsNameStart(At(i + 1)) and ((i = 1) or not (IsNameChar(sql[i - 1]) or (sql[i - 1] in [']', ')']))) then
-      begin
-        j := i + 1;
-        while (j <= n) and IsNameChar(sql[j]) do Inc(j);
-        name := LowerCase(Copy(sql, i + 1, j - i - 1));
-        k := names.IndexOf(name);
-        if k < 0 then k := names.Add(name);
-        case dialect of
-          sdPostgres: native := native + '$' + IntToStr(k + 1);
-          sdSqlite: native := native + '?' + IntToStr(k + 1);
-          sdMysql: native := native + ParamMark + IntToStr(k + 1) + ParamMark;
-        end;
-        i := j;
-      end
-      else if IsNameChar(c) then
-      begin
-        j := i;
-        while (j <= n) and IsNameChar(sql[j]) do Inc(j);
-        Keep(j - 1);
-      end
-      else Keep(i);
-    end;
-  end;
-  if not any then
-  begin
-    err := 'There is no SQL.';
-    exit;
-  end;
-  Result := True;
+  Result := uSqlText.PrepareSql(sql, dialect, native, names, err);
 end;
 
 function NullValue: THelperValue;

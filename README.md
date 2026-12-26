@@ -45,6 +45,10 @@ GPL-3.0-or-later.  **No GUI and no terminal** (no LCL, no BGRABitmap, no curses)
 
 ## Use
 
+The connections to databases are [mkdb](https://github.com/mythicalkingdom/mkdb), the submodule `mkdb` here
+(`git submodule update --init`; `MKDB=../mkdb` for a sibling checkout).  A program that uses the query units adds
+`-Fu.../mkdb/src`.
+
 Build against a sibling checkout: `fpc -Fu../mksheet/src ...`.  The programs take the path from `MKSHEET`
 (default `../mksheet`; a release has it as a git submodule, as mkdoc).  `make test` runs the unit tests and, when a folder of
 real `.WK1` files is given (`make test SAMPLES=../mkspread/private-samples`), the corpus test: every formula of every file
@@ -52,7 +56,7 @@ must decode, re-encode to the same bytes and recalculate to the value the file s
 
 ## Rules
 
-* **Layering:** a unit here uses only units here, the compiler's own and the FPC packages.  Nothing from a program.
+* **Layering:** a unit here uses only units here, mkdb's, the compiler's own and the FPC packages.  Nothing from a program.
 * **Only add.** Do not rename, re-sign or change the behaviour of anything a unit exports.  If a signature has to change, add a
   new routine and leave the old one.  A routine that exists for one program's conventions stays in that program.
 * **Look in the family first.**  Before writing a function, search mkspread, mkdoc and mkrtl for one that exists.
